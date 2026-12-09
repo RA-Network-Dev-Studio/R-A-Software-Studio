@@ -1,0 +1,108 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Light Glass Studio Mode */
+  --studio-canvas: 243 247 252;
+  --studio-panel: 255 255 255;
+  --studio-surface: 237 242 250;
+  --studio-elevated: 224 234 247;
+  --studio-border: 205 218 235;
+  --studio-border-strong: 174 195 222;
+  --studio-text: 11 22 40;
+  --studio-muted: 69 87 114;
+  --studio-subtle: 102 121 149;
+  --studio-accent: 2 132 199;
+  --studio-accent-hover: 3 105 161;
+  --studio-accent-ink: 255 255 255;
+  --studio-grid-dot: rgba(11, 22, 40, 0.05);
+}
+
+.dark {
+  /* Dark Tactile Glassmorphism — Midnight Navy & Ice-Blue */
+  --studio-canvas: 6 12 23;
+  --studio-panel: 10 20 36;
+  --studio-surface: 15 28 49;
+  --studio-elevated: 22 39 66;
+  --studio-border: 32 53 84;
+  --studio-border-strong: 52 84 128;
+  --studio-text: 238 245 255;
+  --studio-muted: 148 176 211;
+  --studio-subtle: 98 127 164;
+  --studio-accent: 112 198 250;
+  --studio-accent-hover: 156 219 255;
+  --studio-accent-ink: 6 12 23;
+  --studio-grid-dot: rgba(112, 198, 250, 0.055);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    font-family: "Heebo", "Inter", system-ui, -apple-system, sans-serif;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--studio-border-strong) / 0.7);
+    border-radius: 999px;
+  }
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.studio-ambient-bg {
+  background-image:
+    radial-gradient(640px circle at 15% 0%, rgb(var(--studio-accent) / 0.07), transparent 60%),
+    radial-gradient(520px circle at 88% 95%, rgb(var(--studio-accent) / 0.05), transparent 60%),
+    radial-gradient(var(--studio-grid-dot) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+}
+
+.glass-panel {
+  background: rgb(var(--studio-panel) / 0.72);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.45);
+}
+
+:root:not(.dark) .glass-panel {
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.14);
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.03);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+:root:not(.dark) .glass-card {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+.ltr-isolate {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

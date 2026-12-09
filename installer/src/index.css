@@ -1,0 +1,70 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Light Studio Mode: Crisp Architectural White + Sky Blue */
+  --studio-canvas: 245 248 252;
+  --studio-panel: 255 255 255;
+  --studio-surface: 238 243 249;
+  --studio-elevated: 226 234 244;
+  --studio-border: 214 224 236;
+  --studio-border-strong: 184 200 220;
+  --studio-text: 15 23 42;
+  --studio-muted: 71 85 105;
+  --studio-subtle: 100 116 139;
+  --studio-accent: 2 132 199;       /* Sky 600 — WCAG high-contrast on light */
+  --studio-accent-hover: 3 105 161;
+  --studio-accent-ink: 255 255 255;
+  --studio-grid-dot: rgba(15, 23, 42, 0.06);
+}
+
+.dark {
+  /* Dark Studio Mode: Matte Obsidian Black + Light Sky Blue */
+  --studio-canvas: 9 11 15;
+  --studio-panel: 14 18 24;
+  --studio-surface: 20 25 34;
+  --studio-elevated: 27 34 46;
+  --studio-border: 34 42 56;
+  --studio-border-strong: 51 64 85;
+  --studio-text: 241 245 249;
+  --studio-muted: 148 163 184;
+  --studio-subtle: 100 116 139;
+  --studio-accent: 56 189 248;      /* Sky 400 — Crisp Light Blue on black */
+  --studio-accent-hover: 125 211 252;
+  --studio-accent-ink: 8 12 18;
+  --studio-grid-dot: rgba(56, 189, 248, 0.065);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--studio-border-strong));
+    border-radius: 3px;
+  }
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.studio-grid-bg {
+  background-image: radial-gradient(var(--studio-grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}

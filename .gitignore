@@ -1,0 +1,11 @@
+@"
+node_modules/
+dist/
+dist-release/
+release/
+build/
+*.exe
+*.zip
+*.7z
+.env
+"@ | Out-File -FilePath .gitignore -Encoding utf8

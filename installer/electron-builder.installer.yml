@@ -1,0 +1,29 @@
+# Custom Animated Portable Installer Configuration -> RA-Studio-Alpha-1.0.0-installer.exe
+# Run with cwd: /installer
+appId: com.rastudio.installer
+productName: RA-Studio-Installer
+copyright: Copyright © 2026 R&A Studio
+
+directories:
+  output: dist-release
+  buildResources: assets
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+
+extraResources:
+  - from: resources/payload.zip
+    to: payload.zip
+
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: RA-Studio-Alpha-1.0.0-installer.exe
+
+portable:
+  artifactName: RA-Studio-Alpha-1.0.0-installer.exe

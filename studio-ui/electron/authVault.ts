@@ -1,0 +1,366 @@
+import crypto from "crypto";
+import { app, safeStorage } from "electron";
+import fs from "fs";
+import fsp from "fs/promises";
+import path from "path";
+
+const VAULT_FORMAT_V2 = "RA-STUDIO-VAULT-V2";
+const VAULT_FORMAT_V1 = "RA-STUDIO-VAULT-V1";
+const KEY_LEN = 32;
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+
+export interface EncryptedVaultFile {
+  format: typeof VAULT_FORMAT_V2 | typeof VAULT_FORMAT_V1;
+  username: string;
+  kdf: {
+    algorithm: "scrypt" | "PBKDF2";
+    N?: number;
+    r?: number;
+    p?: number;
+    digest?: "sha512";
+    iterations?: number;
+    saltHex: string;
+  };
+  cipher: "AES-256-GCM";
+  ivHex: string;
+  authTagHex: string;
+  ciphertextHex: string;
+  updatedAt: number;
+}
+
+export interface DecryptedIdentity {
+  username: string;
+  identityKeyHex: string;
+  createdAt: number;
+}
+
+export interface AuthStatus {
+  hasVault: boolean;
+  savedUsername: string | null;
+  keepSignedInAvailable: boolean;
+  autoUnlocked: boolean;
+  identity: DecryptedIdentity | null;
+}
+
+function getVaultDir(): string {
+  return path.join(app.getPath("userData"), "security");
+}
+
+function getVaultPath(): string {
+  return path.join(getVaultDir(), "profile.rastudio");
+}
+
+function getSessionTokenPath(): string {
+  return path.join(getVaultDir(), "session.dpapi");
+}
+
+function deriveKeyScrypt(
+  password: string,
+  salt: Buffer,
+  N = SCRYPT_N,
+  r = SCRYPT_R,
+  p = SCRYPT_P
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, KEY_LEN, { N, r, p, maxmem: SCRYPT_MAXMEM }, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
+}
+
+function deriveKeyPbkdf2(password: string, salt: Buffer, iterations: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(password, salt, iterations, KEY_LEN, "sha512", (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
+}
+
+function buildAad(format: string, username: string): Buffer {
+  return Buffer.from(`${format}:${username}`, "utf-8");
+}
+
+function encryptPayload(
+  key: Buffer,
+  payload: DecryptedIdentity
+): { ivHex: string; authTagHex: string; ciphertextHex: string } {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(buildAad(VAULT_FORMAT_V2, payload.username));
+
+  const plaintext = Buffer.from(JSON.stringify(payload), "utf-8");
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  return {
+    ivHex: iv.toString("hex"),
+    authTagHex: authTag.toString("hex"),
+    ciphertextHex: encrypted.toString("hex"),
+  };
+}
+
+function decryptPayload(key: Buffer, vault: EncryptedVaultFile): DecryptedIdentity {
+  const iv = Buffer.from(vault.ivHex, "hex");
+  const authTag = Buffer.from(vault.authTagHex, "hex");
+  const ciphertext = Buffer.from(vault.ciphertextHex, "hex");
+
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  if (vault.format === VAULT_FORMAT_V2) {
+    decipher.setAAD(buildAad(VAULT_FORMAT_V2, vault.username));
+  }
+  decipher.setAuthTag(authTag);
+
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return JSON.parse(decrypted.toString("utf-8")) as DecryptedIdentity;
+}
+
+async function readVaultFile(): Promise<EncryptedVaultFile | null> {
+  const vp = getVaultPath();
+  if (!fs.existsSync(vp)) return null;
+  try {
+    const raw = await fsp.readFile(vp, "utf-8");
+    const parsed = JSON.parse(raw) as EncryptedVaultFile;
+    const validFormat = parsed.format === VAULT_FORMAT_V2 || parsed.format === VAULT_FORMAT_V1;
+    if (!validFormat || !parsed.ciphertextHex || !parsed.kdf?.saltHex) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function persistSessionKey(key: Buffer): Promise<void> {
+  if (!safeStorage.isEncryptionAvailable()) return;
+  await fsp.mkdir(getVaultDir(), { recursive: true });
+  const encrypted = safeStorage.encryptString(key.toString("hex"));
+  await fsp.writeFile(getSessionTokenPath(), encrypted);
+}
+
+async function clearSessionKey(): Promise<void> {
+  const sp = getSessionTokenPath();
+  if (fs.existsSync(sp)) {
+    await fsp.rm(sp, { force: true });
+  }
+}
+
+async function tryLoadSessionKey(): Promise<Buffer | null> {
+  const sp = getSessionTokenPath();
+  if (!fs.existsSync(sp) || !safeStorage.isEncryptionAvailable()) return null;
+  try {
+    const blob = await fsp.readFile(sp);
+    const hex = safeStorage.decryptString(blob);
+    const key = Buffer.from(hex, "hex");
+    return key.length === KEY_LEN ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+export class AuthVaultService {
+  private activeIdentity: DecryptedIdentity | null = null;
+  private failedAttempts = 0;
+  private lockedUntilMs = 0;
+
+  public async getStatus(): Promise<AuthStatus> {
+    const vault = await readVaultFile();
+    const keepSignedInAvailable = safeStorage.isEncryptionAvailable();
+
+    if (!vault) {
+      return {
+        hasVault: false,
+        savedUsername: null,
+        keepSignedInAvailable,
+        autoUnlocked: false,
+        identity: null,
+      };
+    }
+
+    if (this.activeIdentity) {
+      return {
+        hasVault: true,
+        savedUsername: vault.username,
+        keepSignedInAvailable,
+        autoUnlocked: true,
+        identity: this.activeIdentity,
+      };
+    }
+
+    const savedKey = await tryLoadSessionKey();
+    if (savedKey) {
+      try {
+        const identity = decryptPayload(savedKey, vault);
+        this.activeIdentity = identity;
+        return {
+          hasVault: true,
+          savedUsername: vault.username,
+          keepSignedInAvailable,
+          autoUnlocked: true,
+          identity,
+        };
+      } catch {
+        await clearSessionKey();
+      }
+    }
+
+    return {
+      hasVault: true,
+      savedUsername: vault.username,
+      keepSignedInAvailable,
+      autoUnlocked: false,
+      identity: null,
+    };
+  }
+
+  public async register(
+    username: string,
+    password: string,
+    keepSignedIn: boolean
+  ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
+    const cleanUser = username.trim();
+    if (cleanUser.length < 2) {
+      return { success: false, error: "USERNAME_TOO_SHORT" };
+    }
+    if (password.length < 6) {
+      return { success: false, error: "PASSWORD_TOO_SHORT" };
+    }
+
+    const salt = crypto.randomBytes(32);
+    const key = await deriveKeyScrypt(password, salt);
+
+    const identity: DecryptedIdentity = {
+      username: cleanUser,
+      identityKeyHex: crypto.randomBytes(32).toString("hex"),
+      createdAt: Date.now(),
+    };
+
+    const encrypted = encryptPayload(key, identity);
+    const vaultFile: EncryptedVaultFile = {
+      format: VAULT_FORMAT_V2,
+      username: cleanUser,
+      kdf: {
+        algorithm: "scrypt",
+        N: SCRYPT_N,
+        r: SCRYPT_R,
+        p: SCRYPT_P,
+        saltHex: salt.toString("hex"),
+      },
+      cipher: "AES-256-GCM",
+      ivHex: encrypted.ivHex,
+      authTagHex: encrypted.authTagHex,
+      ciphertextHex: encrypted.ciphertextHex,
+      updatedAt: Date.now(),
+    };
+
+    await fsp.mkdir(getVaultDir(), { recursive: true });
+    await fsp.writeFile(getVaultPath(), JSON.stringify(vaultFile, null, 2), "utf-8");
+
+    if (keepSignedIn) await persistSessionKey(key);
+    else await clearSessionKey();
+
+    this.failedAttempts = 0;
+    this.lockedUntilMs = 0;
+    this.activeIdentity = identity;
+    return { success: true, identity };
+  }
+
+  public async login(
+    password: string,
+    keepSignedIn: boolean
+  ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string; retryAfterSec?: number }> {
+    const now = Date.now();
+    if (now < this.lockedUntilMs) {
+      return {
+        success: false,
+        error: "RATE_LIMITED",
+        retryAfterSec: Math.ceil((this.lockedUntilMs - now) / 1000),
+      };
+    }
+
+    const vault = await readVaultFile();
+    if (!vault) {
+      return { success: false, error: "NO_VAULT" };
+    }
+
+    try {
+      const salt = Buffer.from(vault.kdf.saltHex, "hex");
+      const key =
+        vault.kdf.algorithm === "scrypt"
+          ? await deriveKeyScrypt(password, salt, vault.kdf.N, vault.kdf.r, vault.kdf.p)
+          : await deriveKeyPbkdf2(password, salt, vault.kdf.iterations || 310000);
+
+      const identity = decryptPayload(key, vault);
+
+      this.failedAttempts = 0;
+      this.lockedUntilMs = 0;
+
+      if (keepSignedIn) await persistSessionKey(key);
+      else await clearSessionKey();
+
+      this.activeIdentity = identity;
+      return { success: true, identity };
+    } catch {
+      this.failedAttempts += 1;
+      // Progressive brute-force delay starting at attempt 2 (1s, 2s, 4s, 8s, 15s, max 30s)
+      if (this.failedAttempts >= 2) {
+        const delayMs = Math.min(30000, Math.pow(2, this.failedAttempts - 2) * 1000);
+        this.lockedUntilMs = Date.now() + delayMs;
+        return {
+          success: false,
+          error: "RATE_LIMITED",
+          retryAfterSec: Math.ceil(delayMs / 1000),
+        };
+      }
+      return { success: false, error: "INVALID_PASSWORD" };
+    }
+  }
+
+  public async lockAndSignOut(): Promise<void> {
+    this.activeIdentity = null;
+    await clearSessionKey();
+  }
+
+  public async exportEncryptedProfile(destFilePath: string): Promise<{ success: boolean; error?: string }> {
+    const vp = getVaultPath();
+    if (!fs.existsSync(vp)) {
+      return { success: false, error: "NO_VAULT" };
+    }
+    await fsp.copyFile(vp, destFilePath);
+    return { success: true };
+  }
+
+  public async importEncryptedProfile(
+    sourceFilePath: string
+  ): Promise<{ success: boolean; username?: string; error?: string }> {
+    try {
+      const raw = await fsp.readFile(sourceFilePath, "utf-8");
+      const parsed = JSON.parse(raw) as EncryptedVaultFile;
+      const validFormat = parsed.format === VAULT_FORMAT_V2 || parsed.format === VAULT_FORMAT_V1;
+      if (
+        !validFormat ||
+        parsed.cipher !== "AES-256-GCM" ||
+        !parsed.username ||
+        !parsed.ivHex ||
+        !parsed.authTagHex ||
+        !parsed.ciphertextHex ||
+        !parsed.kdf?.saltHex
+      ) {
+        return { success: false, error: "INVALID_PROFILE_FILE" };
+      }
+
+      await fsp.mkdir(getVaultDir(), { recursive: true });
+      await fsp.writeFile(getVaultPath(), JSON.stringify(parsed, null, 2), "utf-8");
+      await clearSessionKey();
+      this.activeIdentity = null;
+      this.failedAttempts = 0;
+      this.lockedUntilMs = 0;
+
+      return { success: true, username: parsed.username };
+    } catch {
+      return { success: false, error: "INVALID_PROFILE_FILE" };
+    }
+  }
+}
