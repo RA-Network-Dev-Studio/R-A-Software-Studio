@@ -8,12 +8,27 @@ import {
   PeerConnectionStatus,
   PeerInfo,
   SnapshotNotification,
+  SnapshotRecord,
   ThemeMode,
+  VaultSnippet,
 } from "../types/studio";
 import { useWebRTC, WebRTCSignalMessage } from "./useWebRTC";
 
 const ENGINE_WS_URL = "ws://127.0.0.1:8765?role=ui";
 const BOARD_STORAGE_KEY = "ra_studio_board_cards_v2";
+const VAULT_STORAGE_KEY = "ra_studio_code_vault_v1";
+const SNAPSHOTS_STORAGE_KEY = "ra_studio_snapshot_timeline_v1";
+
+function loadJsonArray<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadSavedCards(): BoardCard[] {
   try {
@@ -67,6 +82,13 @@ export function useStudioEngine(
   const [cards, setCards] = useState<BoardCard[]>(() => loadSavedCards());
   const [activities, setActivities] = useState<FileActivityItem[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [vaultSnippets, setVaultSnippets] = useState<VaultSnippet[]>(() =>
+    loadJsonArray<VaultSnippet>(VAULT_STORAGE_KEY)
+  );
+  const [snapshotHistory, setSnapshotHistory] = useState<SnapshotRecord[]>(() =>
+    loadJsonArray<SnapshotRecord>(SNAPSHOTS_STORAGE_KEY)
+  );
+  const pendingSnapshotNoteRef = useRef<string>("");
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -81,6 +103,22 @@ export function useStudioEngine(
       // Ignore storage quota errors
     }
   }, [cards]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(vaultSnippets));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [vaultSnippets]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SNAPSHOTS_STORAGE_KEY, JSON.stringify(snapshotHistory));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [snapshotHistory]);
 
   const sendRaw = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -167,16 +205,34 @@ export function useStudioEngine(
               ]);
               break;
 
-            case "SNAPSHOT_RESULT":
+            case "SNAPSHOT_RESULT": {
+              const snapTs = msg.timestamp || Date.now();
               setLastSnapshot({
                 success: Boolean(msg.success),
                 fileName: msg.fileName,
                 filePath: msg.filePath,
                 sizeBytes: msg.sizeBytes,
                 error: msg.error,
-                timestamp: msg.timestamp || Date.now(),
+                timestamp: snapTs,
               });
+              if (msg.success && msg.fileName) {
+                const note = pendingSnapshotNoteRef.current.trim();
+                pendingSnapshotNoteRef.current = "";
+                setSnapshotHistory((prev) => [
+                  {
+                    id: `snap-${snapTs}-${Math.random().toString(36).slice(2, 6)}`,
+                    fileName: msg.fileName,
+                    filePath: msg.filePath,
+                    sizeBytes: msg.sizeBytes,
+                    author: displayName,
+                    note,
+                    timestamp: snapTs,
+                  },
+                  ...prev.slice(0, 49),
+                ]);
+              }
               break;
+            }
 
             case "WEBRTC_SIGNAL":
               void signalHandlerRef.current(msg as WebRTCSignalMessage);
@@ -194,6 +250,19 @@ export function useStudioEngine(
                 setCards((prev) => prev.filter((c) => c.id !== msg.cardId));
               } else if (msg.action === "full-sync" && Array.isArray(msg.cards)) {
                 setCards(msg.cards);
+              }
+              break;
+
+            case "VAULT_SYNC":
+              if (msg.action === "upsert" && msg.snippet) {
+                setVaultSnippets((prev) => {
+                  const exists = prev.some((s) => s.id === msg.snippet.id);
+                  return exists
+                    ? prev.map((s) => (s.id === msg.snippet.id ? msg.snippet : s))
+                    : [msg.snippet, ...prev];
+                });
+              } else if (msg.action === "delete" && msg.snippetId) {
+                setVaultSnippets((prev) => prev.filter((s) => s.id !== msg.snippetId));
               }
               break;
 
@@ -271,9 +340,38 @@ export function useStudioEngine(
     }
   }, [sendRaw]);
 
-  const createSnapshot = useCallback(() => {
-    sendRaw({ type: "SNAPSHOT_CREATE" });
-  }, [sendRaw]);
+  const createSnapshot = useCallback(
+    (note?: string) => {
+      pendingSnapshotNoteRef.current = note || "";
+      sendRaw({ type: "SNAPSHOT_CREATE" });
+    },
+    [sendRaw]
+  );
+
+  const upsertVaultSnippet = useCallback(
+    (snippet: VaultSnippet) => {
+      setVaultSnippets((prev) => {
+        const exists = prev.some((s) => s.id === snippet.id);
+        return exists ? prev.map((s) => (s.id === snippet.id ? snippet : s)) : [snippet, ...prev];
+      });
+      sendRaw({ type: "VAULT_SYNC", action: "upsert", snippet, senderHost: displayName });
+    },
+    [displayName, sendRaw]
+  );
+
+  const deleteVaultSnippet = useCallback(
+    (snippetId: string) => {
+      setVaultSnippets((prev) => prev.filter((s) => s.id !== snippetId));
+      sendRaw({ type: "VAULT_SYNC", action: "delete", snippetId, senderHost: displayName });
+    },
+    [displayName, sendRaw]
+  );
+
+  const updateSnapshotNote = useCallback((snapshotId: string, note: string) => {
+    setSnapshotHistory((prev) =>
+      prev.map((item) => (item.id === snapshotId ? { ...item, note } : item))
+    );
+  }, []);
 
   const upsertCard = useCallback(
     (card: BoardCard) => {
@@ -379,6 +477,8 @@ export function useStudioEngine(
     cards,
     activities,
     chatMessages,
+    vaultSnippets,
+    snapshotHistory,
     refreshPeers,
     connectPeer,
     disconnectPeer,
@@ -388,6 +488,9 @@ export function useStudioEngine(
     moveCard,
     deleteCard,
     sendChatMessage,
+    upsertVaultSnippet,
+    deleteVaultSnippet,
+    updateSnapshotNote,
     rtc,
   };
 }

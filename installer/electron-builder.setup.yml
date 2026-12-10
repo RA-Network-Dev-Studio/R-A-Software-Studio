@@ -2,7 +2,7 @@
 # Run with cwd: /studio-ui
 appId: com.rastudio.desktop
 productName: RA-Studio
-copyright: Copyright © 2026 R&A Studio
+copyright: Copyright © 2026 R&A Software Studio
 
 directories:
   output: dist-release
@@ -11,11 +11,16 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - assets/icon.*
   - package.json
 
 extraResources:
   - from: ../engine/bin/ra-studio-engine.exe
     to: engine/ra-studio-engine.exe
+  - from: ../go-core/bin
+    to: go-core
+    filter:
+      - "**/*"
 
 win:
   target:
@@ -35,3 +40,7 @@ nsis:
   uninstallDisplayName: R&A Studio Alpha 1.0.0
   deleteAppDataOnUninstall: false
   runAfterFinish: true
+  license: assets/LICENSE.txt
+  installerSidebar: assets/installerSidebar.bmp
+  installerHeader: assets/installerHeader.bmp
+  uninstallerSidebar: assets/installerSidebar.bmp

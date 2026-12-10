@@ -1,16 +1,55 @@
 import { Language } from "../i18n/translations";
+import { NotificationSoundPreset } from "../utils/sound";
 
 export const STUDIO_NAME = "R&A Studio";
 export const STUDIO_VERSION = "Alpha 1.0.0";
 
-export type ThemeMode = "system" | "dark" | "light";
-export type NavCategory = "workspace" | "sync" | "comms" | "settings";
-export type SettingsCategory = "general" | "security" | "network" | "performance" | "about";
+export type ThemeMode = "dark" | "system" | "light";
+export type NavCategory =
+  | "workspace"
+  | "sync"
+  | "comms"
+  | "vault"
+  | "timeline"
+  | "devtools"
+  | "settings"
+  | "diagnostics";
+
+export type SettingsCategory =
+  | "general"
+  | "notifications"
+  | "security"
+  | "network"
+  | "performance"
+  | "about";
+
+export type NotificationPosition = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+export type NotificationAccent = "cyan" | "electric" | "emerald" | "amber";
+
+export interface NotificationSettings {
+  position: NotificationPosition;
+  soundPreset: NotificationSoundPreset;
+  accentColor: NotificationAccent;
+}
+
+export interface DesktopNotificationPayload {
+  id: string;
+  title: string;
+  detail?: string;
+  variant?: "info" | "success" | "error";
+  position: NotificationPosition;
+  accentColor: NotificationAccent;
+  soundPreset: NotificationSoundPreset;
+  language: Language;
+  durationMs?: number;
+}
 
 export interface DecryptedIdentity {
   username: string;
   identityKeyHex: string;
   createdAt: number;
+  avatarDataUrl?: string | null;
+  bannerDataUrl?: string | null;
 }
 
 export interface AuthStatus {
@@ -48,6 +87,26 @@ export interface BoardCard {
   updatedAt: number;
 }
 
+export interface VaultSnippet {
+  id: string;
+  title: string;
+  kind: "code" | "command" | "template";
+  language: string;
+  content: string;
+  author: string;
+  updatedAt: number;
+}
+
+export interface SnapshotRecord {
+  id: string;
+  fileName: string;
+  filePath?: string;
+  sizeBytes?: number;
+  author: string;
+  note: string;
+  timestamp: number;
+}
+
 export interface FileActivityItem {
   id: string;
   action: "add" | "change" | "unlink" | "addDir" | "unlinkDir";
@@ -63,6 +122,14 @@ export interface ChatMessage {
   text: string;
   codeSnippet?: string;
   language?: string;
+  timestamp: number;
+}
+
+export interface DiagnosticLogEntry {
+  id: string;
+  level: "info" | "success" | "warn" | "error";
+  source: "Engine" | "GoCore" | "Tailscale" | "Voice" | "System";
+  message: string;
   timestamp: number;
 }
 
@@ -93,7 +160,10 @@ export interface TraySyncState {
 
 export interface StudioBridgeAPI {
   getVersion: () => Promise<string>;
+  clearAppCache: () => Promise<{ cleared: boolean; timestamp: number }>;
   selectFolder: () => Promise<string | null>;
+  showItemInFolder: (filePath: string) => Promise<boolean>;
+  selectImage: () => Promise<{ dataUrl?: string; canceled?: boolean; error?: string }>;
   getScreenSources: () => Promise<Array<{ id: string; name: string; thumbnailDataUrl: string }>>;
 
   authGetStatus: () => Promise<AuthStatus>;
@@ -107,6 +177,16 @@ export interface StudioBridgeAPI {
     keepSignedIn: boolean
   ) => Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string; retryAfterSec?: number }>;
   authLock: () => Promise<void>;
+  authUpdateProfile: (payload: {
+    username?: string;
+    avatarDataUrl?: string | null;
+    bannerDataUrl?: string | null;
+  }) => Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }>;
+  authChangePassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  authDeleteProfile: (currentPassword: string) => Promise<{ success: boolean; error?: string }>;
   authExportProfile: () => Promise<{ success: boolean; canceled?: boolean; error?: string }>;
   authImportProfile: () => Promise<{
     success: boolean;
@@ -115,13 +195,19 @@ export interface StudioBridgeAPI {
     error?: string;
   }>;
 
+  pushDesktopNotification: (payload: DesktopNotificationPayload) => void;
+  notifyOverlayEmpty: () => void;
+  onDesktopNotification: (callback: (payload: DesktopNotificationPayload) => void) => () => void;
+
   minimizeWindow: () => void;
   toggleMaximizeWindow: () => void;
   closeWindow: () => void;
   openStudioWindow: () => void;
   quitApp: () => void;
   syncTrayState: (state: TraySyncState) => void;
-  requestTrayAction: (action: "toggle-mic" | "create-snapshot" | "open-studio" | "restart" | "quit") => void;
+  requestTrayAction: (
+    action: "toggle-mic" | "create-snapshot" | "open-studio" | "restart" | "quit"
+  ) => void;
   onTrayStateUpdate: (callback: (state: TraySyncState) => void) => () => void;
   onTrayAction: (callback: (action: string) => void) => () => void;
   onTrayShown: (callback: (timestamp: number) => void) => () => void;

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
+import fs from "fs";
 import path from "path";
 import { checkTailscaleStatus } from "./tailscaleCheck";
 import {

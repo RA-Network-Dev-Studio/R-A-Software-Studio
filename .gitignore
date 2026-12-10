@@ -1,11 +1,20 @@
-@"
+$gitignore = @"
 node_modules/
 dist/
+dist-electron/
 dist-release/
 release/
 build/
+.studio-snapshots/
+installer/resources/payload.zip
+engine/bin/*.exe
+go-core/bin/*.exe
 *.exe
 *.zip
-*.7z
+*.log
 .env
-"@ | Out-File -FilePath .gitignore -Encoding utf8
+.env.*
+.DS_Store
+Thumbs.db
+"@
+[System.IO.File]::WriteAllText("$PWD\.gitignore", $gitignore, [System.Text.UTF8Encoding]::new($false))

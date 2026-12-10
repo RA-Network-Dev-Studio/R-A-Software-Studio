@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
-import { ArrowRight, CheckCircle2, Download, Radio, RefreshCw, ShieldAlert } from "lucide-react";
+import { ArrowRight, CheckCircle2, Download, RefreshCw, ShieldAlert } from "lucide-react";
 import React from "react";
+import raLogo from "../assets/ra-logo.png";
 import { TailscalePreflightResult } from "../types/installer";
 
 interface StepWelcomeProps {
@@ -22,108 +23,102 @@ export const StepWelcome: React.FC<StepWelcomeProps> = ({
 
   return (
     <motion.div
-      key="step-welcome"
       initial={{ opacity: 0, x: 18 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: -18 }}
-      transition={{ type: "spring", stiffness: 360, damping: 32 }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       className="h-full flex flex-col justify-between"
     >
-      <div className="space-y-5">
-        {/* Hero Block */}
-        <div className="flex items-start gap-4">
-          <div className="w-14 h-14 rounded-xl bg-studio-surface border border-studio-borderStrong flex items-center justify-center shrink-0 relative">
-            <div className="w-5 h-5 rounded-full bg-studio-accent" />
-            <span className="absolute -bottom-1 -right-1 w-3 h-3 rounded-full bg-studio-emerald border-2 border-studio-canvas" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-[22px] font-semibold tracking-tight text-studio-text">
-                R&A Studio
-              </h1>
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded bg-studio-accent/15 border border-studio-accent/40 text-studio-accent">
-                ALPHA 1.0.0
-              </span>
-            </div>
-            <p className="mt-1 text-[13px] text-studio-muted leading-relaxed max-w-lg">
-              Zero-cloud P2P collaborative desktop studio over Tailscale. Installs the desktop client,
-              custom system tray, and local background sync engine.
-            </p>
-          </div>
-        </div>
+      <div className="flex-1 flex flex-col items-center justify-center text-center space-y-5">
+        <motion.img
+          src={raLogo}
+          alt="R&A Software Studio"
+          initial={{ opacity: 0, scale: 0.88 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+          className="w-20 h-20 rounded-2xl border border-white/15 shadow-2xl object-cover"
+        />
 
-        {/* Live Tailscale Preflight Card */}
-        <div className="rounded-lg bg-studio-panel border border-studio-border p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Radio className="w-4 h-4 text-studio-accent" />
-              <span className="font-mono text-[11px] uppercase tracking-wider text-studio-text font-semibold">
-                Tailscale Network Preflight
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onRecheck}
-              disabled={checking}
-              className="h-6 px-2 rounded bg-studio-surface border border-studio-border hover:border-studio-borderStrong font-mono text-[10px] text-studio-muted hover:text-studio-text flex items-center gap-1.5 transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3 h-3 ${checking ? "animate-spin" : ""}`} />
-              <span>RE-SCAN</span>
-            </button>
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.24, delay: 0.06 }}
+          className="space-y-1.5"
+        >
+          <div className="inline-flex items-center gap-2.5">
+            <h1 className="text-[24px] font-bold tracking-tight text-[#ECF0F6]">
+              R&amp;A Software Studio
+            </h1>
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded-md bg-[#5B9BD5]/15 border border-[#5B9BD5]/35 text-[#7BB3E8]">
+              ALPHA 1.0.0
+            </span>
+          </div>
+          <p className="text-[13.5px] text-[#96A2B2] max-w-md mx-auto leading-relaxed">
+            Your unified collaborative desktop workspace for live sync, voice, and screen sharing.
+          </p>
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.24, delay: 0.12 }}
+          className="w-full max-w-md px-4 py-3 rounded-xl bg-[#14171C] border border-white/10 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {checking ? (
+              <div className="w-4 h-4 rounded-full border-2 border-[#5B9BD5] border-t-transparent animate-spin shrink-0" />
+            ) : isHealthy ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
+            <span className="text-[12.5px] font-medium text-[#ECF0F6] truncate">
+              {checking
+                ? "Checking Tailscale..."
+                : isHealthy
+                ? "Tailscale Ready"
+                : tailscale?.installed
+                ? "Tailscale Installed (Not Connected)"
+                : "Tailscale Not Installed"}
+            </span>
           </div>
 
-          <div className="p-3 rounded-md bg-studio-surface border border-studio-border flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              {checking ? (
-                <div className="w-4 h-4 rounded-full border-2 border-studio-accent border-t-transparent animate-spin shrink-0" />
-              ) : isHealthy ? (
-                <CheckCircle2 className="w-5 h-5 text-studio-emerald shrink-0" />
-              ) : (
-                <ShieldAlert className="w-5 h-5 text-studio-amber shrink-0" />
-              )}
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-studio-text">
-                  {checking
-                    ? "Inspecting local Tailscale daemon..."
-                    : isHealthy
-                    ? `Tailscale Online · ${tailscale?.hostName || "Ready"}`
-                    : tailscale?.installed
-                    ? "Tailscale Installed (Not Running)"
-                    : "Tailscale Not Detected"}
-                </div>
-                <div className="font-mono text-[11px] text-studio-muted truncate">
-                  {checking ? "Executing tailscale status --json" : tailscale?.detail}
-                </div>
-              </div>
-            </div>
-
+          <div className="flex items-center gap-1.5 shrink-0">
             {!checking && !tailscale?.installed && (
               <button
                 type="button"
                 onClick={onDownloadTailscale}
-                className="shrink-0 h-8 px-3 rounded bg-studio-amber/15 border border-studio-amber/40 text-studio-amber hover:bg-studio-amber/25 font-mono text-[10.5px] font-semibold flex items-center gap-1.5 transition-colors"
+                className="h-7 px-2.5 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-300 hover:bg-amber-400/25 text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>GET TAILSCALE</span>
+                <Download className="w-3 h-3" />
+                <span>Install Tailscale</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={onRecheck}
+              disabled={checking}
+              aria-label="Refresh status"
+              className="h-7 w-7 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors disabled:opacity-40"
+            >
+              <RefreshCw className={`w-3 h-3 ${checking ? "animate-spin" : ""}`} />
+            </button>
           </div>
-        </div>
+        </motion.div>
       </div>
 
-      {/* Footer CTA */}
-      <div className="pt-4 border-t border-studio-border flex items-center justify-between">
-        <span className="font-mono text-[10.5px] text-studio-subtle">
-          WIN64 · LOCAL ENGINE SIDECAR INCLUDED
-        </span>
-        <button
+      <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between">
+        <span className="text-[11.5px] text-[#667282]">Windows 64-bit Installer</span>
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.98 }}
           onClick={onNext}
-          className="h-9 px-5 rounded-md bg-studio-accent hover:bg-studio-accentHover text-studio-accentInk font-semibold text-[12.5px] flex items-center gap-2 transition-colors"
+          className="h-10 px-6 rounded-xl bg-[#5B9BD5] hover:bg-[#7BB3E8] text-[#0D0F12] font-semibold text-[13px] flex items-center gap-2 transition-colors"
         >
-          <span>Configure Install</span>
+          <span>Continue</span>
           <ArrowRight className="w-4 h-4" />
-        </button>
+        </motion.button>
       </div>
     </motion.div>
   );

@@ -11,6 +11,7 @@ export default defineConfig({
       input: {
         main: path.resolve(__dirname, "index.html"),
         tray: path.resolve(__dirname, "tray.html"),
+        notification: path.resolve(__dirname, "notification.html"),
       },
     },
   },

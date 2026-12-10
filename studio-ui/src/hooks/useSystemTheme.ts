@@ -1,14 +1,19 @@
 import { useEffect, useState } from "react";
+import { ThemeMode } from "../types/studio";
 
-export type ThemeMode = "system" | "dark" | "light";
+export type { ThemeMode };
 
-const STORAGE_KEY = "ra_studio_theme_mode";
+const STORAGE_KEY = "ra_studio_theme_mode_v3";
+
+function isValidTheme(val: string | null): val is ThemeMode {
+  return val === "dark" || val === "system" || val === "light";
+}
 
 export function useSystemTheme(overrideMode?: ThemeMode) {
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     if (overrideMode) return overrideMode;
-    const saved = localStorage.getItem(STORAGE_KEY) as ThemeMode | null;
-    return saved === "dark" || saved === "light" || saved === "system" ? saved : "system";
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return isValidTheme(saved) ? saved : "dark";
   });
 
   const activeMode = overrideMode ?? themeMode;
@@ -23,6 +28,7 @@ export function useSystemTheme(overrideMode?: ThemeMode) {
     const apply = () => {
       const useDark = activeMode === "dark" || (activeMode === "system" && media.matches);
       document.documentElement.classList.toggle("dark", useDark);
+      document.documentElement.classList.remove("ra-special");
     };
 
     apply();
@@ -31,7 +37,7 @@ export function useSystemTheme(overrideMode?: ThemeMode) {
   }, [activeMode, overrideMode, themeMode]);
 
   const cycleTheme = () => {
-    setThemeMode((prev) => (prev === "system" ? "dark" : prev === "dark" ? "light" : "system"));
+    setThemeMode((prev) => (prev === "dark" ? "light" : prev === "light" ? "system" : "dark"));
   };
 
   return { themeMode: activeMode, setThemeMode, cycleTheme };

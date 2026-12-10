@@ -12,65 +12,72 @@ interface StepCompleteProps {
 export const StepComplete: React.FC<StepCompleteProps> = ({ result, onLaunch, onClose }) => {
   return (
     <motion.div
-      key="step-complete"
-      initial={{ opacity: 0, scale: 0.97 }}
+      initial={{ opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
-      transition={{ type: "spring", stiffness: 360, damping: 28 }}
+      exit={{ opacity: 0, scale: 0.96 }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       className="h-full flex flex-col justify-between"
     >
       <div className="flex-1 flex flex-col items-center justify-center text-center space-y-4">
         {result.success ? (
           <>
-            <div className="w-14 h-14 rounded-2xl bg-studio-emerald/15 border border-studio-emerald/40 flex items-center justify-center">
-              <CheckCircle2 className="w-7 h-7 text-studio-emerald" />
-            </div>
-            <div>
-              <h2 className="text-[20px] font-semibold text-studio-text tracking-tight">
-                R&A Studio Alpha 1.0.0 Ready
+            <motion.div
+              initial={{ scale: 0.6, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: "spring", stiffness: 360, damping: 24 }}
+              className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center"
+            >
+              <CheckCircle2 className="w-8 h-8 text-emerald-400" />
+            </motion.div>
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24, delay: 0.08 }}
+            >
+              <h2 className="text-[21px] font-bold text-[#ECF0F6] tracking-tight">
+                R&amp;A Software Studio is Ready
               </h2>
-              <p className="text-[12.5px] text-studio-muted mt-1 max-w-md">
-                Application binaries, local P2P engine, shortcuts, and Windows Apps registration completed cleanly.
+              <p className="text-[13px] text-[#96A2B2] mt-1">
+                Installation completed cleanly. You can launch the studio right now.
               </p>
-            </div>
-            <div className="px-3 py-1.5 rounded bg-studio-surface border border-studio-border font-mono text-[11px] text-studio-muted">
+            </motion.div>
+            <div className="px-3.5 py-1.5 rounded-lg bg-[#14171C] border border-white/10 font-mono text-[11px] text-[#96A2B2] max-w-md truncate">
               {result.targetDir}
             </div>
           </>
         ) : (
           <>
-            <div className="w-14 h-14 rounded-2xl bg-studio-crimson/15 border border-studio-crimson/40 flex items-center justify-center">
-              <AlertTriangle className="w-7 h-7 text-studio-crimson" />
+            <div className="w-16 h-16 rounded-2xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-center">
+              <AlertTriangle className="w-8 h-8 text-rose-400" />
             </div>
             <div>
-              <h2 className="text-[20px] font-semibold text-studio-text tracking-tight">
-                Installation Interrupted
-              </h2>
-              <p className="text-[12px] font-mono text-studio-crimson mt-1 max-w-lg">
-                {result.error}
-              </p>
+              <h2 className="text-[20px] font-semibold text-[#ECF0F6]">Installation Interrupted</h2>
+              <p className="text-[12px] font-mono text-rose-400 mt-1 max-w-md">{result.error}</p>
             </div>
           </>
         )}
       </div>
 
-      <div className="pt-4 border-t border-studio-border flex items-center justify-end gap-2">
+      <div className="pt-4 border-t border-white/[0.08] flex items-center justify-end gap-2.5">
         <button
           type="button"
           onClick={onClose}
-          className="h-9 px-4 rounded-md bg-studio-surface border border-studio-border hover:border-studio-borderStrong text-[12px] text-studio-muted hover:text-studio-text transition-colors"
+          className="h-10 px-4 rounded-xl bg-[#14171C] hover:bg-[#1A1E25] border border-white/10 text-[12.5px] text-[#96A2B2] hover:text-white transition-colors"
         >
           Close
         </button>
 
         {result.success && (
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
             onClick={onLaunch}
-            className="h-9 px-5 rounded-md bg-studio-accent hover:bg-studio-accentHover text-studio-accentInk font-semibold text-[12.5px] flex items-center gap-2 transition-colors"
+            className="h-10 px-6 rounded-xl bg-[#5B9BD5] hover:bg-[#7BB3E8] text-[#0D0F12] font-semibold text-[13px] flex items-center gap-2 transition-colors"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            <span>Launch Studio Alpha 1.0.0</span>
-          </button>
+            <span>Launch Studio</span>
+          </motion.button>
         )}
       </div>
     </motion.div>

@@ -1,15 +1,35 @@
-import { Mic, MicOff, MonitorUp, Phone, PhoneOff, Radio, RefreshCw, Unplug } from "lucide-react";
-import React from "react";
+import {
+  AlertTriangle,
+  HeadphoneOff,
+  Headphones,
+  Mic,
+  MicOff,
+  MonitorUp,
+  Phone,
+  PhoneOff,
+  Radio,
+  RefreshCw,
+  Unplug,
+} from "lucide-react";
+import React, { useEffect, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { PeerConnectionStatus, PeerInfo } from "../../types/studio";
+import { ScreenPickerModal, ScreenSourceItem } from "../ScreenPickerModal";
 import { ScreenShareStage } from "../ScreenShareStage";
 
 interface VoiceScreenViewProps {
+  username: string;
+  avatarDataUrl?: string | null;
+  tailscaleConnected: boolean;
+  onOpenNetworkSettings: () => void;
   peers: PeerInfo[];
   connectedPeer: PeerInfo | null;
   peerStatus: PeerConnectionStatus;
   voiceActive: boolean;
+  callStartedAt: number | null;
+  localSpeaking: boolean;
   micMuted: boolean;
+  deafened: boolean;
   isSharingScreen: boolean;
   activeScreenStream: MediaStream | null;
   isLocalScreenPreview: boolean;
@@ -19,17 +39,31 @@ interface VoiceScreenViewProps {
   onStartVoice: () => void;
   onStopVoice: () => void;
   onToggleMic: () => void;
-  onToggleScreenShare: () => void;
+  onToggleDeafen: () => void;
+  onStartScreenShare: (sourceId?: string) => void;
   onStopScreenShare: () => void;
+}
+
+function formatCallTime(startedAt: number | null, now: number): string {
+  if (!startedAt) return "00:00";
+  const sec = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
 }
 
 export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
   ({
+    username,
+    avatarDataUrl,
+    tailscaleConnected,
+    onOpenNetworkSettings,
     peers,
     connectedPeer,
     peerStatus,
     voiceActive,
+    callStartedAt,
+    localSpeaking,
     micMuted,
+    deafened,
     isSharingScreen,
     activeScreenStream,
     isLocalScreenPreview,
@@ -39,73 +73,233 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
     onStartVoice,
     onStopVoice,
     onToggleMic,
-    onToggleScreenShare,
+    onToggleDeafen,
+    onStartScreenShare,
     onStopScreenShare,
   }) => {
     const { t } = useI18n();
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const [loadingSources, setLoadingSources] = useState(false);
+    const [screenSources, setScreenSources] = useState<ScreenSourceItem[]>([]);
+    const [now, setNow] = useState(Date.now());
+
+    useEffect(() => {
+      if (!voiceActive || !callStartedAt) return;
+      setNow(Date.now());
+      const timer = window.setInterval(() => setNow(Date.now()), 1000);
+      return () => window.clearInterval(timer);
+    }, [callStartedAt, voiceActive]);
+
+    const handleScreenShareClick = async () => {
+      if (!voiceActive) return;
+      if (isSharingScreen) {
+        onStopScreenShare();
+        return;
+      }
+
+      if (window.studioBridge) {
+        setPickerOpen(true);
+        setLoadingSources(true);
+        try {
+          const sources = await window.studioBridge.getScreenSources();
+          setScreenSources(sources);
+        } finally {
+          setLoadingSources(false);
+        }
+      } else {
+        onStartScreenShare();
+      }
+    };
+
+    const peerDisplayName = connectedPeer?.displayName || connectedPeer?.hostName || "";
 
     return (
-      <div className="h-full flex flex-col overflow-hidden">
+      <div className="h-full flex flex-col overflow-hidden relative">
         <ScreenShareStage
           stream={activeScreenStream}
-          peerLabel={connectedPeer?.displayName || connectedPeer?.hostName || "Peer"}
+          peerLabel={peerDisplayName || t("teammateLabel")}
           isLocalPreview={isLocalScreenPreview}
           onClose={onStopScreenShare}
         />
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-6 pb-24 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-[18px] font-semibold text-studio-text">{t("commsTitle")}</h1>
               <p className="text-[13px] text-studio-muted mt-0.5">{t("commsSubtitle")}</p>
             </div>
 
-            
+            {voiceActive ? (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-studio-emerald/10 border border-studio-emerald/35">
+                <span className="w-2 h-2 rounded-full bg-studio-emerald" />
+                <span className="text-[12px] font-semibold text-studio-emerald">
+                  {t("activeCallFloatingTitle")}
+                </span>
+                <span className="font-mono text-[12px] text-studio-emerald tabular-nums ltr-isolate">
+                  {formatCallTime(callStartedAt, now)}
+                </span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!tailscaleConnected}
+                onClick={onStartVoice}
+                title={!tailscaleConnected ? t("tailscaleRequiredCallDesc") : undefined}
+                className="h-10 px-4 rounded-xl bg-studio-accent hover:bg-studio-accentHover text-studio-accentInk text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Phone className="w-4 h-4" />
+                <span>{t("startVoiceCall")}</span>
+              </button>
+            )}
           </div>
 
-          {/* Voice & Screen Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <button
-              type="button"
-              onClick={voiceActive ? onStopVoice : onStartVoice}
-              className={`h-12 px-4 rounded-xl border text-[13px] font-semibold flex items-center justify-center gap-2 transition-colors ${
-                voiceActive
-                  ? "bg-studio-emerald/15 border-studio-emerald/50 text-studio-emerald"
-                  : "glass-card hover:border-studio-accent/50 text-studio-text"
-              }`}
-            >
-              {voiceActive ? <PhoneOff className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
-              <span>{voiceActive ? t("endVoiceCall") : t("startVoiceCall")}</span>
-            </button>
+          {/* Mandatory Tailscale Prerequisite Notice */}
+          {!tailscaleConnected && (
+            <div className="p-4 rounded-2xl bg-studio-amber/10 border border-studio-amber/35 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-studio-amber/15 border border-studio-amber/35 text-studio-amber flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-studio-text">
+                    {t("tailscaleRequiredCallTitle")}
+                  </div>
+                  <p className="text-[12px] text-studio-muted mt-0.5">
+                    {t("tailscaleRequiredCallDesc")}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onRefreshPeers}
+                  className="h-8 px-3 rounded-lg glass-card hover:border-studio-accent/50 text-[12px] text-studio-text flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{t("refreshPeers")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenNetworkSettings}
+                  className="h-8 px-3.5 rounded-lg bg-studio-amber/20 hover:bg-studio-amber/30 border border-studio-amber/40 text-studio-amber text-[12px] font-semibold transition-colors"
+                >
+                  {t("openNetworkSettingsBtn")}
+                </button>
+              </div>
+            </div>
+          )}
 
-            <button
-              type="button"
-              onClick={onToggleMic}
-              className={`h-12 px-4 rounded-xl border text-[13px] font-semibold flex items-center justify-center gap-2 transition-colors ${
-                micMuted
-                  ? "bg-studio-crimson/15 border-studio-crimson/50 text-studio-crimson"
-                  : "glass-card hover:border-white/20 text-studio-text"
-              }`}
-            >
-              {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span>{micMuted ? t("micMuted") : t("micLive")}</span>
-            </button>
+          {/* Live Participants Stage (Shown when in a call or connected to a peer) */}
+          {(voiceActive || connectedPeer) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* Local Participant Card (You) */}
+              <div
+                className={`p-4 rounded-2xl glass-panel border transition-all flex items-center justify-between gap-4 ${
+                  localSpeaking ? "border-studio-emerald/70" : "border-white/10"
+                }`}
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  {avatarDataUrl ? (
+                    <img
+                      src={avatarDataUrl}
+                      alt={username}
+                      className={`w-12 h-12 rounded-2xl object-cover border-2 shrink-0 transition-all ${
+                        localSpeaking
+                          ? "border-studio-emerald ring-2 ring-studio-emerald/35"
+                          : "border-white/15"
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      dir="auto"
+                      className={`w-12 h-12 rounded-2xl bg-studio-surface text-studio-accent font-sans text-[16px] font-bold leading-none flex items-center justify-center border-2 shrink-0 transition-all ${
+                        localSpeaking
+                          ? "border-studio-emerald ring-2 ring-studio-emerald/35"
+                          : "border-white/15"
+                      }`}
+                    >
+                      {username.trim().slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
 
-            <button
-              type="button"
-              onClick={onToggleScreenShare}
-              className={`h-12 px-4 rounded-xl border text-[13px] font-semibold flex items-center justify-center gap-2 transition-colors ${
-                isSharingScreen
-                  ? "bg-studio-accent/15 border-studio-accent text-studio-accent"
-                  : "glass-card hover:border-studio-accent/50 text-studio-text"
-              }`}
-            >
-              <MonitorUp className="w-4 h-4" />
-              <span>{isSharingScreen ? t("stopScreenShare") : t("shareScreen")}</span>
-            </button>
-          </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[14px] font-semibold text-studio-text truncate">
+                        {username}
+                      </span>
+                      <span className="text-[11px] text-studio-subtle">({t("youLabel")})</span>
+                    </div>
+                    <div className="text-[11.5px] text-studio-muted mt-0.5">
+                      {localSpeaking
+                        ? t("speakingNow")
+                        : deafened
+                        ? t("deafenActive")
+                        : micMuted
+                        ? t("micMuted")
+                        : voiceActive
+                        ? t("callLiveStatus")
+                        : t("readyToTalk")}
+                    </div>
+                  </div>
+                </div>
 
-          {/* Real, Deduplicated Online Tailscale Peers */}
+                {/* Participant Status Icons */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isSharingScreen && (
+                    <span
+                      title={t("sharingScreenBadge")}
+                      className="w-7 h-7 rounded-lg bg-studio-accent/15 border border-studio-accent/40 text-studio-accent flex items-center justify-center"
+                    >
+                      <MonitorUp className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                  {micMuted && (
+                    <span
+                      title={t("micMuted")}
+                      className="w-7 h-7 rounded-lg bg-studio-crimson/15 border border-studio-crimson/40 text-studio-crimson flex items-center justify-center"
+                    >
+                      <MicOff className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                  {deafened && (
+                    <span
+                      title={t("deafenActive")}
+                      className="w-7 h-7 rounded-lg bg-studio-crimson/15 border border-studio-crimson/40 text-studio-crimson flex items-center justify-center"
+                    >
+                      <HeadphoneOff className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Remote Teammate Card */}
+              {connectedPeer && (
+                <div className="p-4 rounded-2xl glass-panel border border-white/10 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      dir="auto"
+                      className="w-12 h-12 rounded-2xl bg-studio-accent/15 border-2 border-studio-accent/40 text-studio-accent font-sans text-[16px] font-bold leading-none flex items-center justify-center shrink-0"
+                    >
+                      {peerDisplayName.trim().slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-semibold text-studio-text truncate">
+                        {peerDisplayName}
+                      </div>
+                      <div className="font-mono text-[11px] text-studio-muted mt-0.5 ltr-isolate">
+                        {connectedPeer.tailscaleIp}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-studio-emerald/15 border border-studio-emerald/35 text-[11px] font-medium text-studio-emerald shrink-0">
+                    {t("statusOnline")}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Online Tailscale Peers */}
           <div className="rounded-2xl glass-panel overflow-hidden">
             <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -155,7 +349,6 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
                             {peer.displayName || peer.hostName}
                           </span>
                         </div>
-                        {/* Strict LTR isolate so IP & OS never flip in Hebrew RTL */}
                         <div className="mt-1 font-mono text-[11px] text-studio-muted ltr-isolate inline-flex items-center gap-1.5">
                           <span>{peer.tailscaleIp}</span>
                           <span>·</span>
@@ -188,6 +381,108 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
             </div>
           </div>
         </div>
+
+        {/* Fixed Symmetrical Floating Bottom Control Bar */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-4 z-20">
+          <div className="pointer-events-auto px-3 py-2 rounded-2xl bg-[#0B111A]/95 border border-white/15 shadow-2xl flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleMic}
+              title={micMuted ? t("unmuteMicAction") : t("muteMicAction")}
+              className={`h-10 px-3.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-2 transition-colors ${
+                micMuted
+                  ? "bg-studio-crimson/15 border-studio-crimson/50 text-studio-crimson"
+                  : "bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-white"
+              }`}
+            >
+              {micMuted ? <MicOff className="w-4 h-4 shrink-0" /> : <Mic className="w-4 h-4 shrink-0" />}
+              <span className="hidden sm:inline">
+                {micMuted ? t("unmuteMicAction") : t("muteMicAction")}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleDeafen}
+              title={deafened ? t("undeafenAction") : t("deafenAction")}
+              className={`h-10 px-3.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-2 transition-colors ${
+                deafened
+                  ? "bg-studio-crimson/15 border-studio-crimson/50 text-studio-crimson"
+                  : "bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-white"
+              }`}
+            >
+              {deafened ? (
+                <HeadphoneOff className="w-4 h-4 shrink-0" />
+              ) : (
+                <Headphones className="w-4 h-4 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {deafened ? t("undeafenAction") : t("deafenAction")}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!voiceActive}
+              onClick={() => void handleScreenShareClick()}
+              title={
+                !voiceActive
+                  ? t("screenShareRequiresCall")
+                  : isSharingScreen
+                  ? t("stopScreenShare")
+                  : t("shareScreen")
+              }
+              className={`h-10 px-3.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-2 transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
+                isSharingScreen
+                  ? "bg-studio-accent/20 border-studio-accent text-studio-accent"
+                  : "bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-white"
+              }`}
+            >
+              <MonitorUp className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">
+                {isSharingScreen ? t("stopScreenShare") : t("shareScreen")}
+              </span>
+            </button>
+
+            <div className="w-px h-6 bg-white/10 mx-0.5" />
+
+            <button
+              type="button"
+              disabled={!voiceActive && !tailscaleConnected}
+              onClick={voiceActive ? onStopVoice : onStartVoice}
+              title={
+                !voiceActive && !tailscaleConnected
+                  ? t("tailscaleRequiredCallDesc")
+                  : voiceActive
+                  ? t("endVoiceCall")
+                  : t("startVoiceCall")
+              }
+              className={`h-10 px-4 rounded-xl border text-[12.5px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                voiceActive
+                  ? "bg-studio-crimson hover:bg-rose-600 border-studio-crimson text-white"
+                  : "bg-studio-emerald/20 hover:bg-studio-emerald/30 border-studio-emerald/50 text-studio-emerald"
+              }`}
+            >
+              {voiceActive ? (
+                <PhoneOff className="w-4 h-4 shrink-0" />
+              ) : (
+                <Phone className="w-4 h-4 shrink-0" />
+              )}
+              <span>{voiceActive ? t("endVoiceCall") : t("startVoiceCall")}</span>
+            </button>
+          </div>
+        </div>
+
+        <ScreenPickerModal
+          open={pickerOpen}
+          sources={screenSources}
+          loading={loadingSources}
+          onSelect={(sourceId) => {
+            setPickerOpen(false);
+            onStartScreenShare(sourceId);
+          }}
+          onClose={() => setPickerOpen(false)}
+        />
       </div>
     );
   }

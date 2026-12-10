@@ -1,0 +1,23 @@
+R&A SOFTWARE STUDIO — END-USER LICENSE AGREEMENT (ALPHA 1.0.0)
+================================================================
+
+Copyright (c) 2026 R&A Software Studio. All rights reserved.
+
+1. SOFTWARE GRANT
+   R&A Software Studio grants you a non-exclusive, revocable license to
+   install and use R&A Studio ("the Software") on Windows workstations
+   for personal and team software development collaboration.
+
+2. LOCAL-FIRST & PRIVACY ARCHITECTURE
+   The Software operates strictly peer-to-peer over your private Tailscale
+   network. Your profile credentials, workspace boards, and synchronized
+   source files remain stored locally on your machine and are never
+   uploaded to third-party cloud servers by R&A Software Studio.
+
+3. ALPHA RELEASE DISCLAIMER
+   This build is an Alpha pre-release (Alpha 1.0.0) provided "AS IS",
+   without warranty of any kind, express or implied. Always maintain
+   standard Git backups of your source repositories.
+
+4. CONTACT & SECURITY
+   Repository: https://github.com/RA-Network-Dev-Studio/R-A-Studio-Launcher

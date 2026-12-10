@@ -20,20 +20,20 @@
 }
 
 .dark {
-  /* Dark Tactile Glassmorphism — Midnight Navy & Ice-Blue */
-  --studio-canvas: 6 12 23;
-  --studio-panel: 10 20 36;
-  --studio-surface: 15 28 49;
-  --studio-elevated: 22 39 66;
-  --studio-border: 32 53 84;
-  --studio-border-strong: 52 84 128;
-  --studio-text: 238 245 255;
-  --studio-muted: 148 176 211;
-  --studio-subtle: 98 127 164;
-  --studio-accent: 112 198 250;
-  --studio-accent-hover: 156 219 255;
-  --studio-accent-ink: 6 12 23;
-  --studio-grid-dot: rgba(112, 198, 250, 0.055);
+  /* Default Dark Theme — R&A Studio Charcoal (#0D0F12 / #14171C) & Restrained Soft Blue (#5B9BD5 / #7BB3E8) */
+  --studio-canvas: 13 15 18;
+  --studio-panel: 20 23 28;
+  --studio-surface: 26 30 37;
+  --studio-elevated: 34 39 48;
+  --studio-border: 44 51 63;
+  --studio-border-strong: 62 72 88;
+  --studio-text: 236 240 246;
+  --studio-muted: 150 162 178;
+  --studio-subtle: 102 114 130;
+  --studio-accent: 91 155 213;
+  --studio-accent-hover: 123 179 232;
+  --studio-accent-ink: 13 15 18;
+  --studio-grid-dot: rgba(123, 179, 232, 0.045);
 }
 
 @layer base {
@@ -70,14 +70,14 @@
 
 .studio-ambient-bg {
   background-image:
-    radial-gradient(640px circle at 15% 0%, rgb(var(--studio-accent) / 0.07), transparent 60%),
-    radial-gradient(520px circle at 88% 95%, rgb(var(--studio-accent) / 0.05), transparent 60%),
+    radial-gradient(640px circle at 15% 0%, rgb(var(--studio-accent) / 0.065), transparent 60%),
+    radial-gradient(520px circle at 88% 95%, rgb(var(--studio-accent) / 0.045), transparent 60%),
     radial-gradient(var(--studio-grid-dot) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 22px 22px;
 }
 
 .glass-panel {
-  background: rgb(var(--studio-panel) / 0.72);
+  background: rgb(var(--studio-panel) / 0.78);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.08);

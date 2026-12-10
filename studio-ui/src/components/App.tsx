@@ -4,95 +4,260 @@ import { useAuthVault } from "../hooks/useAuthVault";
 import { useStudioEngine } from "../hooks/useStudioEngine";
 import { useSystemTheme } from "../hooks/useSystemTheme";
 import { I18nProvider, useI18n } from "../i18n/useI18n";
-import { NavCategory, SettingsCategory } from "../types/studio";
-import { playStudioChime } from "../utils/sound";
+import {
+  BoardCard,
+  BoardColumnId,
+  DiagnosticLogEntry,
+  NavCategory,
+  NotificationSettings,
+  SettingsCategory,
+} from "../types/studio";
+import { playNotificationPreset } from "../utils/sound";
+import { ActiveCallFloatingBar } from "./ActiveCallFloatingBar";
 import { AuthGate } from "./AuthGate";
 import { NavSidebar } from "./NavSidebar";
-import { OnboardingTour } from "./OnboardingTour";
+import { OnboardingProgress, OnboardingTour } from "./OnboardingTour";
 import { PeerPopoutToast } from "./PeerPopoutToast";
 import { StudioToast, ToastContainer } from "./ToastContainer";
 import { TopBar } from "./TopBar";
 import { LiveSyncView } from "./views/LiveSyncView";
 import { SettingsView } from "./views/SettingsView";
 import { VoiceScreenView } from "./views/VoiceScreenView";
+import { CodeVaultView } from "./views/CodeVaultView";
+import { DevUtilitiesView } from "./views/DevUtilitiesView";
+import { DiagnosticsView } from "./views/DiagnosticsView";
+import { SnapshotsTimelineView } from "./views/SnapshotsTimelineView";
 import { WorkspaceView } from "./views/WorkspaceView";
 
-const ONBOARDING_STORAGE_KEY = "ra_studio_onboarding_done_v1";
-const SOUND_STORAGE_KEY = "ra_studio_sound_enabled_v1";
+const ONBOARDING_STORAGE_KEY = "ra_studio_onboarding_done_v2";
+const NOTIF_SETTINGS_KEY = "ra_studio_notif_settings_v1";
+const FLOATING_CALL_BAR_KEY = "ra_studio_show_floating_call_bar_v1";
+
+const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
+  position: "bottom-right",
+  soundPreset: "cyber-chime",
+  accentColor: "cyan",
+};
+
+function loadNotifSettings(): NotificationSettings {
+  try {
+    const raw = localStorage.getItem(NOTIF_SETTINGS_KEY);
+    if (!raw) return DEFAULT_NOTIF_SETTINGS;
+    return { ...DEFAULT_NOTIF_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_NOTIF_SETTINGS;
+  }
+}
 
 const StudioShell: React.FC = () => {
   const { language, setLanguage, t } = useI18n();
   const { themeMode, setThemeMode, cycleTheme } = useSystemTheme();
   const auth = useAuthVault();
 
-  const username = auth.status.identity?.username || "R&A User";
+  const identity = auth.status.identity;
+  const username = identity?.username || "R&A User";
   const studio = useStudioEngine(username, themeMode, language);
 
   const [activeNav, setActiveNav] = useState<NavCategory>("workspace");
   const [settingsTab, setSettingsTab] = useState<SettingsCategory>("general");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  // Action-Driven Onboarding state
   const [tourOpen, setTourOpen] = useState(false);
-
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
-    const saved = localStorage.getItem(SOUND_STORAGE_KEY);
-    return saved !== "0";
+  const [tourProgress, setTourProgress] = useState<OnboardingProgress>({
+    createdCard: false,
+    movedToInProgress: false,
+    openedSearch: false,
   });
-  const [toasts, setToasts] = useState<StudioToast[]>([]);
 
-  const pushToast = useCallback(
-    (title: string, variant: "info" | "success" | "error" = "info", detail?: string) => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, title, detail, variant }]);
-      if (soundEnabled) playStudioChime(variant);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, 4200);
-    },
-    [soundEnabled]
-  );
+  // Floating Active Call Bar preference (persisted)
+  const [showFloatingCallBar, setShowFloatingCallBar] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(FLOATING_CALL_BAR_KEY);
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
 
-  const toggleSound = useCallback(() => {
-    setSoundEnabled((prev) => {
+  const toggleFloatingCallBar = useCallback(() => {
+    setShowFloatingCallBar((prev) => {
       const next = !prev;
-      localStorage.setItem(SOUND_STORAGE_KEY, next ? "1" : "0");
-      if (next) playStudioChime("info");
+      try {
+        localStorage.setItem(FLOATING_CALL_BAR_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
       return next;
     });
   }, []);
 
-  // Toast on Snapshot results
+  // Live Diagnostics Activity Log
+  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>(() => [
+    {
+      id: `log-boot-${Date.now()}`,
+      level: "info",
+      source: "System",
+      message: "R&A Studio initialized",
+      timestamp: Date.now(),
+    },
+  ]);
+
+  const appendDiagLog = useCallback(
+    (
+      source: DiagnosticLogEntry["source"],
+      level: DiagnosticLogEntry["level"],
+      message: string
+    ) => {
+      setDiagnosticLogs((prev) => [
+        {
+          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          source,
+          level,
+          message,
+          timestamp: Date.now(),
+        },
+        ...prev.slice(0, 99),
+      ]);
+    },
+    []
+  );
+
+  // External Desktop Notification Settings
+  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(() => loadNotifSettings());
+  const [browserFallbackToasts, setBrowserFallbackToasts] = useState<StudioToast[]>([]);
+
+  const updateNotifSettings = useCallback((patch: Partial<NotificationSettings>) => {
+    setNotifSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(NOTIF_SETTINGS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const pushDesktopAlert = useCallback(
+    (title: string, detail?: string, variant: "info" | "success" | "error" = "info") => {
+      const id = `hud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      if (window.studioBridge) {
+        window.studioBridge.pushDesktopNotification({
+          id,
+          title,
+          detail,
+          variant,
+          position: notifSettings.position,
+          accentColor: notifSettings.accentColor,
+          soundPreset: notifSettings.soundPreset,
+          language,
+          durationMs: 4800,
+        });
+        return;
+      }
+
+      // Browser-only fallback when running `vite` outside Electron
+      setBrowserFallbackToasts((prev) => [...prev.slice(-2), { id, title, detail, variant }]);
+      playNotificationPreset(notifSettings.soundPreset);
+      window.setTimeout(() => {
+        setBrowserFallbackToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 4500);
+    },
+    [language, notifSettings]
+  );
+
+  useEffect(() => {
+    appendDiagLog(
+      "Engine",
+      studio.engineOnline ? "success" : "warn",
+      studio.engineOnline ? "Connected to local Studio Engine (:8765)" : "Studio Engine disconnected"
+    );
+  }, [appendDiagLog, studio.engineOnline]);
+
+  useEffect(() => {
+    appendDiagLog(
+      "Tailscale",
+      studio.tailscaleConnected ? "success" : "warn",
+      studio.tailscaleConnected
+        ? `Tailscale mesh active (${studio.selfPeer?.tailscaleIp || "online"})`
+        : "Tailscale mesh offline"
+    );
+  }, [appendDiagLog, studio.selfPeer?.tailscaleIp, studio.tailscaleConnected]);
+
+  // Desktop notification on Snapshot results
   const lastSnapTs = useRef<number>(0);
   useEffect(() => {
     if (studio.lastSnapshot && studio.lastSnapshot.timestamp !== lastSnapTs.current) {
       lastSnapTs.current = studio.lastSnapshot.timestamp;
       if (studio.lastSnapshot.success) {
-        pushToast(t("toastSnapshotSaved"), "success", studio.lastSnapshot.fileName);
+        pushDesktopAlert(t("toastSnapshotSaved"), studio.lastSnapshot.fileName, "success");
       } else {
-        pushToast(studio.lastSnapshot.error || "Snapshot error", "error");
+        pushDesktopAlert(studio.lastSnapshot.error || "Snapshot error", undefined, "error");
       }
     }
-  }, [pushToast, studio.lastSnapshot, t]);
+  }, [pushDesktopAlert, studio.lastSnapshot, t]);
 
-  // Chime when a real Tailscale peer comes online
+  // Desktop notification when a real Tailscale teammate comes online
   useEffect(() => {
-    if (studio.popoutPeer && soundEnabled) {
-      playStudioChime("info");
+    if (studio.popoutPeer) {
+      pushDesktopAlert(
+        t("peerOnlineTitle"),
+        `${studio.popoutPeer.displayName || studio.popoutPeer.hostName} · ${studio.popoutPeer.tailscaleIp}`,
+        "info"
+      );
     }
-  }, [soundEnabled, studio.popoutPeer]);
+  }, [pushDesktopAlert, studio.popoutPeer, t]);
 
-  // Trigger interactive onboarding automatically for first-time authenticated users
+  // Trigger interactive onboarding for first-time authenticated users
   useEffect(() => {
-    if (auth.status.identity && !localStorage.getItem(ONBOARDING_STORAGE_KEY)) {
-      const timer = window.setTimeout(() => setTourOpen(true), 350);
+    if (identity && !localStorage.getItem(ONBOARDING_STORAGE_KEY)) {
+      const timer = window.setTimeout(() => {
+        setTourProgress({ createdCard: false, movedToInProgress: false, openedSearch: false });
+        setTourOpen(true);
+      }, 350);
       return () => window.clearTimeout(timer);
     }
-  }, [auth.status.identity]);
+  }, [identity]);
 
   const finishTour = useCallback(() => {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
     setTourOpen(false);
     setActiveNav("workspace");
   }, []);
+
+  const replayTour = useCallback(() => {
+    setTourProgress({ createdCard: false, movedToInProgress: false, openedSearch: false });
+    setActiveNav("workspace");
+    setTourOpen(true);
+  }, []);
+
+  const handleUpsertCard = useCallback(
+    (card: BoardCard) => {
+      studio.upsertCard(card);
+      if (tourOpen) {
+        setTourProgress((prev) => ({ ...prev, createdCard: true }));
+      }
+    },
+    [studio, tourOpen]
+  );
+
+  const handleMoveCard = useCallback(
+    (cardId: string, targetColumn: BoardColumnId) => {
+      studio.moveCard(cardId, targetColumn);
+      if (tourOpen && targetColumn === "in_progress") {
+        setTourProgress((prev) => ({ ...prev, movedToInProgress: true }));
+      }
+    },
+    [studio, tourOpen]
+  );
+
+  const handleSearchOpened = useCallback(() => {
+    if (tourOpen) {
+      setTourProgress((prev) => ({ ...prev, openedSearch: true }));
+    }
+  }, [tourOpen]);
 
   const handleNavigate = useCallback((nav: NavCategory, tab?: SettingsCategory) => {
     setActiveNav(nav);
@@ -103,7 +268,7 @@ const StudioShell: React.FC = () => {
     return <div className="w-screen h-screen bg-studio-canvas" />;
   }
 
-  if (!auth.status.identity) {
+  if (!identity) {
     return (
       <AuthGate
         status={auth.status}
@@ -133,6 +298,7 @@ const StudioShell: React.FC = () => {
         onCycleTheme={cycleTheme}
         onToggleLanguage={() => setLanguage(language === "he" ? "en" : "he")}
         onLockStudio={() => void auth.lock()}
+        onSearchOpened={handleSearchOpened}
       />
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -142,11 +308,12 @@ const StudioShell: React.FC = () => {
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
           username={username}
+          avatarDataUrl={identity.avatarDataUrl}
           connectedPeer={studio.connectedPeer}
           onLock={() => void auth.lock()}
         />
 
-        {/* Persistent Mounted Views: Zero State Loss + <160ms GPU Transitions */}
+        {/* Persistent Mounted Views */}
         <main className="flex-1 min-w-0 overflow-hidden relative">
           <motion.div
             initial={false}
@@ -159,8 +326,8 @@ const StudioShell: React.FC = () => {
               cards={studio.cards}
               messages={studio.chatMessages}
               username={username}
-              onUpsertCard={studio.upsertCard}
-              onMoveCard={studio.moveCard}
+              onUpsertCard={handleUpsertCard}
+              onMoveCard={handleMoveCard}
               onDeleteCard={studio.deleteCard}
               onSendMessage={studio.sendChatMessage}
             />
@@ -190,32 +357,81 @@ const StudioShell: React.FC = () => {
             className={viewClass("comms")}
           >
             <VoiceScreenView
+              username={username}
+              avatarDataUrl={identity.avatarDataUrl}
+              tailscaleConnected={studio.tailscaleConnected}
+              onOpenNetworkSettings={() => handleNavigate("settings", "network")}
               peers={studio.peers}
               connectedPeer={studio.connectedPeer}
               peerStatus={studio.peerStatus}
               voiceActive={studio.rtc.voiceActive}
+              callStartedAt={studio.rtc.callStartedAt}
+              localSpeaking={studio.rtc.localSpeaking}
               micMuted={studio.rtc.micMuted}
+              deafened={studio.rtc.deafened}
               isSharingScreen={studio.rtc.isSharingScreen}
               activeScreenStream={activeScreenStream}
               isLocalScreenPreview={isLocalScreenPreview}
               onRefreshPeers={studio.refreshPeers}
               onConnectPeer={(peer) => {
                 studio.connectPeer(peer);
-                pushToast(t("toastPeerConnected"), "success", peer.displayName || peer.hostName);
+                pushDesktopAlert(t("toastPeerConnected"), peer.displayName || peer.hostName, "success");
               }}
               onDisconnectPeer={() => {
                 studio.disconnectPeer();
-                pushToast(t("toastPeerDisconnected"), "info");
+                pushDesktopAlert(t("toastPeerDisconnected"), undefined, "info");
               }}
               onStartVoice={() => void studio.rtc.startVoice()}
               onStopVoice={studio.rtc.stopVoice}
               onToggleMic={studio.rtc.toggleMicMute}
-              onToggleScreenShare={() => {
-                if (studio.rtc.isSharingScreen) studio.rtc.stopScreenShare();
-                else void studio.rtc.startScreenShare();
-              }}
+              onToggleDeafen={studio.rtc.toggleDeafen}
+              onStartScreenShare={(sourceId) => void studio.rtc.startScreenShare(sourceId)}
               onStopScreenShare={studio.rtc.stopScreenShare}
             />
+          </motion.div>
+
+          <motion.div
+            initial={false}
+            animate={{ opacity: activeNav === "vault" ? 1 : 0, y: activeNav === "vault" ? 0 : 6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            aria-hidden={activeNav !== "vault"}
+            className={viewClass("vault")}
+          >
+            <CodeVaultView
+              snippets={studio.vaultSnippets}
+              username={username}
+              onUpsertSnippet={studio.upsertVaultSnippet}
+              onDeleteSnippet={studio.deleteVaultSnippet}
+            />
+          </motion.div>
+
+          <motion.div
+            initial={false}
+            animate={{ opacity: activeNav === "timeline" ? 1 : 0, y: activeNav === "timeline" ? 0 : 6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            aria-hidden={activeNav !== "timeline"}
+            className={viewClass("timeline")}
+          >
+            <SnapshotsTimelineView
+              watchedFolder={studio.watchedFolder}
+              snapshots={studio.snapshotHistory}
+              onCreateSnapshot={studio.createSnapshot}
+              onUpdateNote={studio.updateSnapshotNote}
+              onRestoreVersion={(snap) => {
+                if (snap.filePath) void window.studioBridge?.showItemInFolder(snap.filePath);
+                pushDesktopAlert(t("timelineRestoreReadyTitle"), snap.fileName, "info");
+              }}
+            />
+          </motion.div>
+
+          <motion.div
+            initial={false}
+            animate={{ opacity: activeNav === "devtools" ? 1 : 0, y: activeNav === "devtools" ? 0 : 6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            aria-hidden={activeNav !== "devtools"}
+            className={viewClass("devtools")}
+          >
+            <DevUtilitiesView />
           </motion.div>
 
           <motion.div
@@ -230,10 +446,15 @@ const StudioShell: React.FC = () => {
               onSelectTab={setSettingsTab}
               themeMode={themeMode}
               onSetThemeMode={setThemeMode}
-              soundEnabled={soundEnabled}
-              onToggleSound={toggleSound}
-              onTestNotification={() => pushToast(t("testToastMessage"), "info")}
-              username={username}
+              notifSettings={notifSettings}
+              onUpdateNotifSettings={updateNotifSettings}
+              onSendTestNotification={() =>
+                pushDesktopAlert(t("testToastTitle"), t("testToastMessage"), "info")
+              }
+              identity={identity}
+              onUpdateProfile={auth.updateProfile}
+              onChangePassword={auth.changePassword}
+              onDeleteProfile={auth.deleteProfile}
               selfIp={studio.selfPeer?.tailscaleIp}
               tailscaleConnected={studio.tailscaleConnected}
               pollIntervalMs={studio.pollIntervalMs}
@@ -243,31 +464,78 @@ const StudioShell: React.FC = () => {
               onExportProfile={auth.exportProfile}
               onImportProfile={auth.importProfile}
               onLockAndSignOut={() => void auth.lock()}
-              onReplayOnboarding={() => setTourOpen(true)}
+              showFloatingCallBar={showFloatingCallBar}
+              onToggleFloatingCallBar={toggleFloatingCallBar}
+              onReplayOnboarding={replayTour}
+            />
+          </motion.div>
+
+          <motion.div
+            initial={false}
+            animate={{ opacity: activeNav === "diagnostics" ? 1 : 0, y: activeNav === "diagnostics" ? 0 : 6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            aria-hidden={activeNav !== "diagnostics"}
+            className={viewClass("diagnostics")}
+          >
+            <DiagnosticsView
+              engineOnline={studio.engineOnline}
+              tailscaleConnected={studio.tailscaleConnected}
+              voiceActive={studio.rtc.voiceActive}
+              selfIp={studio.selfPeer?.tailscaleIp}
+              watchedFolder={studio.watchedFolder}
+              logs={diagnosticLogs}
+              onClearLogs={() => setDiagnosticLogs([])}
+              onCacheCleared={() =>
+                appendDiagLog("System", "success", "Application cache cleared by user")
+              }
             />
           </motion.div>
         </main>
       </div>
 
-      {/* Real-Only Tailscale Peer Popout */}
+      {/* Real-Only Tailscale Peer Action Banner */}
       <PeerPopoutToast
         peer={studio.popoutPeer}
         onConnect={(peer) => {
           studio.connectPeer(peer);
           setActiveNav("comms");
-          pushToast(t("toastPeerConnected"), "success", peer.displayName || peer.hostName);
+          pushDesktopAlert(t("toastPeerConnected"), peer.displayName || peer.hostName, "success");
         }}
         onDismiss={studio.dismissPopout}
       />
 
-      {/* Studio Toast Notifications with Web Audio Chime */}
-      <ToastContainer
-        toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+      {/* Fallback toast container only when running outside Electron */}
+      {!window.studioBridge && (
+        <ToastContainer
+          toasts={browserFallbackToasts}
+          onDismiss={(id) => setBrowserFallbackToasts((prev) => prev.filter((item) => item.id !== id))}
+        />
+      )}
+
+      {/* Draggable Floating Active Call Bar (Visible only outside Voice & Screen) */}
+      <ActiveCallFloatingBar
+        visible={showFloatingCallBar && studio.rtc.voiceActive && activeNav !== "comms"}
+        callStartedAt={studio.rtc.callStartedAt}
+        username={username}
+        avatarDataUrl={identity.avatarDataUrl}
+        connectedPeer={studio.connectedPeer}
+        localSpeaking={studio.rtc.localSpeaking}
+        micMuted={studio.rtc.micMuted}
+        deafened={studio.rtc.deafened}
+        onToggleMic={studio.rtc.toggleMicMute}
+        onToggleDeafen={studio.rtc.toggleDeafen}
+        onReturnToCall={() => setActiveNav("comms")}
+        onHangup={studio.rtc.stopVoice}
       />
 
-      {/* Interactive Spotlight Onboarding */}
-      <OnboardingTour open={tourOpen} onSelectNav={setActiveNav} onFinish={finishTour} />
+      {/* Action-Driven Interactive Onboarding */}
+      <OnboardingTour
+        open={tourOpen}
+        progress={tourProgress}
+        onSelectNav={setActiveNav}
+        onStepCompleteSound={() => playNotificationPreset(notifSettings.soundPreset)}
+        onFinish={finishTour}
+      />
     </div>
   );
 };

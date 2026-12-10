@@ -5,16 +5,63 @@ import path from "path";
 
 export class EngineSidecar {
   private child: ChildProcess | null = null;
+  private goCoreChild: ChildProcess | null = null;
   private isStopping = false;
 
   public start(appRootDir: string): void {
+    this.startGoCore(appRootDir);
+    this.startEngine(appRootDir);
+  }
+
+  private startGoCore(appRootDir: string): void {
+    if (this.goCoreChild) return;
+
+    const goExe = app.isPackaged
+      ? path.join(process.resourcesPath, "go-core", "ra-core.exe")
+      : path.resolve(appRootDir, "..", "go-core", "bin", "ra-core.exe");
+
+    if (!fs.existsSync(goExe)) {
+      console.log(`[Sidecar] Optional Go Core binary not found at ${goExe}. Running in Node Engine mode.`);
+      return;
+    }
+
+    console.log(`[Sidecar] Launching Go Core performance sidecar: ${goExe}`);
+    this.goCoreChild = spawn(goExe, [], {
+      cwd: path.dirname(goExe),
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        RA_CORE_PORT: process.env.RA_CORE_PORT || "8766",
+      },
+    });
+
+    this.goCoreChild.stdout?.on("data", (chunk: Buffer) => {
+      process.stdout.write(`[GoCore] ${chunk.toString()}`);
+    });
+
+    this.goCoreChild.stderr?.on("data", (chunk: Buffer) => {
+      process.stderr.write(`[GoCore:err] ${chunk.toString()}`);
+    });
+
+    this.goCoreChild.on("exit", (code, signal) => {
+      console.log(`[Sidecar] Go Core exited (code=${code}, signal=${signal})`);
+      this.goCoreChild = null;
+    });
+
+    this.goCoreChild.on("error", (err) => {
+      console.warn("[Sidecar] Failed to spawn Go Core:", err.message);
+      this.goCoreChild = null;
+    });
+  }
+
+  private startEngine(appRootDir: string): void {
     if (this.child) return;
 
     let command: string;
     let args: string[];
     let cwd: string;
 
-    // 1. Packaged Windows production mode: launch bundled standalone binary from extraResources
     if (app.isPackaged) {
       const bundledExe = path.join(process.resourcesPath, "engine", "ra-studio-engine.exe");
       if (!fs.existsSync(bundledExe)) {
@@ -26,7 +73,6 @@ export class EngineSidecar {
       cwd = path.dirname(bundledExe);
       console.log(`[Sidecar] Launching standalone engine binary: ${bundledExe}`);
     } else {
-      // 2. Development mode: launch sibling /engine workspace
       const engineDir = path.resolve(appRootDir, "..", "engine");
       const builtEntry = path.join(engineDir, "dist", "index.js");
       const sourceEntry = path.join(engineDir, "src", "index.ts");
@@ -61,6 +107,7 @@ export class EngineSidecar {
       env: {
         ...process.env,
         ENGINE_PORT: process.env.ENGINE_PORT || "8765",
+        RA_CORE_PORT: process.env.RA_CORE_PORT || "8766",
       },
     });
 
@@ -86,16 +133,11 @@ export class EngineSidecar {
     });
   }
 
-  public stop(): Promise<void> {
+  private stopProcess(proc: ChildProcess | null): Promise<void> {
     return new Promise((resolve) => {
-      if (!this.child || this.child.killed) {
-        this.child = null;
+      if (!proc || proc.killed) {
         return resolve();
       }
-
-      this.isStopping = true;
-      const proc = this.child;
-      this.child = null;
 
       const killTimer = setTimeout(() => {
         try {
@@ -108,7 +150,7 @@ export class EngineSidecar {
           // Process already exited
         }
         resolve();
-      }, 2000);
+      }, 1800);
 
       proc.once("exit", () => {
         clearTimeout(killTimer);
@@ -122,5 +164,14 @@ export class EngineSidecar {
         resolve();
       }
     });
+  }
+
+  public async stop(): Promise<void> {
+    this.isStopping = true;
+    const eng = this.child;
+    const goProc = this.goCoreChild;
+    this.child = null;
+    this.goCoreChild = null;
+    await Promise.all([this.stopProcess(eng), this.stopProcess(goProc)]);
   }
 }

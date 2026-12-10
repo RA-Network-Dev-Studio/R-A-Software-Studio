@@ -35,6 +35,8 @@ export interface DecryptedIdentity {
   username: string;
   identityKeyHex: string;
   createdAt: number;
+  avatarDataUrl?: string | null;
+  bannerDataUrl?: string | null;
 }
 
 export interface AuthStatus {
@@ -162,8 +164,49 @@ async function tryLoadSessionKey(): Promise<Buffer | null> {
 
 export class AuthVaultService {
   private activeIdentity: DecryptedIdentity | null = null;
+  private activeKey: Buffer | null = null;
   private failedAttempts = 0;
   private lockedUntilMs = 0;
+
+  private async verifyPasswordAgainstVault(
+    password: string,
+    vault: EncryptedVaultFile
+  ): Promise<{ key: Buffer; identity: DecryptedIdentity } | null> {
+    try {
+      const salt = Buffer.from(vault.kdf.saltHex, "hex");
+      const key =
+        vault.kdf.algorithm === "scrypt"
+          ? await deriveKeyScrypt(password, salt, vault.kdf.N, vault.kdf.r, vault.kdf.p)
+          : await deriveKeyPbkdf2(password, salt, vault.kdf.iterations || 310000);
+
+      const identity = decryptPayload(key, vault);
+      return { key, identity };
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeVaultV2(key: Buffer, saltHex: string, identity: DecryptedIdentity): Promise<void> {
+    const encrypted = encryptPayload(key, identity);
+    const vaultFile: EncryptedVaultFile = {
+      format: VAULT_FORMAT_V2,
+      username: identity.username,
+      kdf: {
+        algorithm: "scrypt",
+        N: SCRYPT_N,
+        r: SCRYPT_R,
+        p: SCRYPT_P,
+        saltHex,
+      },
+      cipher: "AES-256-GCM",
+      ivHex: encrypted.ivHex,
+      authTagHex: encrypted.authTagHex,
+      ciphertextHex: encrypted.ciphertextHex,
+      updatedAt: Date.now(),
+    };
+    await fsp.mkdir(getVaultDir(), { recursive: true });
+    await fsp.writeFile(getVaultPath(), JSON.stringify(vaultFile, null, 2), "utf-8");
+  }
 
   public async getStatus(): Promise<AuthStatus> {
     const vault = await readVaultFile();
@@ -194,6 +237,7 @@ export class AuthVaultService {
       try {
         const identity = decryptPayload(savedKey, vault);
         this.activeIdentity = identity;
+        this.activeKey = savedKey;
         return {
           hasVault: true,
           savedUsername: vault.username,
@@ -221,12 +265,8 @@ export class AuthVaultService {
     keepSignedIn: boolean
   ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
     const cleanUser = username.trim();
-    if (cleanUser.length < 2) {
-      return { success: false, error: "USERNAME_TOO_SHORT" };
-    }
-    if (password.length < 6) {
-      return { success: false, error: "PASSWORD_TOO_SHORT" };
-    }
+    if (cleanUser.length < 2) return { success: false, error: "USERNAME_TOO_SHORT" };
+    if (password.length < 6) return { success: false, error: "PASSWORD_TOO_SHORT" };
 
     const salt = crypto.randomBytes(32);
     const key = await deriveKeyScrypt(password, salt);
@@ -235,28 +275,11 @@ export class AuthVaultService {
       username: cleanUser,
       identityKeyHex: crypto.randomBytes(32).toString("hex"),
       createdAt: Date.now(),
+      avatarDataUrl: null,
+      bannerDataUrl: null,
     };
 
-    const encrypted = encryptPayload(key, identity);
-    const vaultFile: EncryptedVaultFile = {
-      format: VAULT_FORMAT_V2,
-      username: cleanUser,
-      kdf: {
-        algorithm: "scrypt",
-        N: SCRYPT_N,
-        r: SCRYPT_R,
-        p: SCRYPT_P,
-        saltHex: salt.toString("hex"),
-      },
-      cipher: "AES-256-GCM",
-      ivHex: encrypted.ivHex,
-      authTagHex: encrypted.authTagHex,
-      ciphertextHex: encrypted.ciphertextHex,
-      updatedAt: Date.now(),
-    };
-
-    await fsp.mkdir(getVaultDir(), { recursive: true });
-    await fsp.writeFile(getVaultPath(), JSON.stringify(vaultFile, null, 2), "utf-8");
+    await this.writeVaultV2(key, salt.toString("hex"), identity);
 
     if (keepSignedIn) await persistSessionKey(key);
     else await clearSessionKey();
@@ -264,6 +287,7 @@ export class AuthVaultService {
     this.failedAttempts = 0;
     this.lockedUntilMs = 0;
     this.activeIdentity = identity;
+    this.activeKey = key;
     return { success: true, identity };
   }
 
@@ -281,53 +305,129 @@ export class AuthVaultService {
     }
 
     const vault = await readVaultFile();
-    if (!vault) {
-      return { success: false, error: "NO_VAULT" };
-    }
+    if (!vault) return { success: false, error: "NO_VAULT" };
 
-    try {
-      const salt = Buffer.from(vault.kdf.saltHex, "hex");
-      const key =
-        vault.kdf.algorithm === "scrypt"
-          ? await deriveKeyScrypt(password, salt, vault.kdf.N, vault.kdf.r, vault.kdf.p)
-          : await deriveKeyPbkdf2(password, salt, vault.kdf.iterations || 310000);
-
-      const identity = decryptPayload(key, vault);
-
+    const verified = await this.verifyPasswordAgainstVault(password, vault);
+    if (verified) {
       this.failedAttempts = 0;
       this.lockedUntilMs = 0;
-
-      if (keepSignedIn) await persistSessionKey(key);
+      if (keepSignedIn) await persistSessionKey(verified.key);
       else await clearSessionKey();
 
-      this.activeIdentity = identity;
-      return { success: true, identity };
-    } catch {
-      this.failedAttempts += 1;
-      // Progressive brute-force delay starting at attempt 2 (1s, 2s, 4s, 8s, 15s, max 30s)
-      if (this.failedAttempts >= 2) {
-        const delayMs = Math.min(30000, Math.pow(2, this.failedAttempts - 2) * 1000);
-        this.lockedUntilMs = Date.now() + delayMs;
-        return {
-          success: false,
-          error: "RATE_LIMITED",
-          retryAfterSec: Math.ceil(delayMs / 1000),
-        };
-      }
-      return { success: false, error: "INVALID_PASSWORD" };
+      this.activeIdentity = verified.identity;
+      this.activeKey = verified.key;
+      return { success: true, identity: verified.identity };
     }
+
+    this.failedAttempts += 1;
+    if (this.failedAttempts >= 2) {
+      const delayMs = Math.min(30000, Math.pow(2, this.failedAttempts - 2) * 1000);
+      this.lockedUntilMs = Date.now() + delayMs;
+      return {
+        success: false,
+        error: "RATE_LIMITED",
+        retryAfterSec: Math.ceil(delayMs / 1000),
+      };
+    }
+    return { success: false, error: "INVALID_PASSWORD" };
+  }
+
+  public async updateProfile(updates: {
+    username?: string;
+    avatarDataUrl?: string | null;
+    bannerDataUrl?: string | null;
+  }): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
+    if (!this.activeIdentity || !this.activeKey) {
+      return { success: false, error: "SESSION_LOCKED" };
+    }
+    const vault = await readVaultFile();
+    if (!vault) return { success: false, error: "NO_VAULT" };
+
+    const nextUsername =
+      typeof updates.username === "string" ? updates.username.trim() : this.activeIdentity.username;
+    if (nextUsername.length < 2) {
+      return { success: false, error: "USERNAME_TOO_SHORT" };
+    }
+
+    const nextIdentity: DecryptedIdentity = {
+      ...this.activeIdentity,
+      username: nextUsername,
+      avatarDataUrl:
+        updates.avatarDataUrl !== undefined ? updates.avatarDataUrl : this.activeIdentity.avatarDataUrl,
+      bannerDataUrl:
+        updates.bannerDataUrl !== undefined ? updates.bannerDataUrl : this.activeIdentity.bannerDataUrl,
+    };
+
+    // Preserve existing KDF salt when re-encrypting with active key
+    const encrypted = encryptPayload(this.activeKey, nextIdentity);
+    const updatedVault: EncryptedVaultFile = {
+      ...vault,
+      format: VAULT_FORMAT_V2,
+      username: nextIdentity.username,
+      ivHex: encrypted.ivHex,
+      authTagHex: encrypted.authTagHex,
+      ciphertextHex: encrypted.ciphertextHex,
+      updatedAt: Date.now(),
+    };
+
+    await fsp.writeFile(getVaultPath(), JSON.stringify(updatedVault, null, 2), "utf-8");
+    this.activeIdentity = nextIdentity;
+    return { success: true, identity: nextIdentity };
+  }
+
+  public async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ success: boolean; error?: string }> {
+    if (newPassword.length < 6) return { success: false, error: "PASSWORD_TOO_SHORT" };
+    const vault = await readVaultFile();
+    if (!vault) return { success: false, error: "NO_VAULT" };
+
+    const verified = await this.verifyPasswordAgainstVault(currentPassword, vault);
+    if (!verified) return { success: false, error: "INVALID_PASSWORD" };
+
+    const newSalt = crypto.randomBytes(32);
+    const newKey = await deriveKeyScrypt(newPassword, newSalt);
+    await this.writeVaultV2(newKey, newSalt.toString("hex"), verified.identity);
+
+    if (fs.existsSync(getSessionTokenPath())) {
+      await persistSessionKey(newKey);
+    }
+
+    this.activeKey = newKey;
+    this.activeIdentity = verified.identity;
+    return { success: true };
+  }
+
+  public async deleteProfile(currentPassword: string): Promise<{ success: boolean; error?: string }> {
+    const vault = await readVaultFile();
+    if (!vault) return { success: false, error: "NO_VAULT" };
+
+    const verified = await this.verifyPasswordAgainstVault(currentPassword, vault);
+    if (!verified) return { success: false, error: "INVALID_PASSWORD" };
+
+    await clearSessionKey();
+    const vp = getVaultPath();
+    if (fs.existsSync(vp)) {
+      await fsp.rm(vp, { force: true });
+    }
+
+    this.activeIdentity = null;
+    this.activeKey = null;
+    this.failedAttempts = 0;
+    this.lockedUntilMs = 0;
+    return { success: true };
   }
 
   public async lockAndSignOut(): Promise<void> {
     this.activeIdentity = null;
+    this.activeKey = null;
     await clearSessionKey();
   }
 
   public async exportEncryptedProfile(destFilePath: string): Promise<{ success: boolean; error?: string }> {
     const vp = getVaultPath();
-    if (!fs.existsSync(vp)) {
-      return { success: false, error: "NO_VAULT" };
-    }
+    if (!fs.existsSync(vp)) return { success: false, error: "NO_VAULT" };
     await fsp.copyFile(vp, destFilePath);
     return { success: true };
   }
@@ -355,6 +455,7 @@ export class AuthVaultService {
       await fsp.writeFile(getVaultPath(), JSON.stringify(parsed, null, 2), "utf-8");
       await clearSessionKey();
       this.activeIdentity = null;
+      this.activeKey = null;
       this.failedAttempts = 0;
       this.lockedUntilMs = 0;
 

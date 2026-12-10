@@ -39,6 +39,7 @@ interface TopBarProps {
   onCycleTheme: () => void;
   onToggleLanguage: () => void;
   onLockStudio: () => void;
+  onSearchOpened?: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = React.memo(
@@ -53,6 +54,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
     onCycleTheme,
     onToggleLanguage,
     onLockStudio,
+    onSearchOpened,
   }) => {
     const { t } = useI18n();
     const [expanded, setExpanded] = useState(false);
@@ -67,6 +69,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
           e.preventDefault();
           setExpanded(true);
+          onSearchOpened?.();
           window.setTimeout(() => inputRef.current?.focus(), 40);
         }
       };
@@ -272,6 +275,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
             onClick={() => {
               if (!expanded) {
                 setExpanded(true);
+                onSearchOpened?.();
                 window.setTimeout(() => inputRef.current?.focus(), 40);
               }
             }}
@@ -374,14 +378,17 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
 
         {/* Right Status + Window Controls */}
         <div className="no-drag flex items-center gap-2 shrink-0">
-          <div className="hidden md:flex items-center gap-1.5 text-[11px] text-studio-muted px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10">
+          <div
+            dir="ltr"
+            className="hidden md:flex items-center gap-2 text-[11.5px] font-medium text-studio-text px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/10"
+          >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
+              className={`w-2 h-2 rounded-full shrink-0 ${
                 tailscaleConnected && engineOnline ? "bg-studio-emerald" : "bg-studio-crimson"
               }`}
             />
             <span>
-              {tailscaleConnected ? t("tailscaleOnline") : t("tailscaleOffline")}
+              {tailscaleConnected ? t("statusOnline") : t("statusOffline")}
             </span>
           </div>
 
