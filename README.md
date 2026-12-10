@@ -6,7 +6,7 @@
 
 **Local-first, zero-cloud collaborative desktop workspace engineered for direct peer-to-peer development over Tailscale.**
 
-[![Version](https://img.shields.io/badge/version-Alpha%201.0.0-38BDF8?style=flat-square)](https://github.com/RA-Network-Dev-Studio/R-A-Studio-Launcher/releases)
+[![Version](https://img.shields.io/badge/version-Alpha%201.0.0-38BDF8?style=flat-square)](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0F172A?style=flat-square)](https://github.com/RA-Network-Dev-Studio/R-A-Studio-Launcher)
 [![Network](https://img.shields.io/badge/network-Tailscale%20P2P-10B981?style=flat-square)](https://tailscale.com)
 [![License](https://img.shields.io/badge/license-Private%20%2F%20R%26A%20Studio-64748B?style=flat-square)](#)
