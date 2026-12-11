@@ -1,6 +1,9 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "events";
+import fsp from "fs/promises";
+import os from "os";
+import path from "path";
 import WebSocket from "ws";
 import { WsHub } from "./wsHub";
 import { SyncEngine } from "./syncEngine";
@@ -23,13 +26,16 @@ class FakeDiscovery extends EventEmitter {
 describe("WsHub local UI authentication integration", () => {
   let hub: WsHub | null = null;
   let syncEngine: SyncEngine | null = null;
+  let syncRoot: string | null = null;
   const previousToken = process.env.ENGINE_LOCAL_TOKEN;
 
   afterEach(async () => {
     if (hub) await hub.stop();
     if (syncEngine) await syncEngine.stopWatching();
+    if (syncRoot) await fsp.rm(syncRoot, { recursive: true, force: true });
     hub = null;
     syncEngine = null;
+    syncRoot = null;
     if (previousToken === undefined) delete process.env.ENGINE_LOCAL_TOKEN;
     else process.env.ENGINE_LOCAL_TOKEN = previousToken;
   });
@@ -103,7 +109,7 @@ describe("WsHub local UI authentication integration", () => {
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
       try {
-        assert.equal(await fs.readFile(target, "utf8"), "peer-sync-content");
+        assert.equal(await fsp.readFile(target, "utf8"), "peer-sync-content");
         peerSocket.close();
         return;
       } catch {
