@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"sync"
 	"time"
 
@@ -24,9 +23,14 @@ type OutboundMessage struct {
 	Payload   interface{} `json:"payload"`
 }
 
+type ipcClient struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
 type IPCHub struct {
 	mu       sync.RWMutex
-	clients  map[*websocket.Conn]struct{}
+	clients  map[*websocket.Conn]*ipcClient
 	handler  func(InboundCommand)
 	upgrader websocket.Upgrader
 }
@@ -69,6 +73,7 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	client := &ipcClient{conn: conn}
 	conn.SetReadLimit(64 * 1024)
 	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	conn.SetPongHandler(func(string) error {
@@ -76,14 +81,38 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	})
 
 	h.mu.Lock()
-	h.clients[conn] = struct{}{}
+	h.clients[conn] = client
 	h.mu.Unlock()
 
+	stopPings := make(chan struct{})
 	defer func() {
+		close(stopPings)
 		h.mu.Lock()
 		delete(h.clients, conn)
 		h.mu.Unlock()
 		_ = conn.Close()
+	}()
+
+	// Keep idle Electron clients alive. All data/control writes are serialized
+	// because Gorilla WebSocket permits one concurrent writer per connection.
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPings:
+				return
+			case <-ticker.C:
+				client.writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				err := conn.WriteMessage(websocket.PingMessage, nil)
+				client.writeMu.Unlock()
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
 	}()
 
 	for {
@@ -96,10 +125,13 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if cmd.Type == "PING" {
+			client.writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			_ = conn.WriteJSON(OutboundMessage{
 				Type:      "PONG",
 				Timestamp: time.Now().UnixMilli(),
 			})
+			client.writeMu.Unlock()
 			continue
 		}
 		h.mu.RLock()
@@ -118,19 +150,22 @@ func (h *IPCHub) Broadcast(msg OutboundMessage) {
 	}
 
 	h.mu.RLock()
-	conns := make([]*websocket.Conn, 0, len(h.clients))
-	for c := range h.clients {
-		conns = append(conns, c)
+	clients := make([]*ipcClient, 0, len(h.clients))
+	for _, client := range h.clients {
+		clients = append(clients, client)
 	}
 	h.mu.RUnlock()
 
-	for _, c := range conns {
-		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := c.WriteMessage(websocket.TextMessage, raw); err != nil {
+	for _, client := range clients {
+		client.writeMu.Lock()
+		_ = client.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		err := client.conn.WriteMessage(websocket.TextMessage, raw)
+		client.writeMu.Unlock()
+		if err != nil {
 			h.mu.Lock()
-			delete(h.clients, c)
+			delete(h.clients, client.conn)
 			h.mu.Unlock()
-			_ = c.Close()
+			_ = client.conn.Close()
 		}
 	}
 }
