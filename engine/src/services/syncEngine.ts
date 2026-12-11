@@ -41,18 +41,28 @@ export class SyncEngine extends EventEmitter {
   private readonly suppressedPaths = new Map<string, number>();
   private readonly pathQueues = new Map<string, Promise<void>>();
 
-  private async withPathLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.pathQueues.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => { release = resolve; });
-    this.pathQueues.set(key, current);
-    await previous.catch(() => undefined);
-    try {
-      return await operation();
-    } finally {
-      release();
-      if (this.pathQueues.get(key) === current) this.pathQueues.delete(key);
-    }
+  private async withPathLocks<T>(keys: string[], operation: () => Promise<T>): Promise<T> {
+    const acquire = async (index: number): Promise<T> => {
+      if (index >= keys.length) return operation();
+      const key = keys[index];
+      const previous = this.pathQueues.get(key) ?? Promise.resolve();
+      let release!: () => void;
+      const current = new Promise<void>((resolve) => { release = resolve; });
+      this.pathQueues.set(key, current);
+      await previous.catch(() => undefined);
+      try {
+        return await acquire(index + 1);
+      } finally {
+        release();
+        if (this.pathQueues.get(key) === current) this.pathQueues.delete(key);
+      }
+    };
+    return acquire(0);
+  }
+
+  private pathLockKeys(relativePath: string): string[] {
+    const segments = relativePath.replace(/\\\\/g, "/").split("/");
+    return segments.map((_segment, index) => segments.slice(0, index + 1).join("/"));
   }
 
   public setHostName(name: string): void {
@@ -183,6 +193,13 @@ export class SyncEngine extends EventEmitter {
 
   private async handleLocalEvent(action: FileSyncAction, absolutePath: string): Promise<void> {
     if (!this.watchedFolder) return;
+    const relativePath = toPosixRelative(this.watchedFolder, absolutePath);
+    if (!relativePath || relativePath.startsWith("..")) return;
+    return this.withPathLocks(this.pathLockKeys(relativePath), () => this.handleLocalEventLocked(action, absolutePath));
+  }
+
+  private async handleLocalEventLocked(action: FileSyncAction, absolutePath: string): Promise<void> {
+    if (!this.watchedFolder) return;
 
     const relativePath = toPosixRelative(this.watchedFolder, absolutePath);
     if (!relativePath || relativePath.startsWith("..") || isIgnoredPath(relativePath)) {
@@ -256,7 +273,7 @@ export class SyncEngine extends EventEmitter {
   public async applyRemoteChange(payload: FileSyncPayload): Promise<boolean> {
     if (!payload || typeof payload.relativePath !== "string") return false;
     const generation = this.watchGeneration;
-    return this.withPathLock(payload.relativePath, () => {
+    return this.withPathLocks(this.pathLockKeys(payload.relativePath), () => {
       if (generation !== this.watchGeneration) return Promise.resolve(false);
       return this.applyRemoteChangeLocked(payload);
     });
