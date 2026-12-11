@@ -65,6 +65,11 @@ export class WsHub {
     });
   }
 
+  public getBoundPort(): number {
+    const address = this.httpServer?.address();
+    return address && typeof address === "object" ? address.port : this.port;
+  }
+
   public async start(): Promise<void> {
     const initial = await this.discovery.discover();
     this.discovery.startBackgroundMonitoring(10000);
