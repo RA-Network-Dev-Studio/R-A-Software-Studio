@@ -37,7 +37,7 @@ type IPCHub struct {
 
 func NewIPCHub() *IPCHub {
 	return &IPCHub{
-		clients: make(map[*websocket.Conn]*ipcClient),
+		clients: make(map[*websocket.Conn]*ipcClient),\n\t\tpingInterval: 25 * time.Second,\n\t\tpongWait: 60 * time.Second,\n\t\twriteWait: 2 * time.Second,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 8192,
@@ -75,7 +75,7 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	client := &ipcClient{conn: conn}
 	conn.SetReadLimit(64 * 1024)
-	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(h.pongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	})
@@ -96,7 +96,7 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// Keep idle Electron clients alive. All data/control writes are serialized
 	// because Gorilla WebSocket permits one concurrent writer per connection.
 	go func() {
-		ticker := time.NewTicker(25 * time.Second)
+		ticker := time.NewTicker(h.pingInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -104,7 +104,7 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-ticker.C:
 				client.writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				_ = conn.SetWriteDeadline(time.Now().Add(h.writeWait))
 				err := conn.WriteMessage(websocket.PingMessage, nil)
 				client.writeMu.Unlock()
 				if err != nil {
@@ -126,7 +126,7 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		if cmd.Type == "PING" {
 			client.writeMu.Lock()
-			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = conn.SetWriteDeadline(time.Now().Add(h.writeWait))
 			_ = conn.WriteJSON(OutboundMessage{
 				Type:      "PONG",
 				Timestamp: time.Now().UnixMilli(),
