@@ -121,15 +121,56 @@ function decryptPayload(key: Buffer, vault: EncryptedVaultFile): DecryptedIdenti
   return JSON.parse(decrypted.toString("utf-8")) as DecryptedIdentity;
 }
 
+function isValidEncryptedVault(value: unknown): value is EncryptedVaultFile {
+  if (!value || typeof value !== "object") return false;
+  const vault = value as Partial<EncryptedVaultFile>;
+  if (
+    (vault.format !== VAULT_FORMAT_V2 && vault.format !== VAULT_FORMAT_V1) ||
+    vault.cipher !== "AES-256-GCM" ||
+    typeof vault.username !== "string" ||
+    vault.username.length < 2 ||
+    vault.username.length > 32 ||
+    typeof vault.ivHex !== "string" ||
+    !/^[a-f0-9]{24}$/i.test(vault.ivHex) ||
+    typeof vault.authTagHex !== "string" ||
+    !/^[a-f0-9]{32}$/i.test(vault.authTagHex) ||
+    typeof vault.ciphertextHex !== "string" ||
+    vault.ciphertextHex.length > 20 * 1024 * 1024 ||
+    vault.ciphertextHex.length % 2 !== 0 ||
+    !/^[a-f0-9]*$/i.test(vault.ciphertextHex) ||
+    !vault.kdf ||
+    typeof vault.kdf.saltHex !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(vault.kdf.saltHex)
+  ) {
+    return false;
+  }
+
+  if (vault.kdf.algorithm === "scrypt") {
+    const n = vault.kdf.N;
+    const r = vault.kdf.r;
+    const p = vault.kdf.p;
+    if (
+      !Number.isInteger(n) || n! < 16384 || n! > 32768 || (n! & (n! - 1)) !== 0 ||
+      !Number.isInteger(r) || r! < 1 || r! > 16 ||
+      !Number.isInteger(p) || p! < 1 || p! > 4
+    ) return false;
+  } else if (vault.kdf.algorithm === "PBKDF2") {
+    const iterations = vault.kdf.iterations;
+    if (!Number.isInteger(iterations) || iterations! < 100000 || iterations! > 1000000) return false;
+  } else {
+    return false;
+  }
+
+  return true;
+}
+
 async function readVaultFile(): Promise<EncryptedVaultFile | null> {
   const vp = getVaultPath();
   if (!fs.existsSync(vp)) return null;
   try {
     const raw = await fsp.readFile(vp, "utf-8");
-    const parsed = JSON.parse(raw) as EncryptedVaultFile;
-    const validFormat = parsed.format === VAULT_FORMAT_V2 || parsed.format === VAULT_FORMAT_V1;
-    if (!validFormat || !parsed.ciphertextHex || !parsed.kdf?.saltHex) return null;
-    return parsed;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidEncryptedVault(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -443,17 +484,8 @@ export class AuthVaultService {
   ): Promise<{ success: boolean; username?: string; error?: string }> {
     try {
       const raw = await fsp.readFile(sourceFilePath, "utf-8");
-      const parsed = JSON.parse(raw) as EncryptedVaultFile;
-      const validFormat = parsed.format === VAULT_FORMAT_V2 || parsed.format === VAULT_FORMAT_V1;
-      if (
-        !validFormat ||
-        parsed.cipher !== "AES-256-GCM" ||
-        !parsed.username ||
-        !parsed.ivHex ||
-        !parsed.authTagHex ||
-        !parsed.ciphertextHex ||
-        !parsed.kdf?.saltHex
-      ) {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isValidEncryptedVault(parsed)) {
         return { success: false, error: "INVALID_PROFILE_FILE" };
       }
 
