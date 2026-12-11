@@ -49,6 +49,15 @@ describe("SyncEngine remote write safety", () => {
     assert.equal(await fsp.readFile(path.join(folder, "shared.txt"), "utf8"), "second");
   });
 
+  it("cancels queued writes after the watched root is stopped", async () => {
+    const { root: folder, engine: sync } = await setup();
+    const pending = sync.applyRemoteChange(change("stale.txt", "must-not-write"));
+    await sync.stopWatching();
+
+    assert.equal(await pending, false);
+    await assert.rejects(fsp.access(path.join(folder, "stale.txt")));
+  });
+
   it("rejects content whose SHA-256 does not match", async () => {
     const { root: folder, engine: sync } = await setup();
     const payload = change("tampered.txt", "trusted");
