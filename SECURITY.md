@@ -28,7 +28,7 @@ R&A Studio is a local-first collaboration application. The Node Engine currently
 - The local Engine WebSocket is loopback-only for UI clients and requires a per-launch token.
 - Remote peer WebSockets are restricted to currently online Tailscale peers.
 - WebSocket frames have a 21 MiB maximum and compression is disabled.
-- Remote file sync rejects absolute paths, traversal segments, symbolic-link targets, malformed base64, oversized content, and mismatched SHA-256 hashes.
+- Remote file sync rejects absolute paths, traversal segments, symbolic-link targets, malformed base64, oversized content, missing or malformed SHA-256 hashes, and content/hash mismatches.
 - The browser-only authentication fallback was removed; credentials are not stored in browser `localStorage`.
 - Local profile vault and session-key writes use restrictive file modes where supported and atomic replacement.
 - New local profile passwords require at least 12 characters.
