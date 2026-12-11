@@ -252,6 +252,11 @@ export class SyncEngine extends EventEmitter {
   }
 
   public async applyRemoteChange(payload: FileSyncPayload): Promise<boolean> {
+    if (!payload || typeof payload.relativePath !== "string") return false;
+    return this.withPathLock(payload.relativePath, () => this.applyRemoteChangeLocked(payload));
+  }
+
+  private async applyRemoteChangeLocked(payload: FileSyncPayload): Promise<boolean> {
     if (
       !payload ||
       typeof payload !== "object" ||
@@ -304,7 +309,6 @@ export class SyncEngine extends EventEmitter {
           return false;
         }
 
-        this.knownFileHashes.set(payload.relativePath, incomingHash);
         this.markSuppressed(payload.relativePath);
 
         await fsp.mkdir(path.dirname(targetPath), { recursive: true });
@@ -314,7 +318,16 @@ export class SyncEngine extends EventEmitter {
         const rootRealPath = await fsp.realpath(this.watchedFolder);
         const rootPrefix = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
         if (!parentRealPath.startsWith(rootPrefix)) return false;
-        await fsp.writeFile(targetPath, buffer, { flag: "w" });
+        const tempPath = `${targetPath}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+        try {
+          await fsp.writeFile(tempPath, buffer, { flag: "wx", mode: 0o600 });
+          const finalCheck = await this.resolveSafeTarget(payload.relativePath);
+          if (!finalCheck || finalCheck !== targetPath) return false;
+          await fsp.rename(tempPath, targetPath);
+        } finally {
+          await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+        }
+        this.knownFileHashes.set(payload.relativePath, incomingHash);
         logger.info("SyncEngine", `Applied remote ${payload.action}: ${payload.relativePath}`);
         return true;
       }
