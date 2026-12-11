@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"sync"
 	"time"
 
@@ -32,7 +33,7 @@ type IPCHub struct {
 
 func NewIPCHub() *IPCHub {
 	return &IPCHub{
-		clients: make(map[*websocket.Conn]struct{}),
+		clients: make(map[*websocket.Conn]*ipcClient),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 8192,
