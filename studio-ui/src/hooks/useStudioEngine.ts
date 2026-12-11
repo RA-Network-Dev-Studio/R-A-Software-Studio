@@ -138,10 +138,24 @@ export function useStudioEngine(
 
   useEffect(() => {
     let cancelled = false;
+    let engineToken: string | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
-      const ws = new WebSocket(ENGINE_WS_URL);
+      if (!engineToken) {
+        try {
+          engineToken = (await window.studioBridge?.getEngineToken()) || null;
+        } catch {
+          engineToken = null;
+        }
+      }
+      if (!engineToken) {
+        setEngineOnline(false);
+        reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
+        return;
+      }
+
+      const ws = new WebSocket(`${ENGINE_WS_URL}&token=${encodeURIComponent(engineToken)}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -288,13 +302,13 @@ export function useStudioEngine(
       ws.onclose = () => {
         if (cancelled) return;
         setEngineOnline(false);
-        reconnectTimerRef.current = window.setTimeout(connect, 3000);
+        reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
       };
 
       ws.onerror = () => ws.close();
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;
