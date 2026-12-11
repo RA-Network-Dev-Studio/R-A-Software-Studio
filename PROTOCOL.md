@@ -12,7 +12,7 @@ All communication between `/studio-ui` (local Electron renderer & tray), `/engin
 - The Engine accepts `role=ui` only from loopback and only when the token matches.
 - The Engine accepts `role=peer` only when the actual socket source IP matches an online peer returned by local Tailscale discovery; an optional claimed `ip` parameter must match that source IP.
 - Tailscale membership and Tailscale ACLs are the remote collaborator admission boundary. This is intentionally not restricted to two hard-coded devices. All permitted tailnet members should be treated as potential collaborators until application-level roles and project permissions are added.
-- WebSocket compression is disabled and incoming frames are capped at 16 MiB.
+- WebSocket compression is disabled and incoming frames are capped at 21 MiB.
 
 ## Envelope Format
 Every frame is a JSON object with a discriminated `type` field:
