@@ -255,7 +255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(
     const handleChangePassword = async (e: React.FormEvent) => {
       e.preventDefault();
       setPwFeedback(null);
-      if (newPw.length < 6) {
+      if (newPw.length < 12) {
         setPwFeedback({ ok: false, text: t("passwordTooShort") });
         return;
       }
