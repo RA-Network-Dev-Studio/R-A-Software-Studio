@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -38,6 +39,13 @@ func main() {
 		} else {
 			addr = defaultCoreAddr
 		}
+	}
+
+	// The Go core is an IPC sidecar. Refuse non-loopback bind addresses even
+	// when an inherited environment variable attempts to expose it to a network.
+	host, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		log.Fatalf("[ra-core] Refusing non-loopback listen address: %q", addr)
 	}
 
 	startedAt := time.Now()
