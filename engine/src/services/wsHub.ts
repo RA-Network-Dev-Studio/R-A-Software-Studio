@@ -1,4 +1,5 @@
 import http from "http";
+import crypto from "crypto";
 import os from "os";
 import { URL } from "url";
 import WebSocket, { WebSocketServer } from "ws";
@@ -16,6 +17,7 @@ import { TailscaleDiscovery } from "./tailscaleDiscovery";
 
 export class WsHub {
   private readonly port: number;
+  private readonly localUiToken: string;
   private readonly discovery: TailscaleDiscovery;
   private readonly syncEngine: SyncEngine;
   private readonly snapshotService: SnapshotService;
@@ -37,6 +39,7 @@ export class WsHub {
     this.syncEngine = syncEngine;
     this.snapshotService = snapshotService;
     this.port = port;
+    this.localUiToken = process.env.ENGINE_LOCAL_TOKEN ?? "";
 
     this.syncEngine.on("localChange", (payload: FileSyncPayload) => {
       this.handleLocalFileChange(payload);
@@ -141,6 +144,13 @@ export class WsHub {
     return ip === "127.0.0.1" || ip === "::1";
   }
 
+  private isValidLocalUiToken(candidate: string | null): boolean {
+    if (!this.localUiToken || !candidate) return false;
+    const expected = Buffer.from(this.localUiToken, "utf8");
+    const supplied = Buffer.from(candidate, "utf8");
+    return expected.length === supplied.length && crypto.timingSafeEqual(expected, supplied);
+  }
+
   private isKnownTailnetPeer(value: string): PeerInfo | undefined {
     const ip = this.normalizeIp(value);
     return this.discovery.getCachedPeers().find(
@@ -179,8 +189,12 @@ export class WsHub {
     }
 
     // Renderer connections are local-only; never expose the privileged UI channel to LAN/tailnet.
-    if (role !== "ui" || !this.isLoopbackAddress(remoteIp)) {
-      this.rejectSocket(socket, `non-local UI connection from ${remoteIp}`);
+    if (
+      role !== "ui" ||
+      !this.isLoopbackAddress(remoteIp) ||
+      !this.isValidLocalUiToken(parsedUrl.searchParams.get("token"))
+    ) {
+      this.rejectSocket(socket, `unauthenticated or non-local UI connection from ${remoteIp}`);
       return;
     }
 
