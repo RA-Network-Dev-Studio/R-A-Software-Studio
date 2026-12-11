@@ -29,15 +29,21 @@ type ipcClient struct {
 }
 
 type IPCHub struct {
-	mu       sync.RWMutex
-	clients  map[*websocket.Conn]*ipcClient
-	handler  func(InboundCommand)
-	upgrader websocket.Upgrader
+	mu           sync.RWMutex
+	clients      map[*websocket.Conn]*ipcClient
+	handler      func(InboundCommand)
+	upgrader     websocket.Upgrader
+	pingInterval time.Duration
+	pongWait     time.Duration
+	writeWait    time.Duration
 }
 
 func NewIPCHub() *IPCHub {
 	return &IPCHub{
-		clients: make(map[*websocket.Conn]*ipcClient),\n\t\tpingInterval: 25 * time.Second,\n\t\tpongWait: 60 * time.Second,\n\t\twriteWait: 2 * time.Second,
+		clients:      make(map[*websocket.Conn]*ipcClient),
+		pingInterval: 25 * time.Second,
+		pongWait:     60 * time.Second,
+		writeWait:    2 * time.Second,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 8192,
@@ -77,7 +83,7 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(64 * 1024)
 	_ = conn.SetReadDeadline(time.Now().Add(h.pongWait))
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return conn.SetReadDeadline(time.Now().Add(h.pongWait))
 	})
 
 	h.mu.Lock()
@@ -158,7 +164,7 @@ func (h *IPCHub) Broadcast(msg OutboundMessage) {
 
 	for _, client := range clients {
 		client.writeMu.Lock()
-		_ = client.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = client.conn.SetWriteDeadline(time.Now().Add(h.writeWait))
 		err := client.conn.WriteMessage(websocket.TextMessage, raw)
 		client.writeMu.Unlock()
 		if err != nil {
