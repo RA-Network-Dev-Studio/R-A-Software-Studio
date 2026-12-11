@@ -276,7 +276,7 @@ export class SyncEngine extends EventEmitter {
           return false;
         }
         const actualHash = hashBuffer(buffer);
-        if (payload.hash && (!/^[a-f0-9]{64}$/i.test(payload.hash) || payload.hash.toLowerCase() !== actualHash)) {
+        if (typeof payload.hash !== "string" || !/^[a-f0-9]{64}$/i.test(payload.hash) || payload.hash.toLowerCase() !== actualHash) {
           logger.warn("SyncEngine", `Rejected file with invalid content hash: ${payload.relativePath}`);
           return false;
         }
