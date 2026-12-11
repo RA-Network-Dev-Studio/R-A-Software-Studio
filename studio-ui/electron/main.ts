@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, session, shell } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, session, shell, IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
@@ -39,6 +39,48 @@ let isQuitting = false;
 const sidecar = new EngineSidecar();
 const authVault = new AuthVaultService();
 
+function isTrustedIpcSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame) return false;
+
+  try {
+    const senderUrl = new URL(frame.url);
+    if (DEV_SERVER_URL) {
+      return senderUrl.origin === new URL(DEV_SERVER_URL).origin;
+    }
+    if (senderUrl.protocol !== "file:") return false;
+    const fileName = path.basename(decodeURIComponent(senderUrl.pathname)).toLowerCase();
+    return ["index.html", "tray.html", "notification.html"].includes(fileName);
+  } catch {
+    return false;
+  }
+}
+
+function secureHandle(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: any[]) => any
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("IPC request rejected: untrusted renderer frame.");
+    }
+    return handler(event, ...args);
+  });
+}
+
+function secureOn(
+  channel: string,
+  handler: (event: IpcMainEvent, ...args: any[]) => void
+): void {
+  ipcMain.on(channel, (event, ...args) => {
+    if (!isTrustedIpcSender(event)) {
+      event.preventDefault();
+      return;
+    }
+    handler(event, ...args);
+  });
+}
+
 function createMainWindow(): void {
   const appIcon = resolveAppIcon();
   mainWindow = new BrowserWindow({
@@ -59,6 +101,14 @@ function createMainWindow(): void {
     },
   });
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    const allowed = DEV_SERVER_URL
+      ? targetUrl.startsWith(new URL(DEV_SERVER_URL).origin)
+      : targetUrl.startsWith("file://");
+    if (!allowed) event.preventDefault();
+  });
+
   if (DEV_SERVER_URL) {
     void mainWindow.loadURL(DEV_SERVER_URL);
   } else {
@@ -74,27 +124,27 @@ function createMainWindow(): void {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle("app:get-version", () => APP_DISPLAY_VERSION);
-  ipcMain.handle("system:clear-cache", async () => {
+  secureHandle("app:get-version", () => APP_DISPLAY_VERSION);
+  secureHandle("system:clear-cache", async () => {
     await session.defaultSession.clearCache();
     return { cleared: true, timestamp: Date.now() };
   });
 
   // Encrypted Profile Vault IPC
-  ipcMain.handle("auth:status", () => authVault.getStatus());
-  ipcMain.handle(
+  secureHandle("auth:status", () => authVault.getStatus());
+  secureHandle(
     "auth:register",
     (_event, payload: { username: string; password: string; keepSignedIn: boolean }) =>
       authVault.register(payload.username, payload.password, payload.keepSignedIn)
   );
-  ipcMain.handle(
+  secureHandle(
     "auth:login",
     (_event, payload: { password: string; keepSignedIn: boolean }) =>
       authVault.login(payload.password, payload.keepSignedIn)
   );
-  ipcMain.handle("auth:lock", () => authVault.lockAndSignOut());
+  secureHandle("auth:lock", () => authVault.lockAndSignOut());
 
-  ipcMain.handle(
+  secureHandle(
     "auth:update-profile",
     (
       _event,
@@ -102,18 +152,18 @@ function registerIpcHandlers(): void {
     ) => authVault.updateProfile(payload)
   );
 
-  ipcMain.handle(
+  secureHandle(
     "auth:change-password",
     (_event, payload: { currentPassword: string; newPassword: string }) =>
       authVault.changePassword(payload.currentPassword, payload.newPassword)
   );
 
-  ipcMain.handle(
+  secureHandle(
     "auth:delete-profile",
     (_event, payload: { currentPassword: string }) => authVault.deleteProfile(payload.currentPassword)
   );
 
-  ipcMain.handle("auth:export", async () => {
+  secureHandle("auth:export", async () => {
     const result = await dialog.showSaveDialog({
       title: "Export Encrypted R&A Studio Profile",
       defaultPath: "ra-studio-profile.rastudio",
@@ -123,7 +173,7 @@ function registerIpcHandlers(): void {
     return authVault.exportEncryptedProfile(result.filePath);
   });
 
-  ipcMain.handle("auth:import", async () => {
+  secureHandle("auth:import", async () => {
     const result = await dialog.showOpenDialog({
       title: "Import Encrypted R&A Studio Profile",
       properties: ["openFile"],
@@ -133,7 +183,7 @@ function registerIpcHandlers(): void {
     return authVault.importEncryptedProfile(result.filePaths[0]);
   });
 
-  ipcMain.handle("dialog:select-image", async () => {
+  secureHandle("dialog:select-image", async () => {
     const result = await dialog.showOpenDialog({
       title: "Select Profile Image",
       properties: ["openFile"],
@@ -153,7 +203,7 @@ function registerIpcHandlers(): void {
     return { dataUrl: `data:${mime};base64,${data.toString("base64")}` };
   });
 
-  ipcMain.handle("shell:show-in-folder", (_event, targetPath: string) => {
+  secureHandle("shell:show-in-folder", (_event, targetPath: string) => {
     if (typeof targetPath === "string" && targetPath.trim()) {
       shell.showItemInFolder(targetPath);
       return true;
@@ -161,7 +211,7 @@ function registerIpcHandlers(): void {
     return false;
   });
 
-  ipcMain.handle("dialog:select-folder", async () => {
+  secureHandle("dialog:select-folder", async () => {
     const result = await dialog.showOpenDialog({
       title: "Select Local Repository Folder to Sync",
       properties: ["openDirectory"],
@@ -170,7 +220,7 @@ function registerIpcHandlers(): void {
     return result.filePaths[0];
   });
 
-  ipcMain.handle("screen:get-sources", async () => {
+  secureHandle("screen:get-sources", async () => {
     const sources = await desktopCapturer.getSources({
       types: ["screen", "window"],
       thumbnailSize: { width: 400, height: 225 },
@@ -183,23 +233,23 @@ function registerIpcHandlers(): void {
   });
 
   // External Desktop Floating Overlay Notifications IPC
-  ipcMain.on("notify:push", (_event, payload: DesktopNotificationPayload) => {
+  secureOn("notify:push", (_event, payload: DesktopNotificationPayload) => {
     desktopNotifications?.push(payload);
   });
 
-  ipcMain.on("notify:empty", () => {
+  secureOn("notify:empty", () => {
     desktopNotifications?.hideIfEmpty();
   });
 
-  ipcMain.on("window:minimize", () => mainWindow?.minimize());
-  ipcMain.on("window:maximize", () => {
+  secureOn("window:minimize", () => mainWindow?.minimize());
+  secureOn("window:maximize", () => {
     if (!mainWindow) return;
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     else mainWindow.maximize();
   });
-  ipcMain.on("window:close", () => mainWindow?.hide());
+  secureOn("window:close", () => mainWindow?.hide());
 
-  ipcMain.on("window:open-studio", () => {
+  secureOn("window:open-studio", () => {
     studioTray?.hide();
     if (!mainWindow || mainWindow.isDestroyed()) {
       createMainWindow();
@@ -209,16 +259,16 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.on("app:quit", () => {
+  secureOn("app:quit", () => {
     isQuitting = true;
     app.quit();
   });
 
-  ipcMain.on("tray:sync-state", (_event, state) => {
+  secureOn("tray:sync-state", (_event, state) => {
     studioTray?.sendToPopover("tray:state-updated", state);
   });
 
-  ipcMain.on("tray:action", (_event, action: string) => {
+  secureOn("tray:action", (_event, action: string) => {
     if (action === "open-studio") {
       studioTray?.hide();
       mainWindow?.show();
