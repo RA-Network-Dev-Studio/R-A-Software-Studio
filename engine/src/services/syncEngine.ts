@@ -275,11 +275,11 @@ export class SyncEngine extends EventEmitter {
     const generation = this.watchGeneration;
     return this.withPathLocks(this.pathLockKeys(payload.relativePath), () => {
       if (generation !== this.watchGeneration) return Promise.resolve(false);
-      return this.applyRemoteChangeLocked(payload);
+      return this.applyRemoteChangeLocked(payload, generation);
     });
   }
 
-  private async applyRemoteChangeLocked(payload: FileSyncPayload): Promise<boolean> {
+  private async applyRemoteChangeLocked(payload: FileSyncPayload, generation: number): Promise<boolean> {
     if (
       !payload ||
       typeof payload !== "object" ||
@@ -300,7 +300,7 @@ export class SyncEngine extends EventEmitter {
     }
 
     const targetPath = await this.resolveSafeTarget(payload.relativePath);
-    if (!targetPath) {
+    if (generation !== this.watchGeneration || !targetPath) {
       return false;
     }
 
@@ -335,8 +335,9 @@ export class SyncEngine extends EventEmitter {
         this.markSuppressed(payload.relativePath);
 
         await fsp.mkdir(path.dirname(targetPath), { recursive: true });
+        if (generation !== this.watchGeneration) return false;
         const safeTargetAfterCreate = await this.resolveSafeTarget(payload.relativePath);
-        if (!safeTargetAfterCreate || safeTargetAfterCreate !== targetPath) return false;
+        if (generation !== this.watchGeneration || !safeTargetAfterCreate || safeTargetAfterCreate !== targetPath) return false;
         const parentRealPath = await fsp.realpath(path.dirname(targetPath));
         const rootRealPath = await fsp.realpath(this.watchedFolder);
         const rootPrefix = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
@@ -345,7 +346,7 @@ export class SyncEngine extends EventEmitter {
         try {
           await fsp.writeFile(tempPath, buffer, { flag: "wx", mode: 0o600 });
           const finalCheck = await this.resolveSafeTarget(payload.relativePath);
-          if (!finalCheck || finalCheck !== targetPath) return false;
+          if (generation !== this.watchGeneration || !finalCheck || finalCheck !== targetPath) return false;
           await fsp.rename(tempPath, targetPath);
         } finally {
           await fsp.rm(tempPath, { force: true }).catch(() => undefined);
@@ -358,6 +359,7 @@ export class SyncEngine extends EventEmitter {
       if (payload.action === "unlink") {
         this.knownFileHashes.delete(payload.relativePath);
         this.markSuppressed(payload.relativePath);
+        if (generation !== this.watchGeneration) return false;
         await fsp.rm(targetPath, { force: true });
         logger.info("SyncEngine", `Applied remote unlink: ${payload.relativePath}`);
         return true;
@@ -365,12 +367,14 @@ export class SyncEngine extends EventEmitter {
 
       if (payload.action === "addDir") {
         this.markSuppressed(payload.relativePath);
+        if (generation !== this.watchGeneration) return false;
         await fsp.mkdir(targetPath, { recursive: true });
         return true;
       }
 
       if (payload.action === "unlinkDir") {
         this.markSuppressed(payload.relativePath);
+        if (generation !== this.watchGeneration) return false;
         await fsp.rm(targetPath, { recursive: true, force: true });
         return true;
       }
