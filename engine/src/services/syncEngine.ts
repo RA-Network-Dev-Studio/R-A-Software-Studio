@@ -34,6 +34,7 @@ export class SyncEngine extends EventEmitter {
   private watcher: FSWatcher | null = null;
   private watchedFolder: string | null = null;
   private hostName: string = os.hostname();
+  private watchGeneration = 0;
 
   // Sync Loop Prevention state
   private readonly knownFileHashes = new Map<string, string>();
@@ -102,6 +103,7 @@ export class SyncEngine extends EventEmitter {
   }
 
   public async stopWatching(): Promise<void> {
+    this.watchGeneration += 1;
     if (this.watcher) {
       await this.watcher.close();
       this.watcher = null;
@@ -253,7 +255,11 @@ export class SyncEngine extends EventEmitter {
 
   public async applyRemoteChange(payload: FileSyncPayload): Promise<boolean> {
     if (!payload || typeof payload.relativePath !== "string") return false;
-    return this.withPathLock(payload.relativePath, () => this.applyRemoteChangeLocked(payload));
+    const generation = this.watchGeneration;
+    return this.withPathLock(payload.relativePath, () => {
+      if (generation !== this.watchGeneration) return Promise.resolve(false);
+      return this.applyRemoteChangeLocked(payload);
+    });
   }
 
   private async applyRemoteChangeLocked(payload: FileSyncPayload): Promise<boolean> {
