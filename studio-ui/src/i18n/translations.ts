@@ -281,7 +281,7 @@ export const TRANSLATIONS = {
     invalidPassword: "Incorrect password. Please try again.",
     rateLimitedPrefix: "Too many attempts. Try again in",
     secondsSuffix: "s",
-    passwordTooShort: "Password must be at least 6 characters.",
+    passwordTooShort: "Password must be at least 12 characters.",
     usernameTooShort: "Username must be at least 2 characters.",
 
     // Real Tailscale Peer Popout
@@ -601,7 +601,7 @@ export const TRANSLATIONS = {
     invalidPassword: "סיסמה שגויה. נסה שוב.",
     rateLimitedPrefix: "יותר מדי ניסיונות. נסה שוב בעוד",
     secondsSuffix: "שניות",
-    passwordTooShort: "הסיסמה חייבת להכיל לפחות 6 תווים.",
+    passwordTooShort: "הסיסמה חייבת להכיל לפחות 12 תווים.",
     usernameTooShort: "שם המשתמש חייב להכיל לפחות 2 תווים.",
 
     // Real Tailscale Peer Popout
