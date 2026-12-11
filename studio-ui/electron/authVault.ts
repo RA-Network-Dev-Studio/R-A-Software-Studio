@@ -313,7 +313,7 @@ export class AuthVaultService {
     if (cleanUser.length < 2 || cleanUser.length > 32 || !/^[\p{L}\p{N}_. -]+$/u.test(cleanUser)) {
       return { success: false, error: "INVALID_USERNAME" };
     }
-    if (password.length < 12 || password.length > 1024) return { success: false, error: "PASSWORD_POLICY" };
+    if (password.length < 12 || password.length > 1024) return { success: false, error: "PASSWORD_TOO_SHORT" };
 
     const salt = crypto.randomBytes(32);
     const key = await deriveKeyScrypt(password, salt);
@@ -426,7 +426,7 @@ export class AuthVaultService {
     currentPassword: string,
     newPassword: string
   ): Promise<{ success: boolean; error?: string }> {
-    if (newPassword.length < 12 || newPassword.length > 1024) return { success: false, error: "PASSWORD_POLICY" };
+    if (newPassword.length < 12 || newPassword.length > 1024) return { success: false, error: "PASSWORD_TOO_SHORT" };
     const vault = await readVaultFile();
     if (!vault) return { success: false, error: "NO_VAULT" };
 
