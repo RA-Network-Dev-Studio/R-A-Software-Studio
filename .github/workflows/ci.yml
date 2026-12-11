@@ -37,6 +37,8 @@ jobs:
       - run: npm run build
       - run: npm test
         if: matrix.project == 'engine'
+      - run: npm run test:electron
+        if: matrix.project == 'studio-ui'
 
   go-core:
     name: Go core tests
