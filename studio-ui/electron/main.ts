@@ -2,6 +2,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, sess
 import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
+import crypto from "crypto";
 import { AuthVaultService } from "./authVault";
 import { DesktopNotificationPayload, DesktopNotificationWindow } from "./notificationWindow";
 import { EngineSidecar } from "./sidecar";
@@ -38,6 +39,7 @@ let desktopNotifications: DesktopNotificationWindow | null = null;
 let isQuitting = false;
 const sidecar = new EngineSidecar();
 const authVault = new AuthVaultService();
+const engineLocalToken = crypto.randomBytes(32).toString("hex");
 
 function isTrustedIpcSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
@@ -125,6 +127,7 @@ function createMainWindow(): void {
 
 function registerIpcHandlers(): void {
   secureHandle("app:get-version", () => APP_DISPLAY_VERSION);
+  secureHandle("engine:get-token", () => engineLocalToken);
   secureHandle("system:clear-cache", async () => {
     await session.defaultSession.clearCache();
     return { cleared: true, timestamp: Date.now() };
@@ -298,7 +301,7 @@ function registerIpcHandlers(): void {
 
 app.whenReady().then(() => {
   const studioRoot = path.resolve(__dirname, "..");
-  sidecar.start(studioRoot);
+  sidecar.start(studioRoot, engineLocalToken);
 
   registerIpcHandlers();
   createMainWindow();
