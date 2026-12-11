@@ -149,6 +149,7 @@ export function useStudioEngine(
           engineToken = null;
         }
       }
+      if (cancelled) return;
       if (!engineToken) {
         setEngineOnline(false);
         reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
