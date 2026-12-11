@@ -3,8 +3,16 @@
 All communication between `/studio-ui` (local Electron renderer & tray), `/engine` (local Node.js sidecar), and a remote peer's `/engine` occurs over **WebSockets on port `8765`** using UTF-8 JSON frames.
 
 ## Connection Endpoints
-- **Local UI -> Local Engine**: `ws://127.0.0.1:8765?role=ui`
+- **Local UI -> Local Engine**: `ws://127.0.0.1:8765?role=ui&token=<per-launch-token>`
 - **Local Engine -> Remote Peer Engine**: `ws://<peer-tailscale-ip>:8765?role=peer&host=<self-hostname>&ip=<self-tailscale-ip>`
+
+## Connection Authorization (Roy branch)
+
+- The Electron main process generates a cryptographically random local UI token for each app launch. It passes the token to the Engine sidecar and exposes it to the renderer only through the trusted preload bridge.
+- The Engine accepts `role=ui` only from loopback and only when the token matches.
+- The Engine accepts `role=peer` only when the actual socket source IP matches an online peer returned by local Tailscale discovery; an optional claimed `ip` parameter must match that source IP.
+- Tailscale membership and Tailscale ACLs are the remote collaborator admission boundary. This is intentionally not restricted to two hard-coded devices. All permitted tailnet members should be treated as potential collaborators until application-level roles and project permissions are added.
+- WebSocket compression is disabled and incoming frames are capped at 16 MiB.
 
 ## Envelope Format
 Every frame is a JSON object with a discriminated `type` field:
