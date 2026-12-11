@@ -90,7 +90,8 @@ describe("WsHub local UI authentication integration", () => {
       peerSocket.once("error", reject);
     });
 
-    const folder = await import("fs/promises").then((fs) => fs.mkdtemp(require("path").join(require("os").tmpdir(), "ra-peer-test-")));
+    const folder = await fsp.mkdtemp(path.join(os.tmpdir(), "ra-peer-test-"));
+    syncRoot = folder;
     await syncEngine!.startWatching(folder);
     const bytes = Buffer.from("peer-sync-content", "utf8");
     peerSocket.send(JSON.stringify({
@@ -104,8 +105,7 @@ describe("WsHub local UI authentication integration", () => {
       timestamp: Date.now(),
     }));
 
-    const fs = await import("fs/promises");
-    const target = require("path").join(folder, "peer.txt");
+    const target = path.join(folder, "peer.txt");
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
       try {
