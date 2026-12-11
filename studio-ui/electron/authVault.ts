@@ -137,9 +137,11 @@ async function readVaultFile(): Promise<EncryptedVaultFile | null> {
 
 async function persistSessionKey(key: Buffer): Promise<void> {
   if (!safeStorage.isEncryptionAvailable()) return;
-  await fsp.mkdir(getVaultDir(), { recursive: true });
+  await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
   const encrypted = safeStorage.encryptString(key.toString("hex"));
-  await fsp.writeFile(getSessionTokenPath(), encrypted);
+  const tempPath = `${getSessionTokenPath()}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+  await fsp.writeFile(tempPath, encrypted, { mode: 0o600, flag: "wx" });
+  await fsp.rename(tempPath, getSessionTokenPath());
 }
 
 async function clearSessionKey(): Promise<void> {
@@ -204,8 +206,10 @@ export class AuthVaultService {
       ciphertextHex: encrypted.ciphertextHex,
       updatedAt: Date.now(),
     };
-    await fsp.mkdir(getVaultDir(), { recursive: true });
-    await fsp.writeFile(getVaultPath(), JSON.stringify(vaultFile, null, 2), "utf-8");
+    await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
+    const tempPath = `${getVaultPath()}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    await fsp.writeFile(tempPath, JSON.stringify(vaultFile, null, 2), { encoding: "utf-8", mode: 0o600, flag: "wx" });
+    await fsp.rename(tempPath, getVaultPath());
   }
 
   public async getStatus(): Promise<AuthStatus> {
@@ -265,8 +269,10 @@ export class AuthVaultService {
     keepSignedIn: boolean
   ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
     const cleanUser = username.trim();
-    if (cleanUser.length < 2) return { success: false, error: "USERNAME_TOO_SHORT" };
-    if (password.length < 6) return { success: false, error: "PASSWORD_TOO_SHORT" };
+    if (cleanUser.length < 2 || cleanUser.length > 32 || !/^[\p{L}\p{N}_. -]+$/u.test(cleanUser)) {
+      return { success: false, error: "INVALID_USERNAME" };
+    }
+    if (password.length < 12 || password.length > 1024) return { success: false, error: "PASSWORD_POLICY" };
 
     const salt = crypto.randomBytes(32);
     const key = await deriveKeyScrypt(password, salt);
@@ -379,7 +385,7 @@ export class AuthVaultService {
     currentPassword: string,
     newPassword: string
   ): Promise<{ success: boolean; error?: string }> {
-    if (newPassword.length < 6) return { success: false, error: "PASSWORD_TOO_SHORT" };
+    if (newPassword.length < 12 || newPassword.length > 1024) return { success: false, error: "PASSWORD_POLICY" };
     const vault = await readVaultFile();
     if (!vault) return { success: false, error: "NO_VAULT" };
 
