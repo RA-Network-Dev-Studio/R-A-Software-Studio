@@ -61,7 +61,7 @@ export class SyncEngine extends EventEmitter {
   }
 
   private pathLockKeys(relativePath: string): string[] {
-    const segments = relativePath.replace(/\\\\/g, "/").split("/");
+    const segments = relativePath.split(String.fromCharCode(92)).join("/").split("/");
     return segments.map((_segment, index) => segments.slice(0, index + 1).join("/"));
   }
 
