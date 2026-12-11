@@ -6,33 +6,39 @@ import { WsHub } from "./wsHub";
 import { SyncEngine } from "./syncEngine";
 import { SnapshotService } from "./snapshotService";
 import { TailscaleDiscovery } from "./tailscaleDiscovery";
+import { PeerInfo } from "../types/protocol";
+import { hashBuffer } from "../utils/hash";
 
 class FakeDiscovery extends EventEmitter {
-  async discover() { return { self: null, peers: [] }; }
+  constructor(private readonly peers: PeerInfo[] = []) { super(); }
+  async discover() { return { self: null, peers: this.peers }; }
   startBackgroundMonitoring() {}
   stopBackgroundMonitoring() {}
   getSelf() { return null; }
-  getCachedPeers() { return []; }
+  getCachedPeers() { return this.peers; }
   getPollIntervalMs() { return 10000; }
   setPollInterval() {}
 }
 
 describe("WsHub local UI authentication integration", () => {
   let hub: WsHub | null = null;
+  let syncEngine: SyncEngine | null = null;
   const previousToken = process.env.ENGINE_LOCAL_TOKEN;
 
   afterEach(async () => {
     if (hub) await hub.stop();
+    if (syncEngine) await syncEngine.stopWatching();
     hub = null;
+    syncEngine = null;
     if (previousToken === undefined) delete process.env.ENGINE_LOCAL_TOKEN;
     else process.env.ENGINE_LOCAL_TOKEN = previousToken;
   });
 
-  async function startHub(): Promise<string> {
+  async function startHub(peers: PeerInfo[] = []): Promise<string> {
     process.env.ENGINE_LOCAL_TOKEN = "integration-test-token";
     hub = new WsHub(
-      new FakeDiscovery() as unknown as TailscaleDiscovery,
-      new SyncEngine(),
+      new FakeDiscovery(peers) as unknown as TailscaleDiscovery,
+      (syncEngine = new SyncEngine()),
       new SnapshotService(),
       0
     );
@@ -58,6 +64,53 @@ describe("WsHub local UI authentication integration", () => {
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     socket.close();
     await closed;
+  });
+
+  it("accepts a known Tailscale peer and applies its file event", async () => {
+    const peer: PeerInfo = {
+      id: "integration-peer",
+      hostName: "integration-peer",
+      dnsName: "integration-peer",
+      tailscaleIp: "127.0.0.1",
+      os: "test",
+      online: true,
+      active: true,
+    };
+    const url = await startHub([peer]);
+    const port = Number(new URL(url).port);
+    const peerSocket = new WebSocket("ws://127.0.0.1:" + port + "?role=peer&ip=127.0.0.1");
+    await new Promise<void>((resolve, reject) => {
+      peerSocket.once("open", resolve);
+      peerSocket.once("error", reject);
+    });
+
+    const folder = await import("fs/promises").then((fs) => fs.mkdtemp(require("path").join(require("os").tmpdir(), "ra-peer-test-")));
+    await syncEngine!.startWatching(folder);
+    const bytes = Buffer.from("peer-sync-content", "utf8");
+    peerSocket.send(JSON.stringify({
+      type: "FILE_SYNC_EVENT",
+      action: "add",
+      relativePath: "peer.txt",
+      contentBase64: bytes.toString("base64"),
+      hash: hashBuffer(bytes),
+      originHost: "integration-peer",
+      direction: "outbound",
+      timestamp: Date.now(),
+    }));
+
+    const fs = await import("fs/promises");
+    const target = require("path").join(folder, "peer.txt");
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      try {
+        assert.equal(await fs.readFile(target, "utf8"), "peer-sync-content");
+        peerSocket.close();
+        return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    throw new Error("peer file event was not applied before timeout");
   });
 
   it("rejects an invalid first-frame token without authenticating the client", async () => {
