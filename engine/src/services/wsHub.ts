@@ -96,7 +96,7 @@ export class WsHub {
 
     this.wss = new WebSocketServer({
       server: this.httpServer,
-      maxPayload: 16 * 1024 * 1024,
+      maxPayload: 21 * 1024 * 1024,
       perMessageDeflate: false,
     });
 
