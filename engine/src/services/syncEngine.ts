@@ -3,6 +3,7 @@ import { EventEmitter } from "events";
 import fsp from "fs/promises";
 import os from "os";
 import path from "path";
+import crypto from "crypto";
 import { FileSyncAction, FileSyncPayload } from "../types/protocol";
 import { hashBuffer } from "../utils/hash";
 import { logger } from "../utils/logger";
@@ -37,6 +38,21 @@ export class SyncEngine extends EventEmitter {
   // Sync Loop Prevention state
   private readonly knownFileHashes = new Map<string, string>();
   private readonly suppressedPaths = new Map<string, number>();
+  private readonly pathQueues = new Map<string, Promise<void>>();
+
+  private async withPathLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.pathQueues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    this.pathQueues.set(key, current);
+    await previous.catch(() => undefined);
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (this.pathQueues.get(key) === current) this.pathQueues.delete(key);
+    }
+  }
 
   public setHostName(name: string): void {
     if (name.trim()) {
