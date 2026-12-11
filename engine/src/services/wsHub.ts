@@ -69,8 +69,18 @@ export class WsHub {
       this.syncEngine.setHostName(initial.self.hostName);
     }
 
-    this.httpServer = http.createServer((_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
+    this.httpServer = http.createServer((req, res) => {
+      const remoteIp = this.normalizeIp(req.socket.remoteAddress ?? "");
+      if (!this.isLoopbackAddress(remoteIp)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
       res.end(
         JSON.stringify({
           service: "ra-studio-engine",
@@ -81,7 +91,11 @@ export class WsHub {
       );
     });
 
-    this.wss = new WebSocketServer({ server: this.httpServer });
+    this.wss = new WebSocketServer({
+      server: this.httpServer,
+      maxPayload: 16 * 1024 * 1024,
+      perMessageDeflate: false,
+    });
 
     this.wss.on("connection", (socket, request) => {
       this.handleIncomingConnection(socket, request);
@@ -118,32 +132,58 @@ export class WsHub {
     logger.info("WsHub", "WebSocket hub stopped cleanly.");
   }
 
+  private normalizeIp(value: string): string {
+    return value.replace(/^::ffff:/, "").replace(/^\[|\]$/g, "").trim();
+  }
+
+  private isLoopbackAddress(value: string): boolean {
+    const ip = this.normalizeIp(value);
+    return ip === "127.0.0.1" || ip === "::1";
+  }
+
+  private isKnownTailnetPeer(value: string): PeerInfo | undefined {
+    const ip = this.normalizeIp(value);
+    return this.discovery.getCachedPeers().find(
+      (peer) => peer.online && peer.tailscaleIp === ip
+    );
+  }
+
+  private rejectSocket(socket: WebSocket, reason: string): void {
+    logger.warn("WsHub", `Rejected WebSocket connection: ${reason}`);
+    socket.close(1008, "Connection not authorized");
+  }
+
   private handleIncomingConnection(socket: WebSocket, request: http.IncomingMessage): void {
     const parsedUrl = new URL(request.url ?? "/", `http://localhost:${this.port}`);
-    const role = parsedUrl.searchParams.get("role") ?? "ui";
+    const role = parsedUrl.searchParams.get("role");
+    const remoteIp = this.normalizeIp(request.socket.remoteAddress ?? "");
 
     if (role === "peer") {
-      const remoteHost = parsedUrl.searchParams.get("host") || "remote-peer";
-      const remoteDisplayName = parsedUrl.searchParams.get("displayName") || remoteHost;
-      const remoteIp =
-        parsedUrl.searchParams.get("ip") ||
-        (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+      const knownPeer = this.isKnownTailnetPeer(remoteIp);
+      const claimedIp = this.normalizeIp(parsedUrl.searchParams.get("ip") ?? "");
+      if (!knownPeer || (claimedIp && claimedIp !== remoteIp)) {
+        this.rejectSocket(socket, `peer source is not an online Tailscale node (${remoteIp})`);
+        return;
+      }
 
-      logger.info("WsHub", `Accepted inbound P2P peer connection from ${remoteHost} (${remoteIp})`);
+      const remoteHost = knownPeer.hostName || "remote-peer";
+      const remoteDisplayName = parsedUrl.searchParams.get("displayName") || remoteHost;
+      logger.info("WsHub", `Accepted Tailscale peer connection from ${remoteHost} (${remoteIp})`);
       this.attachPeerSocket(socket, {
-        id: `peer-${remoteIp}`,
-        hostName: remoteHost,
+        ...knownPeer,
         displayName: remoteDisplayName,
-        dnsName: remoteHost,
-        tailscaleIp: remoteIp,
-        os: "unknown",
         online: true,
         active: true,
       });
       return;
     }
 
-    // Default role: local Studio UI (Main window or Tray Popover)
+    // Renderer connections are local-only; never expose the privileged UI channel to LAN/tailnet.
+    if (role !== "ui" || !this.isLoopbackAddress(remoteIp)) {
+      this.rejectSocket(socket, `non-local UI connection from ${remoteIp}`);
+      return;
+    }
+
     this.uiClients.add(socket);
     logger.info("WsHub", `Local UI connected (active UI clients: ${this.uiClients.size})`);
 
@@ -291,8 +331,17 @@ export class WsHub {
   }
 
   private connectToPeer(peerIp: string, peerHostName?: string, localDisplayName?: string): void {
-    const cleanIp = peerIp.trim();
-    if (!cleanIp) return;
+    const cleanIp = this.normalizeIp(peerIp);
+    if (!cleanIp || !this.isKnownTailnetPeer(cleanIp)) {
+      this.broadcastToUi({
+        type: "PEER_STATUS",
+        status: "error",
+        peer: null,
+        reason: "The selected device is not an online member of this Tailscale network.",
+        timestamp: Date.now(),
+      });
+      return;
+    }
 
     this.disconnectPeer("Switching peer connection");
 
