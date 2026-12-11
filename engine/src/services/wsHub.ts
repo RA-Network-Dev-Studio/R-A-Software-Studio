@@ -191,13 +191,40 @@ export class WsHub {
     // Renderer connections are local-only; never expose the privileged UI channel to LAN/tailnet.
     if (
       role !== "ui" ||
-      !this.isLoopbackAddress(remoteIp) ||
-      !this.isValidLocalUiToken(parsedUrl.searchParams.get("token"))
+      !this.isLoopbackAddress(remoteIp)
     ) {
-      this.rejectSocket(socket, `unauthenticated or non-local UI connection from ${remoteIp}`);
+      this.rejectSocket(socket, `non-local or invalid UI connection from ${remoteIp}`);
       return;
     }
 
+    // Authenticate the first WebSocket frame instead of placing the secret in
+    // the URL, where reverse-proxy/access logs and diagnostics may retain it.
+    const authTimeout = setTimeout(() => {
+      this.rejectSocket(socket, "UI authentication timed out");
+    }, 5000);
+    socket.once("message", (raw) => {
+      clearTimeout(authTimeout);
+      let auth: { type?: unknown; token?: unknown };
+      try {
+        auth = JSON.parse(raw.toString()) as { type?: unknown; token?: unknown };
+      } catch {
+        this.rejectSocket(socket, "malformed UI authentication frame");
+        return;
+      }
+      if (
+        auth.type !== "UI_AUTH" ||
+        typeof auth.token !== "string" ||
+        !this.isValidLocalUiToken(auth.token)
+      ) {
+        this.rejectSocket(socket, "invalid UI authentication");
+        return;
+      }
+
+      this.attachAuthenticatedUiClient(socket);
+    });
+  }
+
+  private attachAuthenticatedUiClient(socket: WebSocket): void {
     this.uiClients.add(socket);
     logger.info("WsHub", `Local UI connected (active UI clients: ${this.uiClients.size})`);
 
