@@ -65,6 +65,7 @@ export class SyncEngine extends EventEmitter {
       ignored: isIgnoredPath,
       persistent: true,
       ignoreInitial: true,
+      followSymlinks: false,
       awaitWriteFinish: {
         stabilityThreshold: 160,
         pollInterval: 50,
@@ -178,7 +179,11 @@ export class SyncEngine extends EventEmitter {
 
     if (action === "add" || action === "change") {
       try {
-        const stat = await fsp.stat(absolutePath);
+        const stat = await fsp.lstat(absolutePath);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+          logger.warn("SyncEngine", `Skipped symbolic link or non-regular file: ${relativePath}`);
+          return;
+        }
         if (stat.size > MAX_SYNC_FILE_BYTES) {
           logger.warn(
             "SyncEngine",
