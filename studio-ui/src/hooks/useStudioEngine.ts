@@ -156,13 +156,13 @@ export function useStudioEngine(
         return;
       }
 
-      const ws = new WebSocket(`${ENGINE_WS_URL}&token=${encodeURIComponent(engineToken)}`);
+      const ws = new WebSocket(ENGINE_WS_URL);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (cancelled) return;
-        setEngineOnline(true);
-        ws.send(JSON.stringify({ type: "PEER_LIST_REQUEST", timestamp: Date.now() }));
+        // Send the per-launch secret as the first frame, never in the URL.
+        ws.send(JSON.stringify({ type: "UI_AUTH", token: engineToken }));
       };
 
       ws.onmessage = (event) => {
@@ -170,6 +170,8 @@ export function useStudioEngine(
           const msg = JSON.parse(event.data as string);
           switch (msg.type) {
             case "ENGINE_HELLO":
+              setEngineOnline(true);
+              ws.send(JSON.stringify({ type: "PEER_LIST_REQUEST", timestamp: Date.now() }));
               if (msg.self) setSelfPeer(msg.self);
               if (msg.watchedFolder) setWatchedFolder(msg.watchedFolder);
               if (typeof msg.pollIntervalMs === "number") setPollIntervalMs(msg.pollIntervalMs);
