@@ -160,6 +160,7 @@ export interface TraySyncState {
 
 export interface StudioBridgeAPI {
   getVersion: () => Promise<string>;
+  getEngineToken: () => Promise<string>;
   clearAppCache: () => Promise<{ cleared: boolean; timestamp: number }>;
   selectFolder: () => Promise<string | null>;
   showItemInFolder: (filePath: string) => Promise<boolean>;
