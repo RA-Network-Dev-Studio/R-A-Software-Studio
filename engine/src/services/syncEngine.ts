@@ -109,19 +109,57 @@ export class SyncEngine extends EventEmitter {
     return true;
   }
 
-  private resolveSafeTarget(relativePath: string): string | null {
-    if (!this.watchedFolder) return null;
-    const normalizedRel = relativePath.replace(/^\/+/, "");
-    const resolvedTarget = path.resolve(this.watchedFolder, normalizedRel);
-    const rootWithSep = this.watchedFolder.endsWith(path.sep)
-      ? this.watchedFolder
-      : `${this.watchedFolder}${path.sep}`;
-
-    if (resolvedTarget !== this.watchedFolder && !resolvedTarget.startsWith(rootWithSep)) {
-      logger.warn("SyncEngine", `Blocked unsafe path traversal attempt: ${relativePath}`);
+  private async resolveSafeTarget(relativePath: string): Promise<string | null> {
+    if (!this.watchedFolder || typeof relativePath !== "string" || relativePath.length > 1024) {
       return null;
     }
-    return resolvedTarget;
+
+    // The wire protocol uses POSIX relative paths. Reject absolute paths, drive
+    // prefixes, NULs, empty segments, and traversal rather than trying to repair them.
+    if (
+      relativePath.includes("\0") ||
+      path.isAbsolute(relativePath) ||
+      /^[a-zA-Z]:/.test(relativePath) ||
+      relativePath.startsWith("\\\\") ||
+      relativePath.startsWith("//")
+    ) {
+      logger.warn("SyncEngine", \`Blocked absolute or malformed remote path: \${relativePath}\`);
+      return null;
+    }
+
+    const segments = relativePath.replace(/\\/g, "/").split("/");
+    if (segments.length === 0 || segments.some((part) => !part || part === "." || part === "..")) {
+      logger.warn("SyncEngine", \`Blocked traversal path: \${relativePath}\`);
+      return null;
+    }
+
+    try {
+      const root = await fsp.realpath(this.watchedFolder);
+      let cursor = root;
+      for (const segment of segments) {
+        cursor = path.join(cursor, segment);
+        try {
+          const stat = await fsp.lstat(cursor);
+          if (stat.isSymbolicLink()) {
+            logger.warn("SyncEngine", \`Blocked symlink target: \${relativePath}\`);
+            return null;
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        }
+      }
+
+      const resolvedTarget = path.resolve(root, ...segments);
+      const rootWithSep = root.endsWith(path.sep) ? root : \`\${root}\${path.sep}\`;
+      if (!resolvedTarget.startsWith(rootWithSep)) {
+        logger.warn("SyncEngine", \`Blocked unsafe path traversal attempt: \${relativePath}\`);
+        return null;
+      }
+      return resolvedTarget;
+    } catch (err) {
+      logger.warn("SyncEngine", "Unable to resolve watched root safely", err);
+      return null;
+    }
   }
 
   private async handleLocalEvent(action: FileSyncAction, absolutePath: string): Promise<void> {
@@ -202,15 +240,32 @@ export class SyncEngine extends EventEmitter {
       return false;
     }
 
-    const targetPath = this.resolveSafeTarget(payload.relativePath);
+    const targetPath = await this.resolveSafeTarget(payload.relativePath);
     if (!targetPath) {
       return false;
     }
 
     try {
       if (payload.action === "add" || payload.action === "change") {
-        const buffer = Buffer.from(payload.contentBase64 ?? "", "base64");
-        const incomingHash = payload.hash || hashBuffer(buffer);
+        if (typeof payload.contentBase64 !== "string" || payload.contentBase64.length > 20 * 1024 * 1024) {
+          logger.warn("SyncEngine", "Rejected missing or oversized remote file payload.");
+          return false;
+        }
+        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload.contentBase64)) {
+          logger.warn("SyncEngine", `Rejected malformed base64 payload: ${payload.relativePath}`);
+          return false;
+        }
+        const buffer = Buffer.from(payload.contentBase64, "base64");
+        if (buffer.length > MAX_SYNC_FILE_BYTES || buffer.toString("base64") !== payload.contentBase64) {
+          logger.warn("SyncEngine", `Rejected invalid or oversized decoded file: ${payload.relativePath}`);
+          return false;
+        }
+        const actualHash = hashBuffer(buffer);
+        if (payload.hash && (!/^[a-f0-9]{64}$/i.test(payload.hash) || payload.hash.toLowerCase() !== actualHash)) {
+          logger.warn("SyncEngine", `Rejected file with invalid content hash: ${payload.relativePath}`);
+          return false;
+        }
+        const incomingHash = actualHash;
 
         // Skip redundant disk write if file already matches incoming hash
         if (this.knownFileHashes.get(payload.relativePath) === incomingHash) {
@@ -222,7 +277,13 @@ export class SyncEngine extends EventEmitter {
         this.markSuppressed(payload.relativePath);
 
         await fsp.mkdir(path.dirname(targetPath), { recursive: true });
-        await fsp.writeFile(targetPath, buffer);
+        const safeTargetAfterCreate = await this.resolveSafeTarget(payload.relativePath);
+        if (!safeTargetAfterCreate || safeTargetAfterCreate !== targetPath) return false;
+        const parentRealPath = await fsp.realpath(path.dirname(targetPath));
+        const rootRealPath = await fsp.realpath(this.watchedFolder);
+        const rootPrefix = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
+        if (!parentRealPath.startsWith(rootPrefix)) return false;
+        await fsp.writeFile(targetPath, buffer, { flag: "w" });
         logger.info("SyncEngine", `Applied remote ${payload.action}: ${payload.relativePath}`);
         return true;
       }
