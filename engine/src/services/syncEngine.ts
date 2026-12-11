@@ -231,6 +231,16 @@ export class SyncEngine extends EventEmitter {
   }
 
   public async applyRemoteChange(payload: FileSyncPayload): Promise<boolean> {
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      typeof payload.relativePath !== "string" ||
+      !["add", "change", "unlink", "addDir", "unlinkDir"].includes(payload.action)
+    ) {
+      logger.warn("SyncEngine", "Rejected malformed remote file event.");
+      return false;
+    }
+
     if (!this.watchedFolder) {
       logger.warn("SyncEngine", "Received remote file event but no folder is currently watched.");
       return false;
