@@ -123,13 +123,13 @@ export class SyncEngine extends EventEmitter {
       relativePath.startsWith("\\\\") ||
       relativePath.startsWith("//")
     ) {
-      logger.warn("SyncEngine", \`Blocked absolute or malformed remote path: \${relativePath}\`);
+      logger.warn("SyncEngine", `Blocked absolute or malformed remote path: ${relativePath}`);
       return null;
     }
 
     const segments = relativePath.replace(/\\/g, "/").split("/");
     if (segments.length === 0 || segments.some((part) => !part || part === "." || part === "..")) {
-      logger.warn("SyncEngine", \`Blocked traversal path: \${relativePath}\`);
+      logger.warn("SyncEngine", `Blocked traversal path: ${relativePath}`);
       return null;
     }
 
@@ -141,7 +141,7 @@ export class SyncEngine extends EventEmitter {
         try {
           const stat = await fsp.lstat(cursor);
           if (stat.isSymbolicLink()) {
-            logger.warn("SyncEngine", \`Blocked symlink target: \${relativePath}\`);
+            logger.warn("SyncEngine", `Blocked symlink target: ${relativePath}`);
             return null;
           }
         } catch (err) {
@@ -150,9 +150,9 @@ export class SyncEngine extends EventEmitter {
       }
 
       const resolvedTarget = path.resolve(root, ...segments);
-      const rootWithSep = root.endsWith(path.sep) ? root : \`\${root}\${path.sep}\`;
+      const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
       if (!resolvedTarget.startsWith(rootWithSep)) {
-        logger.warn("SyncEngine", \`Blocked unsafe path traversal attempt: \${relativePath}\`);
+        logger.warn("SyncEngine", `Blocked unsafe path traversal attempt: ${relativePath}`);
         return null;
       }
       return resolvedTarget;
