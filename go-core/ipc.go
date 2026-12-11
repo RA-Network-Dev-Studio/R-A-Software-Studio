@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,8 +37,13 @@ func NewIPCHub() *IPCHub {
 			ReadBufferSize:  4096,
 			WriteBufferSize: 8192,
 			CheckOrigin: func(r *http.Request) bool {
-				// Bound strictly to 127.0.0.1 loopback interface
-				return true
+				// The Go sidecar is a local IPC service, never a general browser API.
+				origin := strings.ToLower(strings.TrimSpace(r.Header.Get("Origin")))
+				return origin == "" ||
+					origin == "null" ||
+					origin == "file://" ||
+					origin == "http://127.0.0.1:5173" ||
+					origin == "http://localhost:5173"
 			},
 		},
 	}
@@ -61,6 +67,12 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[ra-core] WS upgrade failed: %v", err)
 		return
 	}
+
+	conn.SetReadLimit(64 * 1024)
+	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
 
 	h.mu.Lock()
 	h.clients[conn] = struct{}{}
