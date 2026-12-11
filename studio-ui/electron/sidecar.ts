@@ -8,9 +8,9 @@ export class EngineSidecar {
   private goCoreChild: ChildProcess | null = null;
   private isStopping = false;
 
-  public start(appRootDir: string): void {
+  public start(appRootDir: string, engineLocalToken: string): void {
     this.startGoCore(appRootDir);
-    this.startEngine(appRootDir);
+    this.startEngine(appRootDir, engineLocalToken);
   }
 
   private startGoCore(appRootDir: string): void {
@@ -55,7 +55,7 @@ export class EngineSidecar {
     });
   }
 
-  private startEngine(appRootDir: string): void {
+  private startEngine(appRootDir: string, engineLocalToken: string): void {
     if (this.child) return;
 
     let command: string;
@@ -107,6 +107,7 @@ export class EngineSidecar {
       env: {
         ...process.env,
         ENGINE_PORT: process.env.ENGINE_PORT || "8765",
+        ENGINE_LOCAL_TOKEN: engineLocalToken,
         RA_CORE_PORT: process.env.RA_CORE_PORT || "8766",
       },
     });
