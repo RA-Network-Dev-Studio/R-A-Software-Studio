@@ -320,7 +320,7 @@ export class WsHub {
           (msg.language === undefined || bounded(msg.language, 64));
       case "WEBRTC_SIGNAL":
         return ["offer", "answer", "ice-candidate", "hangup"].includes(String(msg.signalType)) &&
-          ["voice", "screen"].includes(String(msg.mediaKind)) &&
+          ["voice", "screen", "camera"].includes(String(msg.mediaKind)) &&
           (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
           (msg.sdp === undefined || (typeof msg.sdp === "object" && JSON.stringify(msg.sdp).length <= 100000)) &&
           (msg.candidate === undefined || (typeof msg.candidate === "object" && JSON.stringify(msg.candidate).length <= 10000));
