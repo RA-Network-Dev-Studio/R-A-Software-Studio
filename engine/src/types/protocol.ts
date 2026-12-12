@@ -23,6 +23,7 @@ export interface FileSyncPayload {
   originHost: string;
   direction?: "outbound" | "inbound";
   timestamp: number;
+  syncId?: string;
 }
 
 export type WebRTCSignalType = "offer" | "answer" | "ice-candidate" | "hangup";
@@ -40,6 +41,7 @@ export interface BoardCardPayload {
 }
 
 export type EngineMessage =
+  | { type: "SYNC_ACK"; syncId: string; timestamp: number }
   | {
       type: "ENGINE_HELLO";
       version: string;
