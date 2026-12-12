@@ -189,7 +189,7 @@ export interface StudioBridgeAPI {
   ) => Promise<{ success: boolean; error?: string }>;
   authDeleteProfile: (currentPassword: string) => Promise<{ success: boolean; error?: string }>;
   authExportProfile: () => Promise<{ success: boolean; canceled?: boolean; error?: string }>;
-  authImportProfile: () => Promise<{
+  authImportProfile: (password: string) => Promise<{
     success: boolean;
     canceled?: boolean;
     username?: string;
