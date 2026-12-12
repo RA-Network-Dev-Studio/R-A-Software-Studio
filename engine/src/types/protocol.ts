@@ -105,9 +105,16 @@ export type EngineMessage =
       error?: string;
       timestamp: number;
     }
-  | ({
-      type: "FILE_SYNC_EVENT";
-    } & FileSyncPayload)
+  | {
+      type: "SYNC_CONFLICT_EVENT";
+      relativePath: string;
+      localHash: string;
+      remoteHash: string;
+      originHost: string;
+      detectedAt: number;
+      timestamp: number;
+    }
+  | ({ type: "FILE_SYNC_EVENT" } & FileSyncPayload)
   | {
       type: "SNAPSHOT_CREATE";
       timestamp: number;
