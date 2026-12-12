@@ -298,6 +298,11 @@ export class WsHub {
           bounded(msg.relativePath, 4096) && bounded(msg.originHost, 255) &&
           (msg.contentBase64 === undefined || bounded(msg.contentBase64, 20 * 1024 * 1024)) &&
           (msg.hash === undefined || /^[a-f0-9]{64}$/i.test(String(msg.hash)));
+      case "VAULT_SYNC":
+        return ["upsert", "delete"].includes(String(msg.action)) &&
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
+          (msg.snippetId === undefined || bounded(msg.snippetId, 128)) &&
+          (msg.snippet === undefined || (typeof msg.snippet === "object" && msg.snippet !== null && bounded((msg.snippet as Record<string, unknown>).id, 128) && JSON.stringify(msg.snippet).length <= 100000));
       case "CHAT_MESSAGE":
         return bounded(msg.id, 128) && bounded(msg.sender, 80) && bounded(msg.text, 10000) &&
           (msg.codeSnippet === undefined || bounded(msg.codeSnippet, 20000)) &&
@@ -429,6 +434,7 @@ export class WsHub {
 
       case "WEBRTC_SIGNAL":
       case "BOARD_SYNC":
+      case "VAULT_SYNC":
       case "CHAT_MESSAGE": {
         // Relay to connected remote peer
         this.sendToPeer(msg);
@@ -593,6 +599,7 @@ export class WsHub {
     if (
       msg.type === "WEBRTC_SIGNAL" ||
       msg.type === "BOARD_SYNC" ||
+      msg.type === "VAULT_SYNC" ||
       msg.type === "CHAT_MESSAGE"
     ) {
       this.broadcastToUi(msg);
