@@ -1,4 +1,4 @@
-export const ENGINE_VERSION = "Alpha 1.0.0";
+export const ENGINE_VERSION = "1.0.0-alpha.3";
 export const DEFAULT_ENGINE_PORT = 8765;
 
 export interface PeerInfo {
@@ -23,6 +23,7 @@ export interface FileSyncPayload {
   originHost: string;
   direction?: "outbound" | "inbound";
   timestamp: number;
+  syncId?: string;
 }
 
 export type WebRTCSignalType = "offer" | "answer" | "ice-candidate" | "hangup";
@@ -40,6 +41,9 @@ export interface BoardCardPayload {
 }
 
 export type EngineMessage =
+  | { type: "SYNC_ACK"; syncId: string; timestamp: number }
+  | { type: "SYNC_READY"; timestamp: number }
+  | { type: "SYNC_CONFLICT_EVENT"; relativePath: string; localHash: string; remoteHash: string; originHost: string; detectedAt: number; timestamp: number }
   | {
       type: "ENGINE_HELLO";
       version: string;
@@ -105,9 +109,16 @@ export type EngineMessage =
       error?: string;
       timestamp: number;
     }
-  | ({
-      type: "FILE_SYNC_EVENT";
-    } & FileSyncPayload)
+  | {
+      type: "SYNC_CONFLICT_EVENT";
+      relativePath: string;
+      localHash: string;
+      remoteHash: string;
+      originHost: string;
+      detectedAt: number;
+      timestamp: number;
+    }
+  | ({ type: "FILE_SYNC_EVENT" } & FileSyncPayload)
   | {
       type: "SNAPSHOT_CREATE";
       timestamp: number;
@@ -125,6 +136,8 @@ export type EngineMessage =
       type: "WEBRTC_SIGNAL";
       signalType: WebRTCSignalType;
       mediaKind: "voice" | "screen";
+      cameraSupported?: boolean;
+      cameraId?: string;
       sdp?: unknown;
       candidate?: unknown;
       senderHost?: string;
@@ -136,6 +149,14 @@ export type EngineMessage =
       card?: BoardCardPayload;
       cardId?: string;
       cards?: BoardCardPayload[];
+      senderHost?: string;
+      timestamp: number;
+    }
+  | {
+      type: "VAULT_SYNC";
+      action: "upsert" | "delete";
+      snippet?: { id: string; title: string; code: string; language?: string; description?: string; tags?: string[]; updatedAt?: number; [key: string]: unknown };
+      snippetId?: string;
       senderHost?: string;
       timestamp: number;
     }

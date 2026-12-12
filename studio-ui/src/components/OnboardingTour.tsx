@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, Sparkles, X } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { TranslationKey } from "../i18n/translations";
 import { useI18n } from "../i18n/useI18n";
 import { NavCategory } from "../types/studio";
@@ -65,6 +65,8 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
   const [stepIdx, setStepIdx] = useState(0);
   const [celebrating, setCelebrating] = useState(false);
   const [rect, setRect] = useState<DOMRect | null>(null);
+  const callbacksRef = useRef({ onStepCompleteSound, onFinish });
+  callbacksRef.current = { onStepCompleteSound, onFinish };
 
   const currentStep = MISSION_STEPS[stepIdx];
   const isCurrentDone = currentStep ? progress[currentStep.id] : false;
@@ -95,21 +97,23 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
 
   // Auto-advance with celebration banner when the user completes the active real-world action
   useEffect(() => {
-    if (!open || !isCurrentDone || celebrating) return;
+    if (!open || !isCurrentDone) return;
+
+    // Do not depend on "celebrating": setting it here must not cancel its own timer.
     setCelebrating(true);
-    onStepCompleteSound();
+    callbacksRef.current.onStepCompleteSound();
 
     const advanceTimer = window.setTimeout(() => {
       setCelebrating(false);
       if (stepIdx >= MISSION_STEPS.length - 1) {
-        onFinish();
+        callbacksRef.current.onFinish();
       } else {
         setStepIdx((prev) => prev + 1);
       }
     }, 1050);
 
     return () => window.clearTimeout(advanceTimer);
-  }, [celebrating, isCurrentDone, onFinish, onStepCompleteSound, open, stepIdx]);
+  }, [isCurrentDone, open, stepIdx]);
 
   if (!open || !currentStep) return null;
 

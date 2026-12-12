@@ -1,10 +1,19 @@
-# Tailscale Studio — Wire Protocol Specification (Alpha 1.0.0)
+# Tailscale Studio — Wire Protocol Specification (1.0.0-alpha.3)
 
 All communication between `/studio-ui` (local Electron renderer & tray), `/engine` (local Node.js sidecar), and a remote peer's `/engine` occurs over **WebSockets on port `8765`** using UTF-8 JSON frames.
 
 ## Connection Endpoints
-- **Local UI -> Local Engine**: `ws://127.0.0.1:8765?role=ui`
+- **Local UI -> Local Engine**: `ws://127.0.0.1:8765?role=ui` followed by a first-frame `UI_AUTH` message.
 - **Local Engine -> Remote Peer Engine**: `ws://<peer-tailscale-ip>:8765?role=peer&host=<self-hostname>&ip=<self-tailscale-ip>`
+
+## Connection Authorization (Roy branch)
+
+- The Electron main process generates a cryptographically random local UI token for each app launch. It passes the token to the Engine sidecar and exposes it to the renderer only through the trusted preload bridge.
+- The renderer sends `{ type: "UI_AUTH", token: "<per-launch-token>" }` as its first WebSocket frame. The Engine requires this frame within five seconds, validates the token with a constant-time comparison, and only then registers the UI client and sends `ENGINE_HELLO`.
+- The token is not placed in the WebSocket URL, reducing exposure through URL/access logs. The Engine accepts `role=ui` only from loopback and only after successful first-frame authentication.
+- The Engine accepts `role=peer` only when the actual socket source IP matches an online peer returned by local Tailscale discovery; an optional claimed `ip` parameter must match that source IP.
+- Tailscale membership and Tailscale ACLs are the remote collaborator admission boundary. This is intentionally not restricted to two hard-coded devices. All permitted tailnet members should be treated as potential collaborators until application-level roles and project permissions are added.
+- WebSocket compression is disabled and incoming frames are capped at 21 MiB.
 
 ## Envelope Format
 Every frame is a JSON object with a discriminated `type` field:
@@ -19,7 +28,7 @@ interface BaseMessage {
 ## Message Types
 
 ### 1. Discovery & Peer Session
-- `ENGINE_HELLO` (Engine -> UI): `{ type: "ENGINE_HELLO", version: "Alpha 1.0.0", port: 8765, self: PeerInfo | null, watchedFolder: string | null, connectedPeer: PeerInfo | null, timestamp }`
+- `ENGINE_HELLO` (Engine -> UI): `{ type: "ENGINE_HELLO", version: "1.0.0-alpha.3", port: 8765, self: PeerInfo | null, watchedFolder: string | null, connectedPeer: PeerInfo | null, timestamp }`
 - `PEER_LIST_REQUEST` (UI -> Engine): `{ type: "PEER_LIST_REQUEST", timestamp }`
 - `PEER_LIST_RESPONSE` (Engine -> UI): `{ type: "PEER_LIST_RESPONSE", self: PeerInfo | null, peers: PeerInfo[], error?: string, timestamp }`
 - `CONNECT_PEER` (UI -> Engine): `{ type: "CONNECT_PEER", peerIp: string, peerHostName?: string, timestamp }`

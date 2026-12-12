@@ -9,10 +9,12 @@ import {
   PeerInfo,
   SnapshotNotification,
   SnapshotRecord,
+  SyncConflict,
   ThemeMode,
   VaultSnippet,
 } from "../types/studio";
 import { useWebRTC, WebRTCSignalMessage } from "./useWebRTC";
+import { EngineRecovery } from "./engineRecovery";
 
 const ENGINE_WS_URL = "ws://127.0.0.1:8765?role=ui";
 const BOARD_STORAGE_KEY = "ra_studio_board_cards_v2";
@@ -66,7 +68,9 @@ export function useStudioEngine(
   themeMode: ThemeMode,
   language: Language
 ) {
-  const [engineOnline, setEngineOnline] = useState(false);
+  const [socketOnline, setEngineOnline] = useState(false);
+  const [engineReady, setEngineReady] = useState(false);
+  const engineOnline = socketOnline && engineReady;
   const [pollIntervalMs, setPollIntervalMs] = useState<number>(10000);
   const [lowResourceMode, setLowResourceMode] = useState<boolean>(true);
 
@@ -81,6 +85,7 @@ export function useStudioEngine(
 
   const [cards, setCards] = useState<BoardCard[]>(() => loadSavedCards());
   const [activities, setActivities] = useState<FileActivityItem[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [vaultSnippets, setVaultSnippets] = useState<VaultSnippet[]>(() =>
     loadJsonArray<VaultSnippet>(VAULT_STORAGE_KEY)
@@ -91,7 +96,10 @@ export function useStudioEngine(
   const pendingSnapshotNoteRef = useRef<string>("");
 
   const wsRef = useRef<WebSocket | null>(null);
+  const readyRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
+  const recoveryRef = useRef<EngineRecovery | null>(null);
+  const recovery = recoveryRef.current ?? (recoveryRef.current = new EngineRecovery());
   const signalHandlerRef = useRef<(msg: WebRTCSignalMessage) => Promise<void>>(async () => {});
 
   const tailscaleConnected = Boolean(selfPeer?.online && selfPeer?.tailscaleIp);
@@ -122,7 +130,7 @@ export function useStudioEngine(
 
   const sendRaw = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (readyRef.current && ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ ...payload, timestamp: Date.now() }));
     }
   }, []);
@@ -130,6 +138,7 @@ export function useStudioEngine(
   const rtc = useWebRTC({
     sendSignal: (signal) => sendRaw(signal as unknown as Record<string, unknown>),
     selfHost: displayName,
+    peerKey: engineOnline && peerStatus === "connected" ? connectedPeer?.tailscaleIp : undefined,
   });
 
   useEffect(() => {
@@ -138,23 +147,41 @@ export function useStudioEngine(
 
   useEffect(() => {
     let cancelled = false;
+    let engineToken: string | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
+      if (!engineToken) {
+        try {
+          engineToken = (await window.studioBridge?.getEngineToken()) || null;
+        } catch {
+          engineToken = null;
+        }
+      }
+      if (cancelled) return;
+      if (!engineToken) {
+        setEngineOnline(false);
+        reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
+        return;
+      }
+
       const ws = new WebSocket(ENGINE_WS_URL);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (cancelled) return;
-        setEngineOnline(true);
-        ws.send(JSON.stringify({ type: "PEER_LIST_REQUEST", timestamp: Date.now() }));
+        // Send the per-launch secret as the first frame, never in the URL.
+        ws.send(JSON.stringify({ type: "UI_AUTH", token: engineToken }));
       };
 
       ws.onmessage = (event) => {
+        if (cancelled || wsRef.current !== ws) return;
         try {
           const msg = JSON.parse(event.data as string);
           switch (msg.type) {
             case "ENGINE_HELLO":
+              setEngineOnline(true);
+              ws.send(JSON.stringify({ type: "PEER_LIST_REQUEST", timestamp: Date.now() }));
               if (msg.self) setSelfPeer(msg.self);
               if (msg.watchedFolder) setWatchedFolder(msg.watchedFolder);
               if (typeof msg.pollIntervalMs === "number") setPollIntervalMs(msg.pollIntervalMs);
@@ -187,9 +214,12 @@ export function useStudioEngine(
               if (msg.status === "connected") setPopoutPeer(null);
               break;
 
-            case "WATCH_STATUS":
-              setWatchedFolder(msg.active ? msg.folderPath : null);
+            case "WATCH_STATUS": {
+              const folder = msg.active && typeof msg.folderPath === "string" ? msg.folderPath : null;
+              recovery.confirmWatch(folder);
+              setWatchedFolder(folder);
               break;
+            }
 
             case "FILE_SYNC_EVENT":
               setActivities((prev) => [
@@ -203,6 +233,16 @@ export function useStudioEngine(
                 },
                 ...prev.slice(0, 49),
               ]);
+              break;
+
+            case "SYNC_CONFLICT_EVENT":
+              setSyncConflicts((prev) => [{
+                relativePath: String(msg.relativePath || ""),
+                localHash: String(msg.localHash || ""),
+                remoteHash: String(msg.remoteHash || ""),
+                originHost: String(msg.originHost || "peer"),
+                detectedAt: Number(msg.detectedAt) || Date.now(),
+              }, ...prev].slice(0, 50));
               break;
 
             case "SNAPSHOT_RESULT": {
@@ -280,35 +320,62 @@ export function useStudioEngine(
               ]);
               break;
           }
+          if (msg.type === "ENGINE_HELLO") {
+            readyRef.current = true;
+            setEngineReady(true);
+            const desired = recovery.onHello(msg.watchedFolder ?? null, msg.pollIntervalMs);
+            if (desired.syncPollInterval && typeof desired.pollInterval === "number") {
+              setPollIntervalMs(desired.pollInterval);
+              sendRaw({ type: "ENGINE_CONFIG", pollIntervalMs: desired.pollInterval });
+            }
+            if (desired.restoreFolder) sendRaw({ type: "WATCH_FOLDER", folderPath: desired.restoreFolder });
+          }
         } catch (err) {
           console.error("[RAStudio] Failed to parse engine message:", err);
         }
       };
 
       ws.onclose = () => {
-        if (cancelled) return;
+        if (cancelled || wsRef.current !== ws) return;
+        wsRef.current = null;
+        readyRef.current = false;
+        setEngineReady(false);
+        setConnectedPeer(null);
+        setPeerStatus("disconnected");
+        setSelfPeer(null);
+        setPeers([]);
+        setPopoutPeer(null);
+        setWatchedFolder(null);
+        const firstRetry = recovery.nextFastRetry();
+        if (firstRetry !== undefined) {
+          setEngineOnline(false);
+          reconnectTimerRef.current = window.setTimeout(() => void connect(), firstRetry);
+          return;
+        }
         setEngineOnline(false);
-        reconnectTimerRef.current = window.setTimeout(connect, 3000);
+        reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
       };
 
       ws.onerror = () => ws.close();
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;
+      readyRef.current = false;
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       wsRef.current?.close();
     };
-  }, []);
+  }, [recovery, sendRaw]);
 
   const updatePollInterval = useCallback(
     (ms: number) => {
+      recovery.setPollInterval(ms);
       setPollIntervalMs(ms);
       sendRaw({ type: "ENGINE_CONFIG", pollIntervalMs: ms });
     },
-    [sendRaw]
+    [recovery, sendRaw]
   );
 
   const refreshPeers = useCallback(() => {
@@ -476,6 +543,7 @@ export function useStudioEngine(
     lastSnapshot,
     cards,
     activities,
+    syncConflicts,
     chatMessages,
     vaultSnippets,
     snapshotHistory,

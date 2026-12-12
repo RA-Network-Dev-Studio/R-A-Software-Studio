@@ -2,7 +2,7 @@ import { Language } from "../i18n/translations";
 import { NotificationSoundPreset } from "../utils/sound";
 
 export const STUDIO_NAME = "R&A Studio";
-export const STUDIO_VERSION = "Alpha 1.0.0";
+export const STUDIO_VERSION = "1.0.0-alpha.3";
 
 export type ThemeMode = "dark" | "system" | "light";
 export type NavCategory =
@@ -107,6 +107,14 @@ export interface SnapshotRecord {
   timestamp: number;
 }
 
+export interface SyncConflict {
+  relativePath: string;
+  localHash: string;
+  remoteHash: string;
+  originHost: string;
+  detectedAt: number;
+}
+
 export interface FileActivityItem {
   id: string;
   action: "add" | "change" | "unlink" | "addDir" | "unlinkDir";
@@ -160,6 +168,7 @@ export interface TraySyncState {
 
 export interface StudioBridgeAPI {
   getVersion: () => Promise<string>;
+  getEngineToken: () => Promise<string>;
   clearAppCache: () => Promise<{ cleared: boolean; timestamp: number }>;
   selectFolder: () => Promise<string | null>;
   showItemInFolder: (filePath: string) => Promise<boolean>;
@@ -188,7 +197,7 @@ export interface StudioBridgeAPI {
   ) => Promise<{ success: boolean; error?: string }>;
   authDeleteProfile: (currentPassword: string) => Promise<{ success: boolean; error?: string }>;
   authExportProfile: () => Promise<{ success: boolean; canceled?: boolean; error?: string }>;
-  authImportProfile: () => Promise<{
+  authImportProfile: (password: string) => Promise<{
     success: boolean;
     canceled?: boolean;
     username?: string;

@@ -1,15 +1,30 @@
 import { motion } from "framer-motion";
 import { AlertTriangle, CheckCircle2, Play } from "lucide-react";
-import React from "react";
+import React, { useState } from "react";
 import { InstallResult } from "../types/installer";
 
 interface StepCompleteProps {
   result: InstallResult;
-  onLaunch: () => void;
+  onLaunch: () => Promise<boolean>;
   onClose: () => void;
 }
 
 export const StepComplete: React.FC<StepCompleteProps> = ({ result, onLaunch, onClose }) => {
+  const [launching, setLaunching] = useState(false);
+  const [launchFailed, setLaunchFailed] = useState(false);
+
+  const handleLaunch = async () => {
+    setLaunching(true);
+    setLaunchFailed(false);
+    try {
+      if (!(await onLaunch())) setLaunchFailed(true);
+    } catch {
+      setLaunchFailed(true);
+    } finally {
+      setLaunching(false);
+    }
+  };
+
   return (
     <motion.div
       initial={{ opacity: 0, scale: 0.96 }}
@@ -67,12 +82,16 @@ export const StepComplete: React.FC<StepCompleteProps> = ({ result, onLaunch, on
           Close
         </button>
 
+        {launchFailed && (
+          <p role="alert" className="mr-auto text-[12px] text-rose-400">Could not launch Studio. Try again or open it from the Start menu.</p>
+        )}
         {result.success && (
           <motion.button
             type="button"
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
-            onClick={onLaunch}
+            onClick={() => void handleLaunch()}
+            disabled={launching}
             className="h-10 px-6 rounded-xl bg-[#5B9BD5] hover:bg-[#7BB3E8] text-[#0D0F12] font-semibold text-[13px] flex items-center gap-2 transition-colors"
           >
             <Play className="w-3.5 h-3.5 fill-current" />

@@ -1,7 +1,7 @@
 {
   "name": "tailstudio-custom-installer",
-  "version": "1.0.0-alpha.1",
-  "description": "TailStudio Alpha 1.0.0 — Custom Animated Industrial Dark UI Installer for Windows",
+  "version": "1.0.0-alpha.3",
+  "description": "TailStudio 1.0.0-alpha.3 — Custom Animated Industrial Dark UI Installer for Windows",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	coreVersion     = "1.0.0-alpha.1"
+	coreVersion     = "1.0.0-alpha.3"
 	defaultCoreAddr = "127.0.0.1:8766"
 )
 
@@ -38,6 +39,13 @@ func main() {
 		} else {
 			addr = defaultCoreAddr
 		}
+	}
+
+	// The Go core is an IPC sidecar. Refuse non-loopback bind addresses even
+	// when an inherited environment variable attempts to expose it to a network.
+	host, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		log.Fatalf("[ra-core] Refusing non-loopback listen address: %q", addr)
 	}
 
 	startedAt := time.Now()
@@ -87,15 +95,19 @@ func main() {
 		}
 	})
 
-	go tsMonitor.Start(ctx)
+	// Electron already runs peer discovery in the Node engine.
+	if os.Getenv("RA_CORE_TAILSCALE_POLL") != "off" {
+		go tsMonitor.Start(ctx)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", hub.HandleWebSocket)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 

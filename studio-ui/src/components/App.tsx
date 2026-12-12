@@ -186,6 +186,14 @@ const StudioShell: React.FC = () => {
     );
   }, [appendDiagLog, studio.selfPeer?.tailscaleIp, studio.tailscaleConnected]);
 
+  const lastConflictTs = useRef<number>(0);
+  useEffect(() => {
+    const latest = studio.syncConflicts[0];
+    if (!latest || latest.detectedAt === lastConflictTs.current) return;
+    lastConflictTs.current = latest.detectedAt;
+    pushDesktopAlert("Sync conflict — local file preserved", latest.relativePath + " · remote changes from " + latest.originHost + " were not applied.", "error");
+  }, [pushDesktopAlert, studio.syncConflicts]);
+
   // Desktop notification on Snapshot results
   const lastSnapTs = useRef<number>(0);
   useEffect(() => {
@@ -357,6 +365,9 @@ const StudioShell: React.FC = () => {
             className={viewClass("comms")}
           >
             <VoiceScreenView
+              active={activeNav === "comms"}
+              camera={studio.rtc.camera}
+              cameraAvailable={studio.rtc.cameraAvailable}
               username={username}
               avatarDataUrl={identity.avatarDataUrl}
               tailscaleConnected={studio.tailscaleConnected}
@@ -417,10 +428,6 @@ const StudioShell: React.FC = () => {
               snapshots={studio.snapshotHistory}
               onCreateSnapshot={studio.createSnapshot}
               onUpdateNote={studio.updateSnapshotNote}
-              onRestoreVersion={(snap) => {
-                if (snap.filePath) void window.studioBridge?.showItemInFolder(snap.filePath);
-                pushDesktopAlert(t("timelineRestoreReadyTitle"), snap.fileName, "info");
-              }}
             />
           </motion.div>
 
@@ -478,6 +485,7 @@ const StudioShell: React.FC = () => {
             className={viewClass("diagnostics")}
           >
             <DiagnosticsView
+              active={activeNav === "diagnostics"}
               engineOnline={studio.engineOnline}
               tailscaleConnected={studio.tailscaleConnected}
               voiceActive={studio.rtc.voiceActive}

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, Roy]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-projects:
+    name: Typecheck and build (${{ matrix.project }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [engine, studio-ui, installer]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+        if: matrix.project == 'engine'
+      - run: npm run test:electron
+        if: matrix.project == 'studio-ui'
+
+  go-core:
+    name: Go core tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: go-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: go-core/go.sum
+      - run: go test ./...
+      - run: go vet ./...

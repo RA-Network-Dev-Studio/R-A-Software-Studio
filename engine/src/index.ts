@@ -15,6 +15,7 @@ async function bootstrap(): Promise<void> {
   logger.info("Bootstrap", `Starting Tailscale Studio Engine (${ENGINE_VERSION}) on port ${port}...`);
 
   await hub.start();
+  process.stdout.write("RA_STUDIO_ENGINE_READY\n");
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {

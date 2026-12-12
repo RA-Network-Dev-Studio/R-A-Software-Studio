@@ -121,15 +121,56 @@ function decryptPayload(key: Buffer, vault: EncryptedVaultFile): DecryptedIdenti
   return JSON.parse(decrypted.toString("utf-8")) as DecryptedIdentity;
 }
 
+function isValidEncryptedVault(value: unknown): value is EncryptedVaultFile {
+  if (!value || typeof value !== "object") return false;
+  const vault = value as Partial<EncryptedVaultFile>;
+  if (
+    (vault.format !== VAULT_FORMAT_V2 && vault.format !== VAULT_FORMAT_V1) ||
+    vault.cipher !== "AES-256-GCM" ||
+    typeof vault.username !== "string" ||
+    vault.username.length < 2 ||
+    vault.username.length > 32 ||
+    typeof vault.ivHex !== "string" ||
+    !/^[a-f0-9]{24}$/i.test(vault.ivHex) ||
+    typeof vault.authTagHex !== "string" ||
+    !/^[a-f0-9]{32}$/i.test(vault.authTagHex) ||
+    typeof vault.ciphertextHex !== "string" ||
+    vault.ciphertextHex.length > 20 * 1024 * 1024 ||
+    vault.ciphertextHex.length % 2 !== 0 ||
+    !/^[a-f0-9]*$/i.test(vault.ciphertextHex) ||
+    !vault.kdf ||
+    typeof vault.kdf.saltHex !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(vault.kdf.saltHex)
+  ) {
+    return false;
+  }
+
+  if (vault.kdf.algorithm === "scrypt") {
+    const n = vault.kdf.N;
+    const r = vault.kdf.r;
+    const p = vault.kdf.p;
+    if (
+      !Number.isInteger(n) || n! < 16384 || n! > 32768 || (n! & (n! - 1)) !== 0 ||
+      !Number.isInteger(r) || r! < 1 || r! > 16 ||
+      !Number.isInteger(p) || p! < 1 || p! > 4
+    ) return false;
+  } else if (vault.kdf.algorithm === "PBKDF2") {
+    const iterations = vault.kdf.iterations;
+    if (!Number.isInteger(iterations) || iterations! < 100000 || iterations! > 1000000) return false;
+  } else {
+    return false;
+  }
+
+  return true;
+}
+
 async function readVaultFile(): Promise<EncryptedVaultFile | null> {
   const vp = getVaultPath();
   if (!fs.existsSync(vp)) return null;
   try {
     const raw = await fsp.readFile(vp, "utf-8");
-    const parsed = JSON.parse(raw) as EncryptedVaultFile;
-    const validFormat = parsed.format === VAULT_FORMAT_V2 || parsed.format === VAULT_FORMAT_V1;
-    if (!validFormat || !parsed.ciphertextHex || !parsed.kdf?.saltHex) return null;
-    return parsed;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidEncryptedVault(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -137,9 +178,11 @@ async function readVaultFile(): Promise<EncryptedVaultFile | null> {
 
 async function persistSessionKey(key: Buffer): Promise<void> {
   if (!safeStorage.isEncryptionAvailable()) return;
-  await fsp.mkdir(getVaultDir(), { recursive: true });
+  await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
   const encrypted = safeStorage.encryptString(key.toString("hex"));
-  await fsp.writeFile(getSessionTokenPath(), encrypted);
+  const tempPath = `${getSessionTokenPath()}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+  await fsp.writeFile(tempPath, encrypted, { mode: 0o600, flag: "wx" });
+  await fsp.rename(tempPath, getSessionTokenPath());
 }
 
 async function clearSessionKey(): Promise<void> {
@@ -204,8 +247,10 @@ export class AuthVaultService {
       ciphertextHex: encrypted.ciphertextHex,
       updatedAt: Date.now(),
     };
-    await fsp.mkdir(getVaultDir(), { recursive: true });
-    await fsp.writeFile(getVaultPath(), JSON.stringify(vaultFile, null, 2), "utf-8");
+    await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
+    const tempPath = `${getVaultPath()}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    await fsp.writeFile(tempPath, JSON.stringify(vaultFile, null, 2), { encoding: "utf-8", mode: 0o600, flag: "wx" });
+    await fsp.rename(tempPath, getVaultPath());
   }
 
   public async getStatus(): Promise<AuthStatus> {
@@ -265,8 +310,10 @@ export class AuthVaultService {
     keepSignedIn: boolean
   ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
     const cleanUser = username.trim();
-    if (cleanUser.length < 2) return { success: false, error: "USERNAME_TOO_SHORT" };
-    if (password.length < 6) return { success: false, error: "PASSWORD_TOO_SHORT" };
+    if (cleanUser.length < 2 || cleanUser.length > 32 || !/^[\p{L}\p{N}_. -]+$/u.test(cleanUser)) {
+      return { success: false, error: "INVALID_USERNAME" };
+    }
+    if (password.length < 12 || password.length > 1024) return { success: false, error: "PASSWORD_TOO_SHORT" };
 
     const salt = crypto.randomBytes(32);
     const key = await deriveKeyScrypt(password, salt);
@@ -379,7 +426,7 @@ export class AuthVaultService {
     currentPassword: string,
     newPassword: string
   ): Promise<{ success: boolean; error?: string }> {
-    if (newPassword.length < 6) return { success: false, error: "PASSWORD_TOO_SHORT" };
+    if (newPassword.length < 12 || newPassword.length > 1024) return { success: false, error: "PASSWORD_TOO_SHORT" };
     const vault = await readVaultFile();
     if (!vault) return { success: false, error: "NO_VAULT" };
 
@@ -433,33 +480,71 @@ export class AuthVaultService {
   }
 
   public async importEncryptedProfile(
-    sourceFilePath: string
-  ): Promise<{ success: boolean; username?: string; error?: string }> {
+    sourceFilePath: string,
+    password: string
+  ): Promise<{ success: boolean; username?: string; backupPath?: string; error?: string }> {
     try {
       const raw = await fsp.readFile(sourceFilePath, "utf-8");
-      const parsed = JSON.parse(raw) as EncryptedVaultFile;
-      const validFormat = parsed.format === VAULT_FORMAT_V2 || parsed.format === VAULT_FORMAT_V1;
-      if (
-        !validFormat ||
-        parsed.cipher !== "AES-256-GCM" ||
-        !parsed.username ||
-        !parsed.ivHex ||
-        !parsed.authTagHex ||
-        !parsed.ciphertextHex ||
-        !parsed.kdf?.saltHex
-      ) {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isValidEncryptedVault(parsed)) {
         return { success: false, error: "INVALID_PROFILE_FILE" };
       }
 
-      await fsp.mkdir(getVaultDir(), { recursive: true });
-      await fsp.writeFile(getVaultPath(), JSON.stringify(parsed, null, 2), "utf-8");
+      // Authenticate the imported ciphertext before creating backups or touching the active vault.
+      const verifiedImport = await this.verifyPasswordAgainstVault(password, parsed);
+      if (!verifiedImport || verifiedImport.identity.username !== parsed.username ||
+          typeof verifiedImport.identity.identityKeyHex !== "string" ||
+          !/^[a-f0-9]{64}$/i.test(verifiedImport.identity.identityKeyHex) ||
+          !Number.isFinite(verifiedImport.identity.createdAt)) {
+        return { success: false, error: "PROFILE_DECRYPTION_FAILED" };
+      }
+
+      await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
+
+      // Stage and parse the imported file before touching the active profile.
+      const vaultPath = getVaultPath();
+      const stagedPath = `${vaultPath}.${crypto.randomBytes(8).toString("hex")}.import.tmp`;
+      const stagedContent = JSON.stringify(parsed, null, 2);
+      await fsp.writeFile(stagedPath, stagedContent, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      const stagedParsed: unknown = JSON.parse(await fsp.readFile(stagedPath, "utf-8"));
+      if (!isValidEncryptedVault(stagedParsed) || stagedParsed.username !== parsed.username) {
+        await fsp.rm(stagedPath, { force: true });
+        return { success: false, error: "INVALID_PROFILE_FILE" };
+      }
+
+      // Keep a recoverable copy of the current profile, then atomically swap.
+      let backupPath: string | undefined;
+      let movedOriginal = false;
+      try {
+        if (fs.existsSync(vaultPath)) {
+          backupPath = `${vaultPath}.backup-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+          await fsp.copyFile(vaultPath, backupPath, fs.constants.COPYFILE_EXCL);
+          await fsp.rename(vaultPath, `${vaultPath}.pre-import.tmp`);
+          movedOriginal = true;
+        }
+
+        const previousPath = `${vaultPath}.pre-import.tmp`;
+        await fsp.rename(stagedPath, vaultPath);
+        if (movedOriginal) await fsp.rm(previousPath, { force: true });
+      } catch (swapError) {
+        await fsp.rm(stagedPath, { force: true }).catch(() => undefined);
+        const previousPath = `${vaultPath}.pre-import.tmp`;
+        if (movedOriginal && fs.existsSync(previousPath) && !fs.existsSync(vaultPath)) {
+          await fsp.rename(previousPath, vaultPath).catch(() => undefined);
+        }
+        if (backupPath && !fs.existsSync(vaultPath) && fs.existsSync(backupPath)) {
+          await fsp.copyFile(backupPath, vaultPath).catch(() => undefined);
+        }
+        throw swapError;
+      }
+
       await clearSessionKey();
       this.activeIdentity = null;
       this.activeKey = null;
       this.failedAttempts = 0;
       this.lockedUntilMs = 0;
 
-      return { success: true, username: parsed.username };
+      return { success: true, username: parsed.username, backupPath };
     } catch {
       return { success: false, error: "INVALID_PROFILE_FILE" };
     }

@@ -142,7 +142,7 @@ export class TailscaleDiscovery extends EventEmitter {
 
   private pollTimer: NodeJS.Timeout | null = null;
   private pollIntervalMs = 10000;
-  private inFlight = false;
+  private inFlight: Promise<DiscoveryResult> | null = null;
 
   constructor() {
     super();
@@ -185,15 +185,17 @@ export class TailscaleDiscovery extends EventEmitter {
     }
   }
 
-  public async discover(): Promise<DiscoveryResult> {
-    if (this.inFlight) {
-      return { self: this.cachedSelf, peers: this.cachedPeers };
-    }
-    this.inFlight = true;
+  public discover(): Promise<DiscoveryResult> {
+    this.inFlight ??= this.scan().finally(() => { this.inFlight = null; });
+    return this.inFlight;
+  }
+
+  private async scan(): Promise<DiscoveryResult> {
 
     try {
       const { stdout } = await execFileAsync(this.binaryPath, ["status", "--json"], {
         timeout: 5500,
+        windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,
       });
 
@@ -236,8 +238,6 @@ export class TailscaleDiscovery extends EventEmitter {
         peers: this.cachedPeers,
         error: errorMessage,
       };
-    } finally {
-      this.inFlight = false;
     }
   }
 }

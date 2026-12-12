@@ -1,8 +1,8 @@
 {
   "name": "ra-studio-ui",
-  "version": "1.0.0-alpha.1",
-  "displayVersion": "Alpha 1.0.0",
-  "description": "R&A Studio Alpha 1.0.0 \u2014 Collaborative P2P Desktop Studio over Tailscale",
+  "version": "1.0.0-alpha.3",
+  "displayVersion": "1.0.0-alpha.3",
+  "description": "R&A Studio 1.0.0-alpha.3 — Collaborative P2P Desktop Studio over Tailscale",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
@@ -10,7 +10,8 @@
     "dev:electron": "tsc -p tsconfig.node.json && wait-on http://localhost:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .",
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && vite build",
     "start": "electron .",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test:electron": "electron tests/auth-vault.electron.cjs"
   },
   "dependencies": {
     "framer-motion": "^11.11.17",

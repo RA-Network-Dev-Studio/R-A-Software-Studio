@@ -105,7 +105,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setError(t("usernameTooShort"));
       return;
     }
-    if (password.length < 6) {
+    if (!isReturning && password.length < 12) {
       setError(t("passwordTooShort"));
       return;
     }
@@ -189,7 +189,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               R&amp;A Software Studio
             </span>
             <span className="font-mono text-[9.5px] font-semibold tracking-widest uppercase px-2 py-0.5 rounded-md bg-[#5B9BD5]/12 border border-[#5B9BD5]/30 text-[#7BB3E8]">
-              ALPHA 1.0.0
+              1.0.0-alpha.3
             </span>
           </div>
         </div>
@@ -248,7 +248,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
               {/* Password Field with Show/Hide Toggle */}
               <div className="space-y-1.5">
-                <label className="block text-[12px] font-medium text-[#ECF0F6]">
+                <label htmlFor="studio-password" className="block text-[12px] font-medium text-[#ECF0F6]">
                   {t("passwordLabel")}
                 </label>
                 <div className="relative">
@@ -257,7 +257,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     autoFocus={isReturning}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t("passwordPlaceholder")}
+                    id="studio-password"
+                    autoComplete={isReturning ? "current-password" : "new-password"}
+                    placeholder={isReturning ? t("passwordLabel") : t("passwordTooShort")}
                     className="w-full h-11 ps-3.5 pe-11 rounded-xl bg-[#14171C] border border-white/[0.1] text-[13.5px] text-[#ECF0F6] placeholder:text-[#667282] outline-none focus:border-[#5B9BD5] transition-colors"
                   />
                   <button

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallCamera } from "./useCallCamera";
 
 export interface WebRTCSignalMessage {
   type: "WEBRTC_SIGNAL";
@@ -6,6 +7,8 @@ export interface WebRTCSignalMessage {
   mediaKind: "voice" | "screen";
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
+  cameraSupported?: boolean;
+  cameraId?: string;
   senderHost?: string;
   timestamp: number;
 }
@@ -13,13 +16,14 @@ export interface WebRTCSignalMessage {
 interface UseWebRTCOptions {
   sendSignal: (signal: WebRTCSignalMessage) => void;
   selfHost: string;
+  peerKey?: string;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [],
 };
 
-export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
+export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
   const [voiceActive, setVoiceActive] = useState(false);
   const [callStartedAt, setCallStartedAt] = useState<number | null>(null);
   const [micMuted, setMicMuted] = useState(false);
@@ -28,8 +32,24 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [remoteScreenStream, setRemoteScreenStream] = useState<MediaStream | null>(null);
   const [localScreenPreview, setLocalScreenPreview] = useState<MediaStream | null>(null);
+  const [cameraPeer, setCameraPeer] = useState<string | null>(null);
+  const [remoteVoice, setRemoteVoice] = useState(false);
+  const cameraAvailable = Boolean(peerKey && cameraPeer === peerKey && (voiceActive || remoteVoice));
+  const camera = useCallCamera({
+    allowed: cameraAvailable,
+    peerKey,
+    sendSignal: (signal) => sendSignal({ ...signal, senderHost: selfHost }),
+  });
+  const { handleCameraSignal, resetCamera } = camera;
+
+  useEffect(() => {
+    setCameraPeer(null);
+    setRemoteVoice(false);
+  }, [peerKey]);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const lastPeer = useRef(peerKey);
+  const callGeneration = useRef(0);
   const localAudioStreamRef = useRef<MediaStream | null>(null);
   const localScreenStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -153,6 +173,8 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "failed" || pc.connectionState === "closed") {
           setRemoteScreenStream(null);
+          setCameraPeer(null);
+          setRemoteVoice(false);
         }
       };
 
@@ -163,6 +185,9 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   );
 
   const stopVoice = useCallback(() => {
+    resetCamera();
+    setCameraPeer(null);
+    setRemoteVoice(false);
     stopSpeakingMonitor();
     localAudioStreamRef.current?.getTracks().forEach((track) => track.stop());
     localAudioStreamRef.current = null;
@@ -185,9 +210,10 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
     });
 
     cleanupPeerConnectionIfIdle();
-  }, [cleanupPeerConnectionIfIdle, sendSignal, selfHost, stopSpeakingMonitor]);
+  }, [cleanupPeerConnectionIfIdle, resetCamera, sendSignal, selfHost, stopSpeakingMonitor]);
 
   const startVoice = useCallback(async () => {
+    const generation = callGeneration.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -198,6 +224,10 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
         video: false,
       });
 
+      if (generation !== callGeneration.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       localAudioStreamRef.current = stream;
       const pc = ensurePeerConnection("voice");
       stream.getTracks().forEach((track) => {
@@ -212,6 +242,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
         type: "WEBRTC_SIGNAL",
         signalType: "offer",
         mediaKind: "voice",
+        cameraSupported: true,
         sdp: offer,
         senderHost: selfHost,
         timestamp: Date.now(),
@@ -282,6 +313,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
 
   const startScreenShare = useCallback(
     async (selectedSourceId?: string) => {
+      const generation = callGeneration.current;
       try {
         if (localScreenStreamRef.current) {
           localScreenStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -312,6 +344,10 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
           throw new Error("Screen capture API not supported in this environment.");
         }
 
+        if (generation !== callGeneration.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
         const videoTrack = stream.getVideoTracks()[0];
         if (!videoTrack) throw new Error("No video track captured.");
 
@@ -349,11 +385,18 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
 
   const handleIncomingSignal = useCallback(
     async (msg: WebRTCSignalMessage) => {
+      if (msg.cameraId !== undefined) {
+        if (typeof msg.cameraId === "string") await handleCameraSignal({ ...msg, cameraId: msg.cameraId });
+        return;
+      }
       if (msg.signalType === "hangup") {
         if (msg.mediaKind === "screen") {
           setRemoteScreenStream(null);
-        } else if (msg.mediaKind === "voice" && remoteAudioElRef.current) {
-          remoteAudioElRef.current.srcObject = null;
+        } else if (msg.mediaKind === "voice") {
+          resetCamera();
+          setCameraPeer(null);
+          setRemoteVoice(false);
+          if (remoteAudioElRef.current) remoteAudioElRef.current.srcObject = null;
         }
         return;
       }
@@ -363,18 +406,24 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
       try {
         if (msg.signalType === "offer" && msg.sdp) {
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          if (msg.mediaKind === "voice") {
+            setRemoteVoice(true);
+            setCameraPeer(msg.cameraSupported === true ? peerKey ?? null : null);
+          }
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           sendSignal({
             type: "WEBRTC_SIGNAL",
             signalType: "answer",
             mediaKind: msg.mediaKind,
+            cameraSupported: msg.mediaKind === "voice" ? true : undefined,
             sdp: answer,
             senderHost: selfHost,
             timestamp: Date.now(),
           });
         } else if (msg.signalType === "answer" && msg.sdp) {
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          if (msg.mediaKind === "voice") setCameraPeer(msg.cameraSupported === true ? peerKey ?? null : null);
         } else if (msg.signalType === "ice-candidate" && msg.candidate) {
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         }
@@ -382,27 +431,48 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
         console.error("[WebRTC] Signal processing error:", err);
       }
     },
-    [ensurePeerConnection, sendSignal, selfHost]
+    [ensurePeerConnection, handleCameraSignal, peerKey, resetCamera, sendSignal, selfHost]
   );
 
+  const clearCall = useCallback(() => {
+    callGeneration.current++;
+    stopSpeakingMonitor();
+    resetCamera();
+    localAudioStreamRef.current?.getTracks().forEach((track) => track.stop());
+    localAudioStreamRef.current = null;
+    localScreenStreamRef.current?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    localScreenStreamRef.current = null;
+    if (remoteAudioElRef.current) {
+      remoteAudioElRef.current.srcObject = null;
+      remoteAudioElRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.ontrack = null;
+      pcRef.current.onicecandidate = null;
+      pcRef.current.onconnectionstatechange = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    deafenedRef.current = false;
+    micMutedBeforeDeafenRef.current = false;
+    setVoiceActive(false);
+    setCallStartedAt(null);
+    setMicMuted(false);
+    setDeafened(false);
+    setIsSharingScreen(false);
+    setLocalScreenPreview(null);
+    setRemoteScreenStream(null);
+  }, [resetCamera, stopSpeakingMonitor]);
+
   useEffect(() => {
-    return () => {
-      stopSpeakingMonitor();
-      localAudioStreamRef.current?.getTracks().forEach((t) => t.stop());
-      localScreenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      if (remoteAudioElRef.current) {
-        remoteAudioElRef.current.srcObject = null;
-        remoteAudioElRef.current = null;
-      }
-      if (pcRef.current) {
-        pcRef.current.ontrack = null;
-        pcRef.current.onicecandidate = null;
-        pcRef.current.onconnectionstatechange = null;
-        pcRef.current.close();
-        pcRef.current = null;
-      }
-    };
-  }, [stopSpeakingMonitor]);
+    if (lastPeer.current && lastPeer.current !== peerKey) clearCall();
+    lastPeer.current = peerKey;
+  }, [clearCall, peerKey]);
+
+  useEffect(() => clearCall, [clearCall]);
 
   return {
     voiceActive,
@@ -413,6 +483,8 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
     isSharingScreen,
     remoteScreenStream,
     localScreenPreview,
+    camera,
+    cameraAvailable,
     startVoice,
     stopVoice,
     toggleMicMute,

@@ -1,4 +1,4 @@
-# Custom Animated Portable Installer Configuration -> RA-Studio-Alpha-1.0.0-installer.exe
+# Custom Animated Portable Installer Configuration -> RA-Studio-${version}-installer.exe
 # Run with cwd: /installer
 appId: com.rastudio.installer
 productName: RA-Studio-Installer
@@ -24,7 +24,7 @@ win:
       arch:
         - x64
   icon: assets/icon.ico
-  artifactName: RA-Studio-Alpha-1.0.0-installer.exe
+  artifactName: RA-Studio-${version}-installer.exe
 
 portable:
-  artifactName: RA-Studio-Alpha-1.0.0-installer.exe
+  artifactName: RA-Studio-${version}-installer.exe

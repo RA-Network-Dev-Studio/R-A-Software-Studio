@@ -28,11 +28,14 @@ export interface InstallResult {
   error?: string;
 }
 
-const APP_DISPLAY_NAME = "R&A Studio Alpha 1.0.0";
-const APP_VERSION = "1.0.0-alpha.1";
+const APP_DISPLAY_NAME = "R&A Studio 1.0.0-alpha.3";
+const APP_VERSION = "1.0.0-alpha.3";
 const PUBLISHER = "RA-Studio";
 const UNINSTALL_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio";
 const RUN_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_REG_VALUE = "TailStudio";
+const UNINSTALL_SCRIPT = "uninstall-ra-studio.ps1";
+const UNINSTALL_LAUNCHER = "uninstall-ra-studio.cmd";
 
 export function getDefaultInstallDir(): string {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
@@ -81,23 +84,72 @@ $sc.Save();
 
 async function writeUninstallerScript(
   targetDir: string,
-  desktopShortcutPath: string,
-  startMenuDir: string
+  files: string[],
+  shortcuts: string[]
 ): Promise<string> {
-  const uninstallerPath = path.join(targetDir, "uninstall-ra-studio.cmd");
-  const script = `@echo off
-setlocal
-echo Uninstalling ${APP_DISPLAY_NAME}...
-taskkill /IM RA-Studio.exe /F >nul 2>&1
-taskkill /IM ra-studio-engine.exe /F >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "RA-Studio" /f >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TailStudio" /f >nul 2>&1
-if exist "${desktopShortcutPath}" del /f /q "${desktopShortcutPath}"
-if exist "${startMenuDir}" rmdir /s /q "${startMenuDir}"
-start "" /b cmd /c "timeout /t 2 /nobreak >nul & rmdir /s /q "${targetDir}""
-exit /b 0
+  const uninstallerPath = path.join(targetDir, UNINSTALL_LAUNCHER);
+  const scriptPath = path.join(targetDir, UNINSTALL_SCRIPT);
+  const quote = (value: string) => `\x27${escapePsString(value)}\x27`;
+  const script = `
+$ErrorActionPreference = "Stop"
+$root = $PSScriptRoot
+$directories = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+function Assert-RegularPath([string]$item) {
+  while ($true) {
+    $entry = Get-Item -LiteralPath $item -Force -ErrorAction SilentlyContinue
+    if ($entry -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw "Cannot uninstall through a redirected path: $item"
+    }
+    if ($item -eq $root) { break }
+    $item = [IO.Path]::GetDirectoryName($item)
+  }
+}
+
+try {
+  $files = @(${files.map(quote).join(", ")})
+  Assert-RegularPath $root
+  foreach ($relativePath in $files) {
+    $file = Join-Path $root $relativePath
+    Assert-RegularPath $file
+    $entry = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    if ($entry -and -not $entry.PSIsContainer) {
+      Remove-Item -LiteralPath $file -Force
+    }
+    $parent = [IO.Path]::GetDirectoryName($file)
+    while ($parent -ne $root) {
+      [void]$directories.Add($parent)
+      $parent = [IO.Path]::GetDirectoryName($parent)
+    }
+  }
+  foreach ($directory in ($directories | Sort-Object Length -Descending)) {
+    if ([IO.Directory]::Exists($directory)) {
+      try { [IO.Directory]::Delete($directory, $false) } catch [IO.IOException] { }
+    }
+  }
+  foreach ($shortcut in @(${shortcuts.map(quote).join(", ")})) {
+    if (Test-Path -LiteralPath $shortcut -PathType Leaf) {
+      Remove-Item -LiteralPath $shortcut -Force
+    }
+  }
+  Remove-ItemProperty -LiteralPath ${quote(RUN_REG_KEY)} -Name ${quote(RUN_REG_VALUE)} -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath ${quote(UNINSTALL_REG_KEY)} -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $PSCommandPath -Force
+} catch {
+  Write-Error "Uninstall incomplete. Close R&A Studio and try again. $($_.Exception.Message)" -ErrorAction Continue
+  exit 1
+}
 `;
-  await fsp.writeFile(uninstallerPath, script, "utf-8");
+  const launcher = `@echo off
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0${UNINSTALL_SCRIPT}"
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
+del /f /q "%~f0"
+`;
+  await fsp.writeFile(scriptPath, `\uFEFF${script}`, "utf-8");
+  await fsp.writeFile(uninstallerPath, launcher, "utf-8");
   return uninstallerPath;
 }
 
@@ -122,12 +174,19 @@ Set-ItemProperty -Path '${UNINSTALL_REG_KEY}' -Name 'NoRepair' -Type DWord -Valu
   await runPowerShell(ps);
 }
 
-async function registerStartupEntry(exePath: string): Promise<void> {
-  const ps = `
-New-Item -Path '${RUN_REG_KEY}' -Force | Out-Null;
-Set-ItemProperty -Path '${RUN_REG_KEY}' -Name 'TailStudio' -Value '"${escapePsString(exePath)}"';
-`.trim();
-  await runPowerShell(ps);
+async function configureStartupEntry(exePath: string, enabled: boolean): Promise<void> {
+  const executable = escapePsString(exePath);
+  const command = `"${executable}"`;
+  const ps = enabled ? `
+New-Item -Path '${RUN_REG_KEY}' -Force | Out-Null
+Set-ItemProperty -LiteralPath '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}' -Value '${command}'
+` : `
+$current = Get-ItemPropertyValue -LiteralPath '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}' -ErrorAction SilentlyContinue
+if ($current -eq '${command}' -or $current -eq '${executable}') {
+  Remove-ItemProperty -LiteralPath '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}'
+}
+`;
+  await runPowerShell(ps.trim());
 }
 
 export async function runWindowsInstallation(
@@ -160,6 +219,10 @@ export async function runWindowsInstallation(
 
     const zip = new AdmZip(payloadPath);
     const entries = zip.getEntries();
+    if (!entries.some((entry) => !entry.isDirectory && entry.entryName === "RA-Studio.exe")) {
+      throw new Error("The installation archive is missing RA-Studio.exe.");
+    }
+    const installedFiles: string[] = [];
     const totalEntries = Math.max(1, entries.length);
     let totalBytes = 0;
 
@@ -180,6 +243,7 @@ export async function runWindowsInstallation(
         const data = entry.getData();
         totalBytes += data.length;
         await fsp.writeFile(outPath, data);
+        installedFiles.push(path.relative(targetDir, outPath));
       }
 
       // Report smooth progress between 12% and 78%
@@ -218,15 +282,14 @@ export async function runWindowsInstallation(
       await createWindowsShortcut(desktopShortcut, exePath, targetDir, APP_DISPLAY_NAME);
     }
 
-    // Optional Launch on Windows Startup
-    if (options.launchOnStartup) {
-      emit({
-        percent: 91,
-        stage: "Configuring Windows Startup",
-        logLine: `[REGISTRY] Writing HKCU Run entry for TailStudio`,
-      });
-      await registerStartupEntry(exePath);
-    }
+    emit({
+      percent: 91,
+      stage: "Configuring Windows Startup",
+      logLine: options.launchOnStartup
+        ? "[REGISTRY] Enabling Studio at Windows startup"
+        : "[REGISTRY] Disabling Studio at Windows startup for this installation",
+    });
+    await configureStartupEntry(exePath, options.launchOnStartup);
 
     // Write uninstaller script & Windows Apps & Features Registry entry
     emit({
@@ -234,13 +297,14 @@ export async function runWindowsInstallation(
       stage: "Registering Windows Apps entry",
       logLine: `[REGISTRY] Registering ${APP_DISPLAY_NAME} in Windows Uninstall keys`,
     });
-    const uninstallerPath = await writeUninstallerScript(targetDir, desktopShortcut, startMenuDir);
+    const shortcuts = options.createDesktopShortcut ? [startMenuShortcut, desktopShortcut] : [startMenuShortcut];
+    const uninstallerPath = await writeUninstallerScript(targetDir, installedFiles, shortcuts);
     await registerUninstallEntry(targetDir, exePath, uninstallerPath, totalBytes / 1024);
 
     emit({
       percent: 100,
       stage: "Installation complete",
-      logLine: `[DONE] R&A Studio Alpha 1.0.0 installed cleanly (${(totalBytes / (1024 * 1024)).toFixed(1)} MB).`,
+      logLine: `[DONE] R&A Studio 1.0.0-alpha.3 installed cleanly (${(totalBytes / (1024 * 1024)).toFixed(1)} MB).`,
     });
 
     return {
@@ -263,12 +327,18 @@ export async function runWindowsInstallation(
   }
 }
 
-export function launchInstalledStudio(executablePath: string): void {
-  if (!fs.existsSync(executablePath)) return;
-  const child = spawn(executablePath, [], {
-    cwd: path.dirname(executablePath),
-    detached: true,
-    stdio: "ignore",
+export function launchInstalledStudio(executablePath: string): Promise<boolean> {
+  if (!fs.existsSync(executablePath)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const child = spawn(executablePath, [], {
+      cwd: path.dirname(executablePath),
+      detached: true,
+      stdio: "ignore",
+    });
+    child.once("error", () => resolve(false));
+    child.once("spawn", () => {
+      child.unref();
+      resolve(true);
+    });
   });
-  child.unref();
 }

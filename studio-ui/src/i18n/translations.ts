@@ -3,7 +3,7 @@ export type Language = "he" | "en";
 export const TRANSLATIONS = {
   en: {
     appName: "R&A Studio",
-    version: "ALPHA 1.0.0",
+    version: "1.0.0-alpha.3",
     searchPlaceholder: "Search files, tasks, settings, actions...",
     searchHint: "Ctrl+K",
     searchNoResults: "No matching items found.",
@@ -80,13 +80,15 @@ export const TRANSLATIONS = {
     timelineSubtitle: "Visual version history of your synced folder ZIP backups.",
     timelineNotePlaceholder: "Optional version note before saving backup...",
     timelineCreateBtn: "Create Backup",
+    timelineSearch: "Search by file name, note or author",
+    timelineNoSearchResults: "No backups match your search.",
     timelineEmptyTitle: "No backups recorded yet",
     timelineEmptyDesc: "Select a synced folder and create a snapshot to build your version timeline.",
     timelineAuthorLabel: "Created by",
     timelineAddNoteInline: "Add a version note...",
     timelineOpenFolder: "Open in Folder",
-    timelineRestoreBtn: "Restore Version",
-    timelineRestoreReadyTitle: "Backup archive opened for restore",
+    timelineRestoreHelpTitle: "Restore files from a backup",
+    timelineRestoreHelp: "Open the backup in File Explorer and extract the ZIP to a separate folder. Pause sync before copying the files you want to restore into your project.",
     devToolsTitle: "Dev Utilities",
     devToolsSubtitle: "Built-in offline tools for formatting, secret generation, and encoding.",
     devTabJson: "JSON Formatter",
@@ -145,6 +147,8 @@ export const TRANSLATIONS = {
     saveSnapshot: "Save Snapshot",
     liveFileStream: "Recent Activity",
     waitingForChanges: "Waiting for file changes...",
+    syncGuideTitle: "How it works.",
+    syncGuideBody: "Select one local folder, connect a trusted Tailscale peer, then watch recent file activity. Create a snapshot before a risky change so it can be restored later.",
 
     // Voice & Screen
     commsTitle: "Voice & Screen",
@@ -167,6 +171,10 @@ export const TRANSLATIONS = {
     disconnect: "Disconnect",
     noOnlinePeersTitle: "No online devices right now",
     noOnlinePeersDesc: "Active Tailscale teammates appear here automatically.",
+    editCard: "Edit card",
+    copyCardContent: "Copy card content",
+    vaultGuideTitle: "Quick guide.",
+    vaultGuideBody: "Save reusable commands, code, and templates. Use Copy to place an item on the clipboard; keep secrets out of snippets because shared items are sent to the connected peer.",
 
     // Settings Categories
     settingsTitle: "Settings",
@@ -272,7 +280,6 @@ export const TRANSLATIONS = {
     usernameLabel: "Username",
     usernamePlaceholder: "e.g. Adam",
     passwordLabel: "Password",
-    passwordPlaceholder: "At least 6 characters",
     keepSignedIn: "Keep this device signed in",
     keepSignedInHint: "Protected by your operating system credential vault",
     createAndEnter: "Create Profile",
@@ -281,7 +288,7 @@ export const TRANSLATIONS = {
     invalidPassword: "Incorrect password. Please try again.",
     rateLimitedPrefix: "Too many attempts. Try again in",
     secondsSuffix: "s",
-    passwordTooShort: "Password must be at least 6 characters.",
+    passwordTooShort: "Password must be at least 12 characters.",
     usernameTooShort: "Username must be at least 2 characters.",
 
     // Real Tailscale Peer Popout
@@ -323,7 +330,7 @@ export const TRANSLATIONS = {
   },
   he: {
     appName: "R&A Studio",
-    version: "ALPHA 1.0.0",
+    version: "1.0.0-alpha.3",
     searchPlaceholder: "חפש קבצים, משימות, הגדרות ופעולות...",
     searchHint: "Ctrl+K",
     searchNoResults: "לא נמצאו תוצאות תואמות.",
@@ -400,13 +407,15 @@ export const TRANSLATIONS = {
     timelineSubtitle: "ניהול חזותי של כל גיבויי הגרסאות עבור התיקייה המסונכרנת.",
     timelineNotePlaceholder: "הערת גרסה אופציונלית לפני יצירת הגיבוי...",
     timelineCreateBtn: "צור גיבוי גרסה",
+    timelineSearch: "חיפוש לפי שם קובץ, הערה או מחבר",
+    timelineNoSearchResults: "לא נמצאו גיבויים שתואמים לחיפוש.",
     timelineEmptyTitle: "עדיין לא נוצרו גיבויים",
     timelineEmptyDesc: "בחר תיקייה בסנכרון הקוד וצור גיבוי ראשון כדי להתחיל לעקוב אחר גרסאות.",
     timelineAuthorLabel: "נוצר על ידי",
     timelineAddNoteInline: "הוסף הערת גרסה...",
     timelineOpenFolder: "פתח בתיקייה",
-    timelineRestoreBtn: "שחזר גרסה",
-    timelineRestoreReadyTitle: "תיקיית הגיבוי נפתחה לשחזור",
+    timelineRestoreHelpTitle: "שחזור קבצים מגיבוי",
+    timelineRestoreHelp: "פתחו את הגיבוי בסייר הקבצים וחלצו את ה־ZIP לתיקייה נפרדת. עצרו את הסנכרון לפני שתעתיקו לפרויקט את הקבצים שברצונכם לשחזר.",
     devToolsTitle: "כלים מהירים למפתחים",
     devToolsSubtitle: "ארגז כלים מקומי ומהיר לעיצוב נתונים, יצירת מפתחות והמרות.",
     devTabJson: "מפרמט ומאמת JSON",
@@ -465,6 +474,8 @@ export const TRANSLATIONS = {
     saveSnapshot: "שמור Snapshot",
     liveFileStream: "פעילות אחרונה",
     waitingForChanges: "ממתין לשינויים בקבצים...",
+    syncGuideTitle: "איך זה עובד.",
+    syncGuideBody: "בחר תיקייה מקומית אחת, התחבר לעמית Tailscale מהימן, ואז עקוב אחר פעילות הקבצים. צור תמונת מצב לפני שינוי מסוכן כדי לאפשר שחזור מאוחר יותר.",
 
     // Voice & Screen
     commsTitle: "קול ושיתוף מסך",
@@ -487,6 +498,10 @@ export const TRANSLATIONS = {
     disconnect: "נתק",
     noOnlinePeersTitle: "אין כרגע חברים מחוברים",
     noOnlinePeersDesc: "מכשירי Tailscale פעילים מהרשת יופיעו כאן אוטומטית.",
+    editCard: "ערוך כרטיסייה",
+    copyCardContent: "העתק תוכן כרטיסייה",
+    vaultGuideTitle: "מדריך קצר.",
+    vaultGuideBody: "שמור פקודות, קוד ותבניות לשימוש חוזר. השתמש בהעתקה כדי להעביר פריט ללוח; אל תשמור סודות בכספת, כי פריטים משותפים נשלחים לעמית המחובר.",
 
     // Settings Categories
     settingsTitle: "הגדרות",
@@ -592,7 +607,6 @@ export const TRANSLATIONS = {
     usernameLabel: "שם משתמש",
     usernamePlaceholder: "למשל: Adam",
     passwordLabel: "סיסמה",
-    passwordPlaceholder: "לפחות 6 תווים",
     keepSignedIn: "השאר מחובר במכשיר זה",
     keepSignedInHint: "מוגן באמצעות מנהל האישורים של מערכת ההפעלה",
     createAndEnter: "צור פרופיל והיכנס",
@@ -601,7 +615,7 @@ export const TRANSLATIONS = {
     invalidPassword: "סיסמה שגויה. נסה שוב.",
     rateLimitedPrefix: "יותר מדי ניסיונות. נסה שוב בעוד",
     secondsSuffix: "שניות",
-    passwordTooShort: "הסיסמה חייבת להכיל לפחות 6 תווים.",
+    passwordTooShort: "הסיסמה חייבת להכיל לפחות 12 תווים.",
     usernameTooShort: "שם המשתמש חייב להכיל לפחות 2 תווים.",
 
     // Real Tailscale Peer Popout

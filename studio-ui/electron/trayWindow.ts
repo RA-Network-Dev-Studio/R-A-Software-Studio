@@ -26,7 +26,7 @@ export class CustomStudioTray {
     });
 
     this.tray = new Tray(icon);
-    this.tray.setToolTip("R&A Studio — Alpha 1.0.0");
+    this.tray.setToolTip("R&A Studio — 1.0.0-alpha.3");
 
     // Deliberately do NOT attach a native OS context menu.
     // Both left-click and right-click open the custom frameless Studio Tray Popover.

@@ -2,19 +2,31 @@ import { ChildProcess, spawn } from "child_process";
 import { app } from "electron";
 import fs from "fs";
 import path from "path";
+import { monitorEngine } from "./engineMonitor";
 
 export class EngineSidecar {
   private child: ChildProcess | null = null;
   private goCoreChild: ChildProcess | null = null;
   private isStopping = false;
+  private engineRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private engineRestartAttempts = 0;
+  private goCoreStartTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopEngineMonitor: (() => void) | null = null;
 
-  public start(appRootDir: string): void {
+  public start(appRootDir: string, engineLocalToken: string): void {
     this.startGoCore(appRootDir);
-    this.startEngine(appRootDir);
+    this.startEngine(appRootDir, engineLocalToken);
   }
 
   private startGoCore(appRootDir: string): void {
-    if (this.goCoreChild) return;
+    if (this.goCoreStartTimer || this.goCoreChild) return;
+    this.goCoreStartTimer = setTimeout(() => {
+      this.goCoreStartTimer = null;
+      if (!this.isStopping) this.launchGoCore(appRootDir);
+    }, 1000);
+  }
+
+  private launchGoCore(appRootDir: string): void {
 
     const goExe = app.isPackaged
       ? path.join(process.resourcesPath, "go-core", "ra-core.exe")
@@ -33,6 +45,7 @@ export class EngineSidecar {
       env: {
         ...process.env,
         RA_CORE_PORT: process.env.RA_CORE_PORT || "8766",
+        RA_CORE_TAILSCALE_POLL: "off",
       },
     });
 
@@ -55,7 +68,7 @@ export class EngineSidecar {
     });
   }
 
-  private startEngine(appRootDir: string): void {
+  private startEngine(appRootDir: string, engineLocalToken: string): void {
     if (this.child) return;
 
     let command: string;
@@ -90,47 +103,102 @@ export class EngineSidecar {
         args = [builtEntry];
         console.log(`[Sidecar] Launching compiled engine: ${builtEntry}`);
       } else if (fs.existsSync(sourceEntry)) {
-        command = isWin ? "npx.cmd" : "npx";
-        args = ["tsx", sourceEntry];
-        console.log(`[Sidecar] Launching TypeScript engine in dev mode: ${sourceEntry}`);
+        // Launch the local tsx CLI through the current Node executable.
+        // Spawning npx.cmd on Windows can flash a console window on every restart.
+        const tsxCli = path.resolve(engineDir, "node_modules", "tsx", "dist", "cli.mjs");
+        if (!fs.existsSync(tsxCli)) {
+          console.warn(`[Sidecar] Local tsx runtime not found at ${tsxCli}. Run npm install in the engine folder.`);
+          return;
+        }
+        command = process.execPath;
+        args = [tsxCli, sourceEntry];
+        console.log(`[Sidecar] Launching TypeScript engine without a shell: ${sourceEntry}`);
       } else {
         console.warn("[Sidecar] No engine entry file found.");
         return;
       }
     }
 
+    if (this.engineRestartTimer) return;
     this.isStopping = false;
-    this.child = spawn(command, args, {
+    const environment = { ...process.env };
+    if (!app.isPackaged && command === process.execPath) {
+      environment.ELECTRON_RUN_AS_NODE = "1";
+    }
+    const launch = () => spawn(command, args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       env: {
-        ...process.env,
+        ...environment,
         ENGINE_PORT: process.env.ENGINE_PORT || "8765",
+        ENGINE_LOCAL_TOKEN: engineLocalToken,
         RA_CORE_PORT: process.env.RA_CORE_PORT || "8766",
       },
     });
 
-    this.child.stdout?.on("data", (chunk: Buffer) => {
+    this.superviseEngine(launch);
+  }
+
+  private superviseEngine(launch: () => ChildProcess): void {
+    const startedAt = performance.now();
+    let child: ChildProcess;
+    try {
+      child = launch();
+    } catch (error) {
+      console.error("[Sidecar] Could not launch the engine:", error);
+      this.retryEngine(launch);
+      return;
+    }
+    this.child = child;
+    const port = Number(process.env.ENGINE_PORT || 8765);
+    let readyAt: number | undefined;
+    this.stopEngineMonitor = monitorEngine(child, port, () => {
+      readyAt = performance.now();
+      console.log(`[Sidecar] Engine ready after ${Math.round(readyAt - startedAt)} ms.`);
+    }, (reason) => {
+      if (this.child !== child || this.isStopping) return;
+      console.warn(`[Sidecar] Restarting unresponsive engine (${reason}).`);
+      child.kill("SIGKILL");
+    });
+
+    child.stdout?.on("data", (chunk: Buffer) => {
       process.stdout.write(`[Engine] ${chunk.toString()}`);
     });
 
-    this.child.stderr?.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       process.stderr.write(`[Engine:err] ${chunk.toString()}`);
     });
 
-    this.child.on("exit", (code, signal) => {
-      console.log(`[Sidecar] Engine exited (code=${code}, signal=${signal})`);
-      this.child = null;
-      if (!this.isStopping && code !== 0) {
-        console.warn("[Sidecar] Engine terminated unexpectedly.");
-      }
+    child.on("error", (err) => {
+      console.error("[Sidecar] Engine process error:", err.message);
     });
 
-    this.child.on("error", (err) => {
-      console.error("[Sidecar] Failed to spawn engine process:", err.message);
+    child.once("close", (code, signal) => {
+      console.log(`[Sidecar] Engine closed (code=${code}, signal=${signal})`);
+      if (this.child !== child || this.isStopping) return;
       this.child = null;
+      this.stopEngineMonitor = null;
+      if (readyAt !== undefined && performance.now() - readyAt >= 60_000) this.engineRestartAttempts = 0;
+
+      this.retryEngine(launch);
     });
+  }
+
+  private retryEngine(launch: () => ChildProcess): void {
+    if (this.isStopping) return;
+    if (this.engineRestartAttempts >= 3) {
+      console.error("[Sidecar] Engine restart limit reached.");
+      return;
+    }
+
+    const delay = 1000 * 2 ** this.engineRestartAttempts;
+    this.engineRestartAttempts += 1;
+    console.warn(`[Sidecar] Restarting engine in ${delay}ms.`);
+    this.engineRestartTimer = setTimeout(() => {
+      this.engineRestartTimer = null;
+      if (!this.isStopping) this.superviseEngine(launch);
+    }, delay);
   }
 
   private stopProcess(proc: ChildProcess | null): Promise<void> {
@@ -168,6 +236,13 @@ export class EngineSidecar {
 
   public async stop(): Promise<void> {
     this.isStopping = true;
+    if (this.engineRestartTimer) clearTimeout(this.engineRestartTimer);
+    this.engineRestartTimer = null;
+    this.engineRestartAttempts = 0;
+    if (this.goCoreStartTimer) clearTimeout(this.goCoreStartTimer);
+    this.goCoreStartTimer = null;
+    this.stopEngineMonitor?.();
+    this.stopEngineMonitor = null;
     const eng = this.child;
     const goProc = this.goCoreChild;
     this.child = null;

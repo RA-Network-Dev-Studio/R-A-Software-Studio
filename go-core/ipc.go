@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,22 +23,38 @@ type OutboundMessage struct {
 	Payload   interface{} `json:"payload"`
 }
 
+type ipcClient struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
 type IPCHub struct {
-	mu       sync.RWMutex
-	clients  map[*websocket.Conn]struct{}
-	handler  func(InboundCommand)
-	upgrader websocket.Upgrader
+	mu           sync.RWMutex
+	clients      map[*websocket.Conn]*ipcClient
+	handler      func(InboundCommand)
+	upgrader     websocket.Upgrader
+	pingInterval time.Duration
+	pongWait     time.Duration
+	writeWait    time.Duration
 }
 
 func NewIPCHub() *IPCHub {
 	return &IPCHub{
-		clients: make(map[*websocket.Conn]struct{}),
+		clients:      make(map[*websocket.Conn]*ipcClient),
+		pingInterval: 25 * time.Second,
+		pongWait:     60 * time.Second,
+		writeWait:    2 * time.Second,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 8192,
 			CheckOrigin: func(r *http.Request) bool {
-				// Bound strictly to 127.0.0.1 loopback interface
-				return true
+				// The Go sidecar is a local IPC service, never a general browser API.
+				origin := strings.ToLower(strings.TrimSpace(r.Header.Get("Origin")))
+				return origin == "" ||
+					origin == "null" ||
+					origin == "file://" ||
+					origin == "http://127.0.0.1:5173" ||
+					origin == "http://localhost:5173"
 			},
 		},
 	}
@@ -62,15 +79,46 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	client := &ipcClient{conn: conn}
+	conn.SetReadLimit(64 * 1024)
+	_ = conn.SetReadDeadline(time.Now().Add(h.pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(h.pongWait))
+	})
+
 	h.mu.Lock()
-	h.clients[conn] = struct{}{}
+	h.clients[conn] = client
 	h.mu.Unlock()
 
+	stopPings := make(chan struct{})
 	defer func() {
+		close(stopPings)
 		h.mu.Lock()
 		delete(h.clients, conn)
 		h.mu.Unlock()
 		_ = conn.Close()
+	}()
+
+	// Keep idle Electron clients alive. All data/control writes are serialized
+	// because Gorilla WebSocket permits one concurrent writer per connection.
+	go func() {
+		ticker := time.NewTicker(h.pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPings:
+				return
+			case <-ticker.C:
+				client.writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(h.writeWait))
+				err := conn.WriteMessage(websocket.PingMessage, nil)
+				client.writeMu.Unlock()
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
 	}()
 
 	for {
@@ -83,10 +131,13 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if cmd.Type == "PING" {
+			client.writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(h.writeWait))
 			_ = conn.WriteJSON(OutboundMessage{
 				Type:      "PONG",
 				Timestamp: time.Now().UnixMilli(),
 			})
+			client.writeMu.Unlock()
 			continue
 		}
 		h.mu.RLock()
@@ -105,19 +156,22 @@ func (h *IPCHub) Broadcast(msg OutboundMessage) {
 	}
 
 	h.mu.RLock()
-	conns := make([]*websocket.Conn, 0, len(h.clients))
-	for c := range h.clients {
-		conns = append(conns, c)
+	clients := make([]*ipcClient, 0, len(h.clients))
+	for _, client := range h.clients {
+		clients = append(clients, client)
 	}
 	h.mu.RUnlock()
 
-	for _, c := range conns {
-		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := c.WriteMessage(websocket.TextMessage, raw); err != nil {
+	for _, client := range clients {
+		client.writeMu.Lock()
+		_ = client.conn.SetWriteDeadline(time.Now().Add(h.writeWait))
+		err := client.conn.WriteMessage(websocket.TextMessage, raw)
+		client.writeMu.Unlock()
+		if err != nil {
 			h.mu.Lock()
-			delete(h.clients, c)
+			delete(h.clients, client.conn)
 			h.mu.Unlock()
-			_ = c.Close()
+			_ = client.conn.Close()
 		}
 	}
 }

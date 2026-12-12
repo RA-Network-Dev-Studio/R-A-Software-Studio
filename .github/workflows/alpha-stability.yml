@@ -1,0 +1,105 @@
+name: Alpha stability checks
+
+on:
+  push:
+    branches: [fix/adam-alpha-stability, test/combined-alpha-media-recovery]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alpha-stability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows build and checks (${{ matrix.project }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [engine, studio-ui, installer]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Check backups and startup
+        if: matrix.project == 'engine'
+        run: node --test tests/snapshots.test.cjs tests/startup.test.cjs tests/outbox.test.cjs
+      - name: Check Roy’s sync and WebSocket regressions on the combined branch
+        if: github.ref_name == 'test/combined-alpha-media-recovery' && matrix.project == 'engine'
+        run: npm test
+      - name: Check engine readiness and recovery
+        if: matrix.project == 'studio-ui'
+        run: node --test tests/engine-monitor.test.cjs tests/engine-recovery.test.cjs
+      - name: Check two-way camera calls in Electron
+        if: matrix.project == 'studio-ui'
+        run: npm exec -- electron tests/camera.electron.cjs
+      - name: Build both real relay fixtures for media recovery
+        if: github.ref_name == 'test/combined-alpha-media-recovery' && matrix.project == 'studio-ui'
+        run: |
+          npm --prefix ../engine ci
+          npm --prefix ../engine run build
+      - name: Check camera and screen sharing through an engine restart
+        if: github.ref_name == 'test/combined-alpha-media-recovery' && matrix.project == 'studio-ui'
+        run: npm exec -- electron tests/media-recovery.electron.cjs
+      - name: Check the combined profile vault flow
+        if: github.ref_name == 'test/combined-alpha-media-recovery' && matrix.project == 'studio-ui'
+        run: npm run test:electron
+      - name: Check Windows uninstall
+        if: matrix.project == 'installer'
+        run: node --test tests/uninstall.test.cjs
+
+  go-core:
+    name: Go build checks
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: go-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: go-core/go.sum
+      - run: go test ./...
+      - run: go vet ./...
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, go]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-extended
+      - uses: github/codeql-action/autobuild@v3
+      - uses: github/codeql-action/analyze@v3
+        with:
+          upload: never
+          output: results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpha-stability-codeql-${{ matrix.language }}
+          path: results/*.sarif
+          if-no-files-found: error
+          retention-days: 14
