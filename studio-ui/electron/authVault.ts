@@ -480,13 +480,23 @@ export class AuthVaultService {
   }
 
   public async importEncryptedProfile(
-    sourceFilePath: string
+    sourceFilePath: string,
+    password: string
   ): Promise<{ success: boolean; username?: string; backupPath?: string; error?: string }> {
     try {
       const raw = await fsp.readFile(sourceFilePath, "utf-8");
       const parsed: unknown = JSON.parse(raw);
       if (!isValidEncryptedVault(parsed)) {
         return { success: false, error: "INVALID_PROFILE_FILE" };
+      }
+
+      // Authenticate the imported ciphertext before creating backups or touching the active vault.
+      const verifiedImport = await this.verifyPasswordAgainstVault(password, parsed);
+      if (!verifiedImport || verifiedImport.identity.username !== parsed.username ||
+          typeof verifiedImport.identity.identityKeyHex !== "string" ||
+          !/^[a-f0-9]{64}$/i.test(verifiedImport.identity.identityKeyHex) ||
+          !Number.isFinite(verifiedImport.identity.createdAt)) {
+        return { success: false, error: "PROFILE_DECRYPTION_FAILED" };
       }
 
       await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
