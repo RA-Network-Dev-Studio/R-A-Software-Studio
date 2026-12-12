@@ -119,13 +119,12 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
 
   const ensurePeerConnection = useCallback(
     (mediaKind: "voice" | "screen" | "camera") => {
+      activeMediaKindRef.current = mediaKind;
       if (pcRef.current && pcRef.current.signalingState !== "closed") {
         return pcRef.current;
       }
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
-
-      activeMediaKindRef.current = mediaKind;
       pc.onicecandidate = (event) => {
         if (event.candidate) {
           sendSignal({
