@@ -16,6 +16,13 @@ export const IGNORED_DIRECTORY_NAMES = new Set([
   SNAPSHOT_DIR_NAME,
 ]);
 
+const SNAPSHOT_IGNORES = [
+  ...Array.from(IGNORED_DIRECTORY_NAMES, (directory) => `**/${directory}/**`),
+  "**/.git", // Git worktrees use a file rather than a directory.
+  "**/.DS_Store",
+  "**/Thumbs.db",
+];
+
 export interface SnapshotOutput {
   success: boolean;
   fileName?: string;
@@ -63,15 +70,8 @@ export class SnapshotService {
           archive.glob("**/*", {
             cwd: sourceFolder,
             dot: true,
-            ignore: [
-              ".git/**",
-              "node_modules/**",
-              "dist/**",
-              ".next/**",
-              `${SNAPSHOT_DIR_NAME}/**`,
-              "**/.DS_Store",
-              "**/Thumbs.db",
-            ],
+            nocase: process.platform === "win32",
+            ignore: SNAPSHOT_IGNORES,
           });
           await Promise.all([writing, archive.finalize()]);
         } catch (error) {
