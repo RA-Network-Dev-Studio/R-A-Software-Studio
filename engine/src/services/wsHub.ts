@@ -1,6 +1,8 @@
 import http from "http";
 import crypto from "crypto";
 import os from "os";
+import path from "path";
+import fsp from "fs/promises";
 import { URL } from "url";
 import WebSocket, { WebSocketServer } from "ws";
 import {
@@ -29,6 +31,9 @@ export class WsHub {
   private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
   private peerSocket: WebSocket | null = null;
   private connectedPeer: PeerInfo | null = null;
+  private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox.json");
+  private readonly pendingFileEvents = new Map<string, EngineMessage>();
+  private outboxLoad: Promise<void> | null = null;
 
   constructor(
     discovery: TailscaleDiscovery,
@@ -41,6 +46,10 @@ export class WsHub {
     this.snapshotService = snapshotService;
     this.port = port;
     this.localUiToken = process.env.ENGINE_LOCAL_TOKEN ?? "";
+    this.outboxLoad = this.loadOutbox();
+    this.syncEngine.on("syncConflict", (conflict: { relativePath: string; localHash: string; remoteHash: string; originHost: string; detectedAt: number }) => {
+      this.broadcastToUi({ type: "SYNC_CONFLICT_EVENT", ...conflict, timestamp: Date.now() });
+    });
 
     this.syncEngine.on("localChange", (payload: FileSyncPayload) => {
       this.handleLocalFileChange(payload);
@@ -278,6 +287,8 @@ export class WsHub {
     if (typeof msg.type !== "string" || typeof msg.timestamp !== "number" || !Number.isFinite(msg.timestamp)) return false;
     const bounded = (field: unknown, max: number) => typeof field === "string" && field.length <= max;
     switch (msg.type) {
+      case "SYNC_ACK":
+        return bounded(msg.syncId, 128);
       case "PING":
       case "PONG":
       case "PEER_LIST_REQUEST":
@@ -527,6 +538,8 @@ export class WsHub {
       timestamp: Date.now(),
     });
 
+    void this.replayOutbox(socket);
+
     socket.on("message", (raw) => {
       void this.handlePeerMessage(raw.toString(), socket);
     });
@@ -585,8 +598,15 @@ export class WsHub {
       return;
     }
 
+    if (msg.type === "SYNC_ACK") {
+      this.pendingFileEvents.delete(msg.syncId);
+      await this.persistOutbox();
+      return;
+    }
+
     if (msg.type === "FILE_SYNC_EVENT") {
       const applied = await this.syncEngine.applyRemoteChange(msg);
+      if (msg.syncId) this.sendJson(sender, { type: "SYNC_ACK", syncId: msg.syncId, timestamp: Date.now() });
       if (applied) {
         this.broadcastToUi({
           ...msg,
@@ -615,15 +635,51 @@ export class WsHub {
     const message: EngineMessage = {
       type: "FILE_SYNC_EVENT",
       ...payload,
+      syncId: crypto.randomUUID(),
       direction: "outbound",
     };
 
+    this.pendingFileEvents.set(message.syncId!, message);
+    void this.persistOutbox();
     this.sendToPeer(message);
     // Notify local UI (without sending heavy base64 payload to UI feed)
     this.broadcastToUi({
       ...message,
       contentBase64: undefined,
     });
+  }
+
+  private async loadOutbox(): Promise<void> {
+    try {
+      const raw = await fsp.readFile(this.outboxPath, "utf-8");
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) for (const item of parsed) {
+        if (item && typeof item === "object" && (item as EngineMessage).type === "FILE_SYNC_EVENT" && typeof (item as { syncId?: unknown }).syncId === "string") {
+          this.pendingFileEvents.set((item as { syncId: string }).syncId, item as EngineMessage);
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") logger.warn("WsHub", "Could not load sync outbox", error);
+    }
+  }
+
+  private async persistOutbox(): Promise<void> {
+    await this.outboxLoad;
+    try {
+      await fsp.mkdir(path.dirname(this.outboxPath), { recursive: true });
+      const temp = this.outboxPath + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
+      await fsp.writeFile(temp, JSON.stringify([...this.pendingFileEvents.values()]), { mode: 0o600, flag: "wx" });
+      await fsp.rename(temp, this.outboxPath);
+    } catch (error) { logger.error("WsHub", "Could not persist sync outbox", error); }
+  }
+
+  private async replayOutbox(socket: WebSocket): Promise<void> {
+    await this.outboxLoad;
+    if (socket !== this.peerSocket || socket.readyState !== WebSocket.OPEN) return;
+    for (const message of this.pendingFileEvents.values()) {
+      if (socket !== this.peerSocket || socket.readyState !== WebSocket.OPEN) break;
+      this.sendJson(socket, message);
+    }
   }
 
   private sendToPeer(message: EngineMessage): void {
