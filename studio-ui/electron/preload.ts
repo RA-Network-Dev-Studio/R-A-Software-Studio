@@ -58,7 +58,7 @@ const studioBridge = {
   authDeleteProfile: (currentPassword: string) =>
     ipcRenderer.invoke("auth:delete-profile", { currentPassword }),
   authExportProfile: () => ipcRenderer.invoke("auth:export"),
-  authImportProfile: () => ipcRenderer.invoke("auth:import"),
+  authImportProfile: (password: string) => ipcRenderer.invoke("auth:import", { password }),
 
   // External Desktop Overlay Notifications IPC
   pushDesktopNotification: (payload: DesktopNotificationPayload): void =>
