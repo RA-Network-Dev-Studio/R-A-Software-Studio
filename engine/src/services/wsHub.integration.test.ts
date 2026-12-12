@@ -121,6 +121,42 @@ describe("WsHub local UI authentication integration", () => {
     throw new Error("peer file event was not applied before timeout");
   });
 
+  it("rejects malformed command payloads after UI authentication", async () => {
+    const url = await startHub();
+    const socket = new WebSocket(url);
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+
+    const hello = new Promise<void>((resolve, reject) => {
+      socket.once("message", (data) => {
+        try {
+          assert.equal(JSON.parse(data.toString()).type, "ENGINE_HELLO");
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      });
+      socket.once("error", reject);
+    });
+    socket.send(JSON.stringify({ type: "UI_AUTH", token: "integration-test-token" }));
+    await hello;
+
+    const errorMessage = new Promise<string>((resolve, reject) => {
+      socket.once("message", (data) => resolve(data.toString()));
+      socket.once("error", reject);
+    });
+    socket.send(JSON.stringify({ type: "WATCH_FOLDER", timestamp: Date.now() }));
+    const response = JSON.parse(await errorMessage);
+    assert.equal(response.type, "ENGINE_ERROR");
+    assert.match(response.message, /Invalid or rate-limited message/);
+
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    socket.close();
+    await closed;
+  });
+
   it("rejects an invalid first-frame token without authenticating the client", async () => {
     const url = await startHub();
     const socket = new WebSocket(url);
