@@ -13,6 +13,7 @@ import {
   VaultSnippet,
 } from "../types/studio";
 import { useWebRTC, WebRTCSignalMessage } from "./useWebRTC";
+import { EngineRecovery } from "./engineRecovery";
 
 const ENGINE_WS_URL = "ws://127.0.0.1:8765?role=ui";
 const BOARD_STORAGE_KEY = "ra_studio_board_cards_v2";
@@ -66,7 +67,9 @@ export function useStudioEngine(
   themeMode: ThemeMode,
   language: Language
 ) {
-  const [engineOnline, setEngineOnline] = useState(false);
+  const [socketOnline, setEngineOnline] = useState(false);
+  const [engineReady, setEngineReady] = useState(false);
+  const engineOnline = socketOnline && engineReady;
   const [pollIntervalMs, setPollIntervalMs] = useState<number>(10000);
   const [lowResourceMode, setLowResourceMode] = useState<boolean>(true);
 
@@ -91,7 +94,10 @@ export function useStudioEngine(
   const pendingSnapshotNoteRef = useRef<string>("");
 
   const wsRef = useRef<WebSocket | null>(null);
+  const readyRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
+  const recoveryRef = useRef<EngineRecovery | null>(null);
+  const recovery = recoveryRef.current ?? (recoveryRef.current = new EngineRecovery());
   const signalHandlerRef = useRef<(msg: WebRTCSignalMessage) => Promise<void>>(async () => {});
 
   const tailscaleConnected = Boolean(selfPeer?.online && selfPeer?.tailscaleIp);
@@ -122,7 +128,7 @@ export function useStudioEngine(
 
   const sendRaw = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (readyRef.current && ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ ...payload, timestamp: Date.now() }));
     }
   }, []);
@@ -152,6 +158,7 @@ export function useStudioEngine(
       };
 
       ws.onmessage = (event) => {
+        if (cancelled || wsRef.current !== ws) return;
         try {
           const msg = JSON.parse(event.data as string);
           switch (msg.type) {
@@ -188,9 +195,12 @@ export function useStudioEngine(
               if (msg.status === "connected") setPopoutPeer(null);
               break;
 
-            case "WATCH_STATUS":
-              setWatchedFolder(msg.active ? msg.folderPath : null);
+            case "WATCH_STATUS": {
+              const folder = msg.active && typeof msg.folderPath === "string" ? msg.folderPath : null;
+              recovery.confirmWatch(folder);
+              setWatchedFolder(folder);
               break;
+            }
 
             case "FILE_SYNC_EVENT":
               setActivities((prev) => [
@@ -281,13 +291,38 @@ export function useStudioEngine(
               ]);
               break;
           }
+          if (msg.type === "ENGINE_HELLO") {
+            readyRef.current = true;
+            setEngineReady(true);
+            const desired = recovery.onHello(msg.watchedFolder ?? null, msg.pollIntervalMs);
+            if (desired.syncPollInterval && typeof desired.pollInterval === "number") {
+              setPollIntervalMs(desired.pollInterval);
+              sendRaw({ type: "ENGINE_CONFIG", pollIntervalMs: desired.pollInterval });
+            }
+            if (desired.restoreFolder) sendRaw({ type: "WATCH_FOLDER", folderPath: desired.restoreFolder });
+          }
         } catch (err) {
           console.error("[RAStudio] Failed to parse engine message:", err);
         }
       };
 
       ws.onclose = () => {
-        if (cancelled) return;
+        if (cancelled || wsRef.current !== ws) return;
+        wsRef.current = null;
+        readyRef.current = false;
+        setEngineReady(false);
+        setConnectedPeer(null);
+        setPeerStatus("disconnected");
+        setSelfPeer(null);
+        setPeers([]);
+        setPopoutPeer(null);
+        setWatchedFolder(null);
+        const firstRetry = recovery.nextFastRetry();
+        if (firstRetry !== undefined) {
+          setEngineOnline(false);
+          reconnectTimerRef.current = window.setTimeout(() => void connect(), firstRetry);
+          return;
+        }
         setEngineOnline(false);
         reconnectTimerRef.current = window.setTimeout(connect, 3000);
       };
@@ -299,17 +334,19 @@ export function useStudioEngine(
 
     return () => {
       cancelled = true;
+      readyRef.current = false;
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       wsRef.current?.close();
     };
-  }, []);
+  }, [recovery, sendRaw]);
 
   const updatePollInterval = useCallback(
     (ms: number) => {
+      recovery.setPollInterval(ms);
       setPollIntervalMs(ms);
       sendRaw({ type: "ENGINE_CONFIG", pollIntervalMs: ms });
     },
-    [sendRaw]
+    [recovery, sendRaw]
   );
 
   const refreshPeers = useCallback(() => {

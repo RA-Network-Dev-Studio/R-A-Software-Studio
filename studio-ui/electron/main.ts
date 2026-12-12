@@ -65,6 +65,10 @@ function createMainWindow(): void {
     void mainWindow.loadFile(path.join(DIST_DIR, "index.html"));
   }
 
+  mainWindow.once("ready-to-show", () => {
+    console.log(`[Startup] Main window ready after ${Math.round(process.uptime() * 1000)} ms.`);
+  });
+
   mainWindow.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();

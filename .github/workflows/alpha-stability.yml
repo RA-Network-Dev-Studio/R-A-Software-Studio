@@ -32,9 +32,12 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - name: Check concurrent backups
+      - name: Check backups and startup
         if: matrix.project == 'engine'
-        run: node --test tests/snapshots.test.cjs
+        run: node --test tests/snapshots.test.cjs tests/startup.test.cjs
+      - name: Check engine readiness and recovery
+        if: matrix.project == 'studio-ui'
+        run: node --test tests/engine-monitor.test.cjs tests/engine-recovery.test.cjs
       - name: Check two-way camera calls in Electron
         if: matrix.project == 'studio-ui'
         run: npm exec -- electron tests/camera.electron.cjs

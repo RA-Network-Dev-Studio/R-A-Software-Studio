@@ -48,6 +48,8 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
   }, [peerKey]);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const lastPeer = useRef(peerKey);
+  const callGeneration = useRef(0);
   const localAudioStreamRef = useRef<MediaStream | null>(null);
   const localScreenStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -211,6 +213,7 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
   }, [cleanupPeerConnectionIfIdle, resetCamera, sendSignal, selfHost, stopSpeakingMonitor]);
 
   const startVoice = useCallback(async () => {
+    const generation = callGeneration.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -221,6 +224,10 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
         video: false,
       });
 
+      if (generation !== callGeneration.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       localAudioStreamRef.current = stream;
       const pc = ensurePeerConnection("voice");
       stream.getTracks().forEach((track) => {
@@ -306,6 +313,7 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
 
   const startScreenShare = useCallback(
     async (selectedSourceId?: string) => {
+      const generation = callGeneration.current;
       try {
         if (localScreenStreamRef.current) {
           localScreenStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -336,6 +344,10 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
           throw new Error("Screen capture API not supported in this environment.");
         }
 
+        if (generation !== callGeneration.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
         const videoTrack = stream.getVideoTracks()[0];
         if (!videoTrack) throw new Error("No video track captured.");
 
@@ -422,24 +434,45 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
     [ensurePeerConnection, handleCameraSignal, peerKey, resetCamera, sendSignal, selfHost]
   );
 
+  const clearCall = useCallback(() => {
+    callGeneration.current++;
+    stopSpeakingMonitor();
+    resetCamera();
+    localAudioStreamRef.current?.getTracks().forEach((track) => track.stop());
+    localAudioStreamRef.current = null;
+    localScreenStreamRef.current?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    localScreenStreamRef.current = null;
+    if (remoteAudioElRef.current) {
+      remoteAudioElRef.current.srcObject = null;
+      remoteAudioElRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.ontrack = null;
+      pcRef.current.onicecandidate = null;
+      pcRef.current.onconnectionstatechange = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    deafenedRef.current = false;
+    micMutedBeforeDeafenRef.current = false;
+    setVoiceActive(false);
+    setCallStartedAt(null);
+    setMicMuted(false);
+    setDeafened(false);
+    setIsSharingScreen(false);
+    setLocalScreenPreview(null);
+    setRemoteScreenStream(null);
+  }, [resetCamera, stopSpeakingMonitor]);
+
   useEffect(() => {
-    return () => {
-      stopSpeakingMonitor();
-      localAudioStreamRef.current?.getTracks().forEach((t) => t.stop());
-      localScreenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      if (remoteAudioElRef.current) {
-        remoteAudioElRef.current.srcObject = null;
-        remoteAudioElRef.current = null;
-      }
-      if (pcRef.current) {
-        pcRef.current.ontrack = null;
-        pcRef.current.onicecandidate = null;
-        pcRef.current.onconnectionstatechange = null;
-        pcRef.current.close();
-        pcRef.current = null;
-      }
-    };
-  }, [stopSpeakingMonitor]);
+    if (lastPeer.current && lastPeer.current !== peerKey) clearCall();
+    lastPeer.current = peerKey;
+  }, [clearCall, peerKey]);
+
+  useEffect(() => clearCall, [clearCall]);
 
   return {
     voiceActive,
