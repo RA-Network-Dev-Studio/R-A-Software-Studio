@@ -118,7 +118,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   }, []);
 
   const ensurePeerConnection = useCallback(
-    (mediaKind: "voice" | "screen") => {
+    (mediaKind: "voice" | "screen" | "camera") => {
       if (pcRef.current && pcRef.current.signalingState !== "closed") {
         return pcRef.current;
       }
@@ -131,7 +131,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
           sendSignal({
             type: "WEBRTC_SIGNAL",
             signalType: "ice-candidate",
-            mediaKind,
+            mediaKind: activeMediaKindRef.current,
             candidate: event.candidate.toJSON(),
             senderHost: selfHost,
             timestamp: Date.now(),
@@ -144,8 +144,13 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
         if (!stream) return;
 
         if (event.track.kind === "video") {
-          setRemoteScreenStream(stream);
-          event.track.onended = () => setRemoteScreenStream(null);
+          if (activeMediaKindRef.current === "camera") {
+            setRemoteCameraStream(stream);
+            event.track.onended = () => setRemoteCameraStream(null);
+          } else {
+            setRemoteScreenStream(stream);
+            event.track.onended = () => setRemoteScreenStream(null);
+          }
         } else if (event.track.kind === "audio") {
           if (!remoteAudioElRef.current) {
             const audio = document.createElement("audio");
@@ -397,7 +402,9 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   const handleIncomingSignal = useCallback(
     async (msg: WebRTCSignalMessage) => {
       if (msg.signalType === "hangup") {
-        if (msg.mediaKind === "screen") {
+        if (msg.mediaKind === "camera") {
+          setRemoteCameraStream(null);
+        } else if (msg.mediaKind === "screen") {
           setRemoteScreenStream(null);
         } else if (msg.mediaKind === "voice" && remoteAudioElRef.current) {
           remoteAudioElRef.current.srcObject = null;
@@ -436,7 +443,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
     return () => {
       stopSpeakingMonitor();
       localAudioStreamRef.current?.getTracks().forEach((t) => t.stop());
-      localScreenStreamRef.current?.getTracks().forEach((t) => t.stop());\n      localCameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localScreenStreamRef.current?.getTracks().forEach((t) => t.stop());
       localCameraStreamRef.current?.getTracks().forEach((t) => t.stop());
       if (remoteAudioElRef.current) {
         remoteAudioElRef.current.srcObject = null;
@@ -461,6 +468,11 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
     isSharingScreen,
     remoteScreenStream,
     localScreenPreview,
+    cameraActive,
+    remoteCameraStream,
+    localCameraPreview,
+    startCamera,
+    stopCamera,
     startVoice,
     stopVoice,
     toggleMicMute,
