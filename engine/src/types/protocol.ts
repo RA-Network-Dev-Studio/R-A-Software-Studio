@@ -140,6 +140,14 @@ export type EngineMessage =
       timestamp: number;
     }
   | {
+      type: "VAULT_SYNC";
+      action: "upsert" | "delete";
+      snippet?: { id: string; title: string; code: string; language?: string; description?: string; tags?: string[]; updatedAt?: number; [key: string]: unknown };
+      snippetId?: string;
+      senderHost?: string;
+      timestamp: number;
+    }
+  | {
       type: "CHAT_MESSAGE";
       id: string;
       sender: string;
