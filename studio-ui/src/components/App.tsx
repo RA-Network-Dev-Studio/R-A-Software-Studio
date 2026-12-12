@@ -399,7 +399,6 @@ const StudioShell: React.FC = () => {
               onStartScreenShare={(sourceId) => void studio.rtc.startScreenShare(sourceId)}
               onStopScreenShare={studio.rtc.stopScreenShare}
               onToggleCamera={() => void (studio.rtc.cameraActive ? studio.rtc.stopCamera() : studio.rtc.startCamera())}
-              onToggleCamera={() => void (studio.rtc.cameraActive ? studio.rtc.stopCamera() : studio.rtc.startCamera())}
             />
           </motion.div>
 
