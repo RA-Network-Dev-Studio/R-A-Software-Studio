@@ -7,6 +7,8 @@ export class EngineSidecar {
   private child: ChildProcess | null = null;
   private goCoreChild: ChildProcess | null = null;
   private isStopping = false;
+  private engineRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private engineRestartAttempts = 0;
 
   public start(appRootDir: string): void {
     this.startGoCore(appRootDir);
@@ -99,8 +101,9 @@ export class EngineSidecar {
       }
     }
 
+    if (this.engineRestartTimer) return;
     this.isStopping = false;
-    this.child = spawn(command, args, {
+    const launch = () => spawn(command, args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -111,25 +114,44 @@ export class EngineSidecar {
       },
     });
 
-    this.child.stdout?.on("data", (chunk: Buffer) => {
+    this.superviseEngine(launch);
+  }
+
+  private superviseEngine(launch: () => ChildProcess): void {
+    const child = launch();
+    const startedAt = performance.now();
+    this.child = child;
+
+    child.stdout?.on("data", (chunk: Buffer) => {
       process.stdout.write(`[Engine] ${chunk.toString()}`);
     });
 
-    this.child.stderr?.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       process.stderr.write(`[Engine:err] ${chunk.toString()}`);
     });
 
-    this.child.on("exit", (code, signal) => {
-      console.log(`[Sidecar] Engine exited (code=${code}, signal=${signal})`);
-      this.child = null;
-      if (!this.isStopping && code !== 0) {
-        console.warn("[Sidecar] Engine terminated unexpectedly.");
-      }
+    child.on("error", (err) => {
+      console.error("[Sidecar] Engine process error:", err.message);
     });
 
-    this.child.on("error", (err) => {
-      console.error("[Sidecar] Failed to spawn engine process:", err.message);
+    child.once("close", (code, signal) => {
+      console.log(`[Sidecar] Engine closed (code=${code}, signal=${signal})`);
+      if (this.child !== child || this.isStopping) return;
       this.child = null;
+      if (performance.now() - startedAt >= 60_000) this.engineRestartAttempts = 0;
+
+      if (this.engineRestartAttempts >= 3) {
+        console.error("[Sidecar] Engine restart limit reached.");
+        return;
+      }
+
+      const delay = 1000 * 2 ** this.engineRestartAttempts;
+      this.engineRestartAttempts += 1;
+      console.warn(`[Sidecar] Restarting engine in ${delay}ms.`);
+      this.engineRestartTimer = setTimeout(() => {
+        this.engineRestartTimer = null;
+        if (!this.isStopping) this.superviseEngine(launch);
+      }, delay);
     });
   }
 
@@ -168,6 +190,9 @@ export class EngineSidecar {
 
   public async stop(): Promise<void> {
     this.isStopping = true;
+    if (this.engineRestartTimer) clearTimeout(this.engineRestartTimer);
+    this.engineRestartTimer = null;
+    this.engineRestartAttempts = 0;
     const eng = this.child;
     const goProc = this.goCoreChild;
     this.child = null;
