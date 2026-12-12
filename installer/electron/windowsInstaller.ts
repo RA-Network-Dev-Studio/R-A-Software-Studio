@@ -33,6 +33,7 @@ const APP_VERSION = "1.0.0-alpha.1";
 const PUBLISHER = "RA-Studio";
 const UNINSTALL_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio";
 const RUN_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_REG_VALUE = "TailStudio";
 
 export function getDefaultInstallDir(): string {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
@@ -90,8 +91,8 @@ setlocal
 echo Uninstalling ${APP_DISPLAY_NAME}...
 taskkill /IM RA-Studio.exe /F >nul 2>&1
 taskkill /IM ra-studio-engine.exe /F >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "RA-Studio" /f >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TailStudio" /f >nul 2>&1
+reg delete "${RUN_REG_KEY.replace("HKCU:", "HKCU")}" /v "${RUN_REG_VALUE}" /f >nul 2>&1
+reg delete "${UNINSTALL_REG_KEY.replace("HKCU:", "HKCU")}" /f >nul 2>&1
 if exist "${desktopShortcutPath}" del /f /q "${desktopShortcutPath}"
 if exist "${startMenuDir}" rmdir /s /q "${startMenuDir}"
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & rmdir /s /q "${targetDir}""
@@ -125,7 +126,7 @@ Set-ItemProperty -Path '${UNINSTALL_REG_KEY}' -Name 'NoRepair' -Type DWord -Valu
 async function registerStartupEntry(exePath: string): Promise<void> {
   const ps = `
 New-Item -Path '${RUN_REG_KEY}' -Force | Out-Null;
-Set-ItemProperty -Path '${RUN_REG_KEY}' -Name 'TailStudio' -Value '"${escapePsString(exePath)}"';
+Set-ItemProperty -Path '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}' -Value '"${escapePsString(exePath)}"';
 `.trim();
   await runPowerShell(ps);
 }

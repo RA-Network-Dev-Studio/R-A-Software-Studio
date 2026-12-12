@@ -1,7 +1,9 @@
 import archiver from "archiver";
+import { randomUUID } from "crypto";
 import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
+import { pipeline } from "stream/promises";
 import { logger } from "../utils/logger";
 
 export const SNAPSHOT_DIR_NAME = ".studio-snapshots";
@@ -46,35 +48,45 @@ export class SnapshotService {
         .basename(sourceFolder)
         .replace(/[^a-zA-Z0-9_-]/g, "_")
         .slice(0, 32);
-      const fileName = `${folderSlug || "repo"}-snapshot-${buildTimestamp()}.zip`;
+      const fileName = `${folderSlug || "repo"}-snapshot-${buildTimestamp()}-${randomUUID()}.zip`;
       const filePath = path.join(snapshotsDir, fileName);
 
-      const sizeBytes = await new Promise<number>((resolve, reject) => {
-        const output = fs.createWriteStream(filePath);
+      const stagingDir = await fsp.mkdtemp(path.join(snapshotsDir, ".pending-"));
+      const stagingPath = path.join(stagingDir, fileName);
+      let sizeBytes: number;
+      try {
         const archive = archiver("zip", { zlib: { level: 6 } });
-
-        output.on("close", () => resolve(archive.pointer()));
-        output.on("error", reject);
-        archive.on("error", reject);
-
-        archive.pipe(output);
-
-        archive.glob("**/*", {
-          cwd: sourceFolder,
-          dot: true,
-          ignore: [
-            ".git/**",
-            "node_modules/**",
-            "dist/**",
-            ".next/**",
-            `${SNAPSHOT_DIR_NAME}/**`,
-            "**/.DS_Store",
-            "**/Thumbs.db",
-          ],
+        const output = fs.createWriteStream(stagingPath, { flags: "wx" });
+        const writing = pipeline(archive, output);
+        try {
+          archive.on("warning", (error) => archive.destroy(error));
+          archive.glob("**/*", {
+            cwd: sourceFolder,
+            dot: true,
+            ignore: [
+              ".git/**",
+              "node_modules/**",
+              "dist/**",
+              ".next/**",
+              `${SNAPSHOT_DIR_NAME}/**`,
+              "**/.DS_Store",
+              "**/Thumbs.db",
+            ],
+          });
+          await Promise.all([writing, archive.finalize()]);
+        } catch (error) {
+          archive.destroy();
+          output.destroy();
+          await writing.catch(() => undefined);
+          throw error;
+        }
+        await fsp.rename(stagingPath, filePath);
+        sizeBytes = archive.pointer();
+      } finally {
+        await fsp.rm(stagingDir, { recursive: true, force: true }).catch((error: unknown) => {
+          logger.warn("SnapshotService", "Could not clean up snapshot staging directory", error);
         });
-
-        archive.finalize().catch(reject);
-      });
+      }
 
       logger.info("SnapshotService", `Created snapshot ${fileName} (${sizeBytes} bytes)`);
 
