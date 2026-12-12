@@ -145,6 +145,8 @@ export const TRANSLATIONS = {
     saveSnapshot: "Save Snapshot",
     liveFileStream: "Recent Activity",
     waitingForChanges: "Waiting for file changes...",
+    syncGuideTitle: "How it works.",
+    syncGuideBody: "Select one local folder, connect a trusted Tailscale peer, then watch recent file activity. Create a snapshot before a risky change so it can be restored later.",
 
     // Voice & Screen
     commsTitle: "Voice & Screen",
@@ -167,6 +169,10 @@ export const TRANSLATIONS = {
     disconnect: "Disconnect",
     noOnlinePeersTitle: "No online devices right now",
     noOnlinePeersDesc: "Active Tailscale teammates appear here automatically.",
+    editCard: "Edit card",
+    copyCardContent: "Copy card content",
+    vaultGuideTitle: "Quick guide.",
+    vaultGuideBody: "Save reusable commands, code, and templates. Use Copy to place an item on the clipboard; keep secrets out of snippets because shared items are sent to the connected peer.",
 
     // Settings Categories
     settingsTitle: "Settings",
@@ -465,6 +471,8 @@ export const TRANSLATIONS = {
     saveSnapshot: "שמור Snapshot",
     liveFileStream: "פעילות אחרונה",
     waitingForChanges: "ממתין לשינויים בקבצים...",
+    syncGuideTitle: "איך זה עובד.",
+    syncGuideBody: "בחר תיקייה מקומית אחת, התחבר לעמית Tailscale מהימן, ואז עקוב אחר פעילות הקבצים. צור תמונת מצב לפני שינוי מסוכן כדי לאפשר שחזור מאוחר יותר.",
 
     // Voice & Screen
     commsTitle: "קול ושיתוף מסך",
@@ -487,6 +495,10 @@ export const TRANSLATIONS = {
     disconnect: "נתק",
     noOnlinePeersTitle: "אין כרגע חברים מחוברים",
     noOnlinePeersDesc: "מכשירי Tailscale פעילים מהרשת יופיעו כאן אוטומטית.",
+    editCard: "ערוך כרטיסייה",
+    copyCardContent: "העתק תוכן כרטיסייה",
+    vaultGuideTitle: "מדריך קצר.",
+    vaultGuideBody: "שמור פקודות, קוד ותבניות לשימוש חוזר. השתמש בהעתקה כדי להעביר פריט ללוח; אל תשמור סודות בכספת, כי פריטים משותפים נשלחים לעמית המחובר.",
 
     // Settings Categories
     settingsTitle: "הגדרות",

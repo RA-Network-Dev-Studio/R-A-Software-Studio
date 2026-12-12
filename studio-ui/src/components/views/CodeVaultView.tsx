@@ -79,6 +79,10 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
           </button>
         </div>
 
+        <div className="rounded-xl border border-studio-accent/25 bg-studio-accent/5 px-4 py-3 text-[12px] leading-relaxed text-studio-muted">
+          <span className="font-semibold text-studio-text">{t("vaultGuideTitle")}</span> {t("vaultGuideBody")}
+        </div>
+
         {/* Add New Snippet Form */}
         {composerOpen && (
           <form onSubmit={handleCreate} className="p-4 rounded-2xl glass-panel space-y-3">

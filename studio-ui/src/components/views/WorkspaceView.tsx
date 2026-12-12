@@ -3,6 +3,7 @@ import {
   Check,
   Code2,
   Copy,
+  Pencil,
   GripVertical,
   LayoutGrid,
   MessageSquareCode,
@@ -11,7 +12,7 @@ import {
   StickyNote,
   Trash2,
 } from "lucide-react";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { BoardCard, BoardColumnId, ChatMessage } from "../../types/studio";
 
@@ -37,6 +38,15 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
     const [dragOverCol, setDragOverCol] = useState<BoardColumnId | null>(null);
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [chatText, setChatText] = useState("");
+    const [editingCardId, setEditingCardId] = useState<string | null>(null);
+    const chatFeedRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+      const feed = chatFeedRef.current;
+      if (chatOpen && feed) {
+        feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+      }
+    }, [chatOpen, messages]);
 
     const columns: Array<{ id: BoardColumnId; label: string; dot: string }> = [
       { id: "todo", label: t("colTodo"), dot: "bg-studio-muted" },
@@ -48,7 +58,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
       e.preventDefault();
       if (!title.trim()) return;
       onUpsertCard({
-        id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: editingCardId || `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         column,
         kind,
         title: title.trim(),
@@ -59,7 +69,17 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
       });
       setTitle("");
       setBody("");
+      setEditingCardId(null);
       setComposerOpen(false);
+    };
+
+    const handleEdit = (card: BoardCard) => {
+      setEditingCardId(card.id);
+      setKind(card.kind);
+      setColumn(card.column);
+      setTitle(card.title);
+      setBody(card.body);
+      setComposerOpen(true);
     };
 
     const handleCopy = async (card: BoardCard) => {
@@ -100,7 +120,12 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
 
               <button
                 type="button"
-                onClick={() => setComposerOpen((prev) => !prev)}
+                    onClick={() => {
+                      setEditingCardId(null);
+                      setTitle("");
+                      setBody("");
+                      setComposerOpen((prev) => !prev);
+                    }}
                 className="h-8 px-3.5 rounded-lg bg-studio-accent hover:bg-studio-accentHover text-studio-accentInk font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -187,7 +212,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
                     type="submit"
                     className="h-8 px-4 rounded-lg bg-studio-accent text-studio-accentInk font-semibold text-[12px]"
                   >
-                    {t("createCard")}
+                    {editingCardId ? t("editCard") : t("createCard")}
                   </button>
                 </div>
               </motion.form>
@@ -270,19 +295,26 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
                                 )}
                               </div>
                               <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                {card.kind === "code" && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCopy(card)}
-                                    className="p-1 rounded hover:bg-white/10 text-studio-muted"
-                                  >
-                                    {copiedId === card.id ? (
-                                      <Check className="w-3 h-3 text-studio-emerald" />
-                                    ) : (
-                                      <Copy className="w-3 h-3" />
-                                    )}
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopy(card)}
+                                  aria-label={t("copyCardContent")}
+                                  className="p-1 rounded hover:bg-white/10 text-studio-muted"
+                                >
+                                  {copiedId === card.id ? (
+                                    <Check className="w-3 h-3 text-studio-emerald" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEdit(card)}
+                                  aria-label={t("editCard")}
+                                  className="p-1 rounded hover:bg-white/10 text-studio-muted"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => onDeleteCard(card.id)}
@@ -330,7 +362,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
             <div className="h-12 px-4 border-b border-white/10 flex items-center text-[12.5px] font-semibold text-studio-text">
               {t("quickChat")}
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+            <div ref={chatFeedRef} className="flex-1 overflow-y-auto p-3 space-y-2">
               {messages.length === 0 ? (
                 <div className="p-4 text-center text-[12px] text-studio-subtle">{t("emptyChatHint")}</div>
               ) : (

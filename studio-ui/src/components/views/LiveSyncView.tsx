@@ -22,6 +22,10 @@ export const LiveSyncView: React.FC<LiveSyncViewProps> = React.memo(
           <p className="text-[12.5px] text-studio-muted mt-0.5">{t("syncSubtitle")}</p>
         </div>
 
+        <div className="rounded-xl border border-studio-accent/25 bg-studio-accent/5 px-4 py-3 text-[12px] leading-relaxed text-studio-muted">
+          <span className="font-semibold text-studio-text">{t("syncGuideTitle")}</span> {t("syncGuideBody")}
+        </div>
+
         {/* Repository Mount & Snapshot Bar */}
         <div className="p-4 rounded-xl bg-studio-panel border border-studio-border flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
