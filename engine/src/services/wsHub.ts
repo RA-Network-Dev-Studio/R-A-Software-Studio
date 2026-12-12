@@ -34,6 +34,7 @@ export class WsHub {
   private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox.json");
   private readonly pendingFileEvents = new Map<string, EngineMessage>();
   private outboxLoad: Promise<void> | null = null;
+  private outboxWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(
     discovery: TailscaleDiscovery,
@@ -669,12 +670,18 @@ export class WsHub {
 
   private async persistOutbox(): Promise<void> {
     await this.outboxLoad;
-    try {
-      await fsp.mkdir(path.dirname(this.outboxPath), { recursive: true });
+    this.outboxWriteQueue = this.outboxWriteQueue.then(async () => {
       const temp = this.outboxPath + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-      await fsp.writeFile(temp, JSON.stringify([...this.pendingFileEvents.values()]), { mode: 0o600, flag: "wx" });
-      await fsp.rename(temp, this.outboxPath);
-    } catch (error) { logger.error("WsHub", "Could not persist sync outbox", error); }
+      try {
+        await fsp.mkdir(path.dirname(this.outboxPath), { recursive: true });
+        await fsp.writeFile(temp, JSON.stringify([...this.pendingFileEvents.values()]), { mode: 0o600, flag: "wx" });
+        await fsp.rename(temp, this.outboxPath);
+      } catch (error) {
+        await fsp.rm(temp, { force: true }).catch(() => undefined);
+        logger.error("WsHub", "Could not persist sync outbox", error);
+      }
+    });
+    await this.outboxWriteQueue;
   }
 
   private async replayOutbox(socket: WebSocket): Promise<void> {
