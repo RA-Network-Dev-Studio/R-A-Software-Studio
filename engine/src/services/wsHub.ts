@@ -520,7 +520,7 @@ export class WsHub {
     });
 
     socket.on("message", (raw) => {
-      void this.handlePeerMessage(raw.toString());
+      void this.handlePeerMessage(raw.toString(), socket);
     });
 
     socket.on("close", (_code, reasonBuf) => {
@@ -563,7 +563,7 @@ export class WsHub {
     }
   }
 
-  private async handlePeerMessage(rawText: string): Promise<void> {
+  private async handlePeerMessage(rawText: string, sender: WebSocket): Promise<void> {
     let msg: EngineMessage;
     try {
       msg = JSON.parse(rawText) as EngineMessage;
@@ -572,7 +572,7 @@ export class WsHub {
       return;
     }
 
-    if (!this.isAllowedMessage(this.peerSocket ?? new WebSocket(null as any), msg)) {
+    if (!this.isAllowedMessage(sender, msg)) {
       logger.warn("WsHub", "Dropped invalid or rate-limited message from remote peer.");
       return;
     }
