@@ -417,10 +417,6 @@ const StudioShell: React.FC = () => {
               snapshots={studio.snapshotHistory}
               onCreateSnapshot={studio.createSnapshot}
               onUpdateNote={studio.updateSnapshotNote}
-              onRestoreVersion={(snap) => {
-                if (snap.filePath) void window.studioBridge?.showItemInFolder(snap.filePath);
-                pushDesktopAlert(t("timelineRestoreReadyTitle"), snap.fileName, "info");
-              }}
             />
           </motion.div>
 
@@ -478,6 +474,7 @@ const StudioShell: React.FC = () => {
             className={viewClass("diagnostics")}
           >
             <DiagnosticsView
+              active={activeNav === "diagnostics"}
               engineOnline={studio.engineOnline}
               tailscaleConnected={studio.tailscaleConnected}
               voiceActive={studio.rtc.voiceActive}

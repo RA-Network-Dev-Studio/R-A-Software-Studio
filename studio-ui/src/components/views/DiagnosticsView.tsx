@@ -9,7 +9,7 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { DiagnosticLogEntry } from "../../types/studio";
 
@@ -27,6 +27,7 @@ interface GoCoreHealth {
 }
 
 interface DiagnosticsViewProps {
+  active: boolean;
   engineOnline: boolean;
   tailscaleConnected: boolean;
   voiceActive: boolean;
@@ -39,6 +40,7 @@ interface DiagnosticsViewProps {
 
 export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
   ({
+    active,
     engineOnline,
     tailscaleConnected,
     voiceActive,
@@ -53,33 +55,48 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
     const [checking, setChecking] = useState(false);
     const [cacheMsg, setCacheMsg] = useState<string | null>(null);
 
+    const healthRequest = useRef<AbortController | null>(null);
     const fetchGoHealth = useCallback(async () => {
+      if (!active || document.hidden || healthRequest.current) return;
+      const controller = new AbortController();
+      healthRequest.current = controller;
       setChecking(true);
+      const timer = window.setTimeout(() => controller.abort(), 1400);
       try {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 1400);
         const res = await fetch("http://127.0.0.1:8766/health", { signal: controller.signal });
-        window.clearTimeout(timer);
-        if (res.ok) {
-          const data = (await res.json()) as GoCoreHealth;
-          setGoHealth(data);
-        } else {
-          setGoHealth(null);
-        }
+        const health = res.ok ? (await res.json()) as GoCoreHealth : null;
+        if (healthRequest.current === controller) setGoHealth(health);
       } catch {
-        setGoHealth(null);
+        if (healthRequest.current === controller) setGoHealth(null);
       } finally {
-        setChecking(false);
+        window.clearTimeout(timer);
+        if (healthRequest.current === controller) {
+          healthRequest.current = null;
+          setChecking(false);
+        }
       }
-    }, []);
+    }, [active]);
 
     useEffect(() => {
-      void fetchGoHealth();
-      const interval = window.setInterval(() => {
-        void fetchGoHealth();
-      }, 6000);
-      return () => window.clearInterval(interval);
-    }, [fetchGoHealth]);
+      if (!active) return;
+      const stopRequest = () => {
+        healthRequest.current?.abort();
+        healthRequest.current = null;
+        setChecking(false);
+      };
+      const refreshWhenVisible = () => {
+        if (document.hidden) stopRequest();
+        else void fetchGoHealth();
+      };
+      refreshWhenVisible();
+      const interval = window.setInterval(refreshWhenVisible, 6000);
+      document.addEventListener("visibilitychange", refreshWhenVisible);
+      return () => {
+        window.clearInterval(interval);
+        document.removeEventListener("visibilitychange", refreshWhenVisible);
+        stopRequest();
+      };
+    }, [active, fetchGoHealth]);
 
     const handleClearCache = async () => {
       try {

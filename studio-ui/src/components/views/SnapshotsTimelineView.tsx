@@ -1,4 +1,4 @@
-import { Archive, FolderOpen, History, RotateCcw } from "lucide-react";
+import { Archive, FolderOpen, History } from "lucide-react";
 import React, { useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { SnapshotRecord } from "../../types/studio";
@@ -8,7 +8,6 @@ interface SnapshotsTimelineViewProps {
   snapshots: SnapshotRecord[];
   onCreateSnapshot: (note?: string) => void;
   onUpdateNote: (id: string, note: string) => void;
-  onRestoreVersion: (snapshot: SnapshotRecord) => void;
 }
 
 function formatBytes(bytes?: number): string {
@@ -19,7 +18,7 @@ function formatBytes(bytes?: number): string {
 }
 
 export const SnapshotsTimelineView: React.FC<SnapshotsTimelineViewProps> = React.memo(
-  ({ watchedFolder, snapshots, onCreateSnapshot, onUpdateNote, onRestoreVersion }) => {
+  ({ watchedFolder, snapshots, onCreateSnapshot, onUpdateNote }) => {
     const { language, t } = useI18n();
     const [newNote, setNewNote] = useState("");
     const [search, setSearch] = useState("");
@@ -79,6 +78,13 @@ export const SnapshotsTimelineView: React.FC<SnapshotsTimelineViewProps> = React
               className="w-full h-10 px-3.5 rounded-xl glass-card text-[13px] text-studio-text outline-none focus:border-studio-accent"
             />
           </label>
+        )}
+
+        {snapshots.length > 0 && (
+          <details className="rounded-xl glass-card p-3.5 text-[12.5px] text-studio-muted">
+            <summary className="cursor-pointer font-medium text-studio-text">{t("timelineRestoreHelpTitle")}</summary>
+            <p className="mt-2 leading-relaxed">{t("timelineRestoreHelp")}</p>
+          </details>
         )}
 
         {/* Timeline List */}
@@ -142,15 +148,6 @@ export const SnapshotsTimelineView: React.FC<SnapshotsTimelineViewProps> = React
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-studio-accent" />
                     <span>{t("timelineOpenFolder")}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onRestoreVersion(snap)}
-                    className="h-9 px-3 rounded-xl bg-studio-accent/15 border border-studio-accent/40 text-studio-accent hover:bg-studio-accent/25 text-[12px] font-semibold flex items-center gap-1.5 transition-colors"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{t("timelineRestoreBtn")}</span>
                   </button>
                 </div>
               </div>
