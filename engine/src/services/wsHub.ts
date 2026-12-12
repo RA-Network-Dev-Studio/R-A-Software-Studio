@@ -26,6 +26,7 @@ export class WsHub {
   private wss: WebSocketServer | null = null;
 
   private readonly uiClients = new Set<WebSocket>();
+  private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
   private peerSocket: WebSocket | null = null;
   private connectedPeer: PeerInfo | null = null;
 
@@ -256,6 +257,69 @@ export class WsHub {
     socket.on("error", (err) => {
       logger.warn("WsHub", "UI socket error", err.message);
     });
+  }
+
+  private isAllowedMessage(socket: WebSocket, value: unknown): value is EngineMessage {
+    const now = Date.now();
+    const windowState = this.messageWindows.get(socket);
+    if (!windowState || now - windowState.startedAt >= 1000) {
+      this.messageWindows.set(socket, { startedAt: now, count: 1 });
+    } else {
+      windowState.count += 1;
+      if (windowState.count > 120) {
+        logger.warn("WsHub", "WebSocket message rate limit exceeded.");
+        socket.close(1008, "Message rate limit exceeded");
+        return false;
+      }
+    }
+
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const msg = value as Record<string, unknown>;
+    if (typeof msg.type !== "string" || typeof msg.timestamp !== "number" || !Number.isFinite(msg.timestamp)) return false;
+    const bounded = (field: unknown, max: number) => typeof field === "string" && field.length <= max;
+    if (!this.isAllowedMessage(sender, msg)) {
+      this.sendJson(sender, { type: "ENGINE_ERROR", message: "Invalid or rate-limited message.", timestamp: Date.now() });
+      return;
+    }
+
+    switch (msg.type) {
+      case "PING":
+      case "PONG":
+      case "PEER_LIST_REQUEST":
+      case "DISCONNECT_PEER":
+      case "UNWATCH_FOLDER":
+      case "SNAPSHOT_CREATE":
+        return true;
+      case "ENGINE_CONFIG":
+        return msg.pollIntervalMs === undefined || (typeof msg.pollIntervalMs === "number" && Number.isFinite(msg.pollIntervalMs) && msg.pollIntervalMs >= 5000 && msg.pollIntervalMs <= 60000);
+      case "CONNECT_PEER":
+        return bounded(msg.peerIp, 64) && (msg.peerHostName === undefined || bounded(msg.peerHostName, 255)) && (msg.localDisplayName === undefined || bounded(msg.localDisplayName, 80));
+      case "WATCH_FOLDER":
+        return bounded(msg.folderPath, 4096) && msg.folderPath.length > 0;
+      case "FILE_SYNC_EVENT":
+        return ["add", "change", "unlink", "addDir", "unlinkDir"].includes(String(msg.action)) &&
+          bounded(msg.relativePath, 4096) && bounded(msg.originHost, 255) &&
+          (msg.contentBase64 === undefined || bounded(msg.contentBase64, 20 * 1024 * 1024)) &&
+          (msg.hash === undefined || /^[a-f0-9]{64}$/i.test(String(msg.hash)));
+      case "CHAT_MESSAGE":
+        return bounded(msg.id, 128) && bounded(msg.sender, 80) && bounded(msg.text, 10000) &&
+          (msg.codeSnippet === undefined || bounded(msg.codeSnippet, 20000)) &&
+          (msg.language === undefined || bounded(msg.language, 64));
+      case "WEBRTC_SIGNAL":
+        return ["offer", "answer", "ice-candidate", "hangup"].includes(String(msg.signalType)) &&
+          ["voice", "screen"].includes(String(msg.mediaKind)) &&
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
+          (msg.sdp === undefined || (typeof msg.sdp === "object" && JSON.stringify(msg.sdp).length <= 100000)) &&
+          (msg.candidate === undefined || (typeof msg.candidate === "object" && JSON.stringify(msg.candidate).length <= 10000));
+      case "BOARD_SYNC":
+        return ["upsert", "delete", "full-sync"].includes(String(msg.action)) &&
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
+          (msg.cardId === undefined || bounded(msg.cardId, 128)) &&
+          (msg.card === undefined || (typeof msg.card === "object" && JSON.stringify(msg.card).length <= 50000)) &&
+          (msg.cards === undefined || (Array.isArray(msg.cards) && msg.cards.length <= 200 && JSON.stringify(msg.cards).length <= 2_000_000));
+      default:
+        return false;
+    }
   }
 
   private async handleUiMessage(sender: WebSocket, rawText: string): Promise<void> {
@@ -505,6 +569,11 @@ export class WsHub {
       msg = JSON.parse(rawText) as EngineMessage;
     } catch {
       logger.warn("WsHub", "Dropped malformed JSON frame from remote peer.");
+      return;
+    }
+
+    if (!this.isAllowedMessage(this.peerSocket ?? new WebSocket(null as any), msg)) {
+      logger.warn("WsHub", "Dropped invalid or rate-limited message from remote peer.");
       return;
     }
 
