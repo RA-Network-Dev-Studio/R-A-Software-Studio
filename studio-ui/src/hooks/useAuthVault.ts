@@ -113,7 +113,10 @@ export function useAuthVault() {
 
   const importProfile = useCallback(async () => {
     if (!window.studioBridge) return DESKTOP_ONLY;
-    const result = await window.studioBridge.authImportProfile();
+    const password = window.prompt("Enter the password for the encrypted profile you are importing.");
+    if (password === null) return { success: false, canceled: true };
+    if (!password || password.length > 1024) return { success: false, error: "PASSWORD_REQUIRED" };
+    const result = await window.studioBridge.authImportProfile(password);
     if (result.success) await refreshStatus();
     return result;
   }, [refreshStatus]);
