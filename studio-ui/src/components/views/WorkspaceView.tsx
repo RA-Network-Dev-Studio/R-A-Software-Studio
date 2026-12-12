@@ -12,7 +12,7 @@ import {
   StickyNote,
   Trash2,
 } from "lucide-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { BoardCard, BoardColumnId, ChatMessage } from "../../types/studio";
 
@@ -41,11 +41,15 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
     const [editingCardId, setEditingCardId] = useState<string | null>(null);
     const chatFeedRef = useRef<HTMLDivElement | null>(null);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       const feed = chatFeedRef.current;
-      if (chatOpen && feed) {
+      if (!chatOpen || !feed) return;
+
+      // Wait until React has committed the newest messages before measuring height.
+      const frame = window.requestAnimationFrame(() => {
         feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
-      }
+      });
+      return () => window.cancelAnimationFrame(frame);
     }, [chatOpen, messages]);
 
     const columns: Array<{ id: BoardColumnId; label: string; dot: string }> = [
@@ -294,7 +298,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
                                   </span>
                                 )}
                               </div>
-                              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                              <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                                 <button
                                   type="button"
                                   onClick={() => void handleCopy(card)}
