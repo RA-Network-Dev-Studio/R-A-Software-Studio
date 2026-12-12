@@ -9,6 +9,7 @@ import {
   PeerInfo,
   SnapshotNotification,
   SnapshotRecord,
+  SyncConflict,
   ThemeMode,
   VaultSnippet,
 } from "../types/studio";
@@ -84,6 +85,7 @@ export function useStudioEngine(
 
   const [cards, setCards] = useState<BoardCard[]>(() => loadSavedCards());
   const [activities, setActivities] = useState<FileActivityItem[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [vaultSnippets, setVaultSnippets] = useState<VaultSnippet[]>(() =>
     loadJsonArray<VaultSnippet>(VAULT_STORAGE_KEY)
@@ -145,16 +147,31 @@ export function useStudioEngine(
 
   useEffect(() => {
     let cancelled = false;
+    let engineToken: string | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
+      if (!engineToken) {
+        try {
+          engineToken = (await window.studioBridge?.getEngineToken()) || null;
+        } catch {
+          engineToken = null;
+        }
+      }
+      if (cancelled) return;
+      if (!engineToken) {
+        setEngineOnline(false);
+        reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
+        return;
+      }
+
       const ws = new WebSocket(ENGINE_WS_URL);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (cancelled) return;
-        setEngineOnline(true);
-        ws.send(JSON.stringify({ type: "PEER_LIST_REQUEST", timestamp: Date.now() }));
+        // Send the per-launch secret as the first frame, never in the URL.
+        ws.send(JSON.stringify({ type: "UI_AUTH", token: engineToken }));
       };
 
       ws.onmessage = (event) => {
@@ -163,6 +180,8 @@ export function useStudioEngine(
           const msg = JSON.parse(event.data as string);
           switch (msg.type) {
             case "ENGINE_HELLO":
+              setEngineOnline(true);
+              ws.send(JSON.stringify({ type: "PEER_LIST_REQUEST", timestamp: Date.now() }));
               if (msg.self) setSelfPeer(msg.self);
               if (msg.watchedFolder) setWatchedFolder(msg.watchedFolder);
               if (typeof msg.pollIntervalMs === "number") setPollIntervalMs(msg.pollIntervalMs);
@@ -214,6 +233,16 @@ export function useStudioEngine(
                 },
                 ...prev.slice(0, 49),
               ]);
+              break;
+
+            case "SYNC_CONFLICT_EVENT":
+              setSyncConflicts((prev) => [{
+                relativePath: String(msg.relativePath || ""),
+                localHash: String(msg.localHash || ""),
+                remoteHash: String(msg.remoteHash || ""),
+                originHost: String(msg.originHost || "peer"),
+                detectedAt: Number(msg.detectedAt) || Date.now(),
+              }, ...prev].slice(0, 50));
               break;
 
             case "SNAPSHOT_RESULT": {
@@ -324,13 +353,13 @@ export function useStudioEngine(
           return;
         }
         setEngineOnline(false);
-        reconnectTimerRef.current = window.setTimeout(connect, 3000);
+        reconnectTimerRef.current = window.setTimeout(() => void connect(), 3000);
       };
 
       ws.onerror = () => ws.close();
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;
@@ -514,6 +543,7 @@ export function useStudioEngine(
     lastSnapshot,
     cards,
     activities,
+    syncConflicts,
     chatMessages,
     vaultSnippets,
     snapshotHistory,

@@ -1,5 +1,8 @@
 const assert = require("node:assert/strict");
 const { EventEmitter, once } = require("node:events");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("node:test");
 const WebSocket = require("ws");
 const { SnapshotService } = require("../dist/services/snapshotService.js");
@@ -29,6 +32,8 @@ test("local engine readiness does not wait for Tailscale discovery", { timeout: 
     getPollIntervalMs: () => 10000,
   });
 
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "ra-startup-"));
+  t.mock.method(os, "homedir", () => profile);
   const previousToken = process.env.ENGINE_LOCAL_TOKEN;
   process.env.ENGINE_LOCAL_TOKEN = "startup-fixture";
   const hub = new WsHub(discovery, new SyncEngine(), new SnapshotService(), 0);
@@ -39,6 +44,7 @@ test("local engine readiness does not wait for Tailscale discovery", { timeout: 
     publishPeers(result);
     for (const socket of sockets) socket.terminate();
     await stop();
+    await fs.rmdir(profile);
     if (previousToken === undefined) delete process.env.ENGINE_LOCAL_TOKEN;
     else process.env.ENGINE_LOCAL_TOKEN = previousToken;
   });

@@ -19,9 +19,28 @@ export const ScreenShareStage: React.FC<ScreenShareStageProps> = ({
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
+    const video = videoRef.current;
+    if (!video) return;
+
+    video.srcObject = stream;
+    if (stream) {
+      // Local previews must never feed audio back into the call.
+      video.muted = isLocalPreview;
+      void video.play().catch(() => {
+        // Playback can be deferred by Chromium until the next user gesture.
+      });
     }
+
+    return () => {
+      if (video.srcObject === stream) {
+        video.pause();
+        video.srcObject = null;
+      }
+    };
+  }, [stream, isLocalPreview]);
+
+  useEffect(() => {
+    setExpanded(false);
   }, [stream]);
 
   return (
@@ -39,7 +58,7 @@ export const ScreenShareStage: React.FC<ScreenShareStageProps> = ({
               <span className="w-2 h-2 rounded-full bg-studio-accent animate-pulse" />
               <Monitor className="w-3.5 h-3.5 text-studio-muted" />
               <span className="text-studio-text font-medium">
-                {isLocalPreview ? "LOCAL SCREEN STAGE (PREVIEW)" : `LIVE SCREEN · ${peerLabel}`}
+                {isLocalPreview ? "YOUR SCREEN · PREVIEW" : `LIVE SCREEN · ${peerLabel}`}
               </span>
               <span className="text-studio-subtle">WEBRTC P2P</span>
             </div>

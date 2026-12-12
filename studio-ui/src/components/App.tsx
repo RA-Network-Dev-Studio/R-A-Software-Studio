@@ -186,6 +186,14 @@ const StudioShell: React.FC = () => {
     );
   }, [appendDiagLog, studio.selfPeer?.tailscaleIp, studio.tailscaleConnected]);
 
+  const lastConflictTs = useRef<number>(0);
+  useEffect(() => {
+    const latest = studio.syncConflicts[0];
+    if (!latest || latest.detectedAt === lastConflictTs.current) return;
+    lastConflictTs.current = latest.detectedAt;
+    pushDesktopAlert("Sync conflict — local file preserved", latest.relativePath + " · remote changes from " + latest.originHost + " were not applied.", "error");
+  }, [pushDesktopAlert, studio.syncConflicts]);
+
   // Desktop notification on Snapshot results
   const lastSnapTs = useRef<number>(0);
   useEffect(() => {

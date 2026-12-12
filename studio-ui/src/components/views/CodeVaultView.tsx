@@ -79,6 +79,17 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
           </button>
         </div>
 
+        <div className="rounded-xl border border-studio-accent/25 bg-studio-accent/5 px-4 py-3 text-[12px] leading-relaxed text-studio-muted">
+          <span className="font-semibold text-studio-text">{t("vaultGuideTitle")}</span> {t("vaultGuideBody")}
+          <ol className="mt-2 ml-4 list-decimal space-y-1 text-[11.5px]">
+            <li>Select <strong>New Item</strong> to save a reusable command, code snippet, or template.</li>
+            <li>Give it a clear title, choose its type and language, then paste the content and save.</li>
+            <li>Use the search box and type filters to find saved items; select <strong>Copy</strong> to copy the full content.</li>
+            <li>Use the delete action only when you no longer need an item.</li>
+          </ol>
+          <p className="mt-2 text-[11px] text-studio-subtle">Treat saved commands as executable code: review them before running, especially commands copied from teammates.</p>
+        </div>
+
         {/* Add New Snippet Form */}
         {composerOpen && (
           <form onSubmit={handleCreate} className="p-4 rounded-2xl glass-panel space-y-3">

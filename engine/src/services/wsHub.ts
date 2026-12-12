@@ -1,5 +1,8 @@
 import http from "http";
+import crypto from "crypto";
 import os from "os";
+import path from "path";
+import fsp from "fs/promises";
 import { URL } from "url";
 import WebSocket, { WebSocketServer } from "ws";
 import {
@@ -16,6 +19,7 @@ import { TailscaleDiscovery } from "./tailscaleDiscovery";
 
 export class WsHub {
   private readonly port: number;
+  private readonly localUiToken: string;
   private readonly discovery: TailscaleDiscovery;
   private readonly syncEngine: SyncEngine;
   private readonly snapshotService: SnapshotService;
@@ -24,8 +28,13 @@ export class WsHub {
   private wss: WebSocketServer | null = null;
 
   private readonly uiClients = new Set<WebSocket>();
+  private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
   private peerSocket: WebSocket | null = null;
   private connectedPeer: PeerInfo | null = null;
+  private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox.json");
+  private readonly pendingFileEvents = new Map<string, EngineMessage>();
+  private outboxLoad: Promise<void> | null = null;
+  private outboxWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(
     discovery: TailscaleDiscovery,
@@ -37,6 +46,13 @@ export class WsHub {
     this.syncEngine = syncEngine;
     this.snapshotService = snapshotService;
     this.port = port;
+    this.localUiToken = process.env.ENGINE_LOCAL_TOKEN ?? "";
+    this.outboxLoad = this.loadOutbox();
+    this.syncEngine.on("syncConflict", (conflict: { relativePath: string; localHash: string; remoteHash: string; originHost: string; detectedAt: number }) => {
+      const event: EngineMessage = { type: "SYNC_CONFLICT_EVENT", ...conflict, timestamp: Date.now() };
+      this.broadcastToUi(event);
+      this.sendToPeer(event);
+    });
 
     this.syncEngine.on("localChange", (payload: FileSyncPayload) => {
       this.handleLocalFileChange(payload);
@@ -63,6 +79,11 @@ export class WsHub {
     });
   }
 
+  public getBoundPort(): number {
+    const address = this.httpServer?.address();
+    return address && typeof address === "object" ? address.port : this.port;
+  }
+
   public async start(): Promise<void> {
     const discoveryStartedAt = performance.now();
     const initialDiscovery = this.discovery.discover().then((result) => {
@@ -71,8 +92,18 @@ export class WsHub {
     });
     this.discovery.startBackgroundMonitoring();
 
-    this.httpServer = http.createServer((_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
+    this.httpServer = http.createServer((req, res) => {
+      const remoteIp = this.normalizeIp(req.socket.remoteAddress ?? "");
+      if (!this.isLoopbackAddress(remoteIp)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
       res.end(
         JSON.stringify({
           service: "ra-studio-engine",
@@ -83,7 +114,11 @@ export class WsHub {
       );
     });
 
-    this.wss = new WebSocketServer({ server: this.httpServer });
+    this.wss = new WebSocketServer({
+      server: this.httpServer,
+      maxPayload: 21 * 1024 * 1024,
+      perMessageDeflate: false,
+    });
 
     this.wss.on("connection", (socket, request) => {
       const parameters = new URLSearchParams((request.url ?? "").split("?", 2)[1]);
@@ -142,32 +177,96 @@ export class WsHub {
     logger.info("WsHub", "WebSocket hub stopped cleanly.");
   }
 
+  private normalizeIp(value: string): string {
+    return value.replace(/^::ffff:/, "").replace(/^\[|\]$/g, "").trim();
+  }
+
+  private isLoopbackAddress(value: string): boolean {
+    const ip = this.normalizeIp(value);
+    return ip === "127.0.0.1" || ip === "::1";
+  }
+
+  private isValidLocalUiToken(candidate: string | null): boolean {
+    if (!this.localUiToken || !candidate) return false;
+    const expected = Buffer.from(this.localUiToken, "utf8");
+    const supplied = Buffer.from(candidate, "utf8");
+    return expected.length === supplied.length && crypto.timingSafeEqual(expected, supplied);
+  }
+
+  private isKnownTailnetPeer(value: string): PeerInfo | undefined {
+    const ip = this.normalizeIp(value);
+    return this.discovery.getCachedPeers().find(
+      (peer) => peer.online && peer.tailscaleIp === ip
+    );
+  }
+
+  private rejectSocket(socket: WebSocket, reason: string): void {
+    logger.warn("WsHub", `Rejected WebSocket connection: ${reason}`);
+    socket.close(1008, "Connection not authorized");
+  }
+
   private handleIncomingConnection(socket: WebSocket, request: http.IncomingMessage): void {
     const parsedUrl = new URL(request.url ?? "/", `http://localhost:${this.port}`);
-    const role = parsedUrl.searchParams.get("role") ?? "ui";
+    const role = parsedUrl.searchParams.get("role");
+    const remoteIp = this.normalizeIp(request.socket.remoteAddress ?? "");
 
     if (role === "peer") {
-      const remoteHost = parsedUrl.searchParams.get("host") || "remote-peer";
-      const remoteDisplayName = parsedUrl.searchParams.get("displayName") || remoteHost;
-      const remoteIp =
-        parsedUrl.searchParams.get("ip") ||
-        (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+      const knownPeer = this.isKnownTailnetPeer(remoteIp);
+      const claimedIp = this.normalizeIp(parsedUrl.searchParams.get("ip") ?? "");
+      if (!knownPeer || (claimedIp && claimedIp !== remoteIp)) {
+        this.rejectSocket(socket, `peer source is not an online Tailscale node (${remoteIp})`);
+        return;
+      }
 
-      logger.info("WsHub", `Accepted inbound P2P peer connection from ${remoteHost} (${remoteIp})`);
+      const remoteHost = knownPeer.hostName || "remote-peer";
+      const remoteDisplayName = parsedUrl.searchParams.get("displayName") || remoteHost;
+      logger.info("WsHub", `Accepted Tailscale peer connection from ${remoteHost} (${remoteIp})`);
       this.attachPeerSocket(socket, {
-        id: `peer-${remoteIp}`,
-        hostName: remoteHost,
+        ...knownPeer,
         displayName: remoteDisplayName,
-        dnsName: remoteHost,
-        tailscaleIp: remoteIp,
-        os: "unknown",
         online: true,
         active: true,
       });
       return;
     }
 
-    // Default role: local Studio UI (Main window or Tray Popover)
+    // Renderer connections are local-only; never expose the privileged UI channel to LAN/tailnet.
+    if (
+      role !== "ui" ||
+      !this.isLoopbackAddress(remoteIp)
+    ) {
+      this.rejectSocket(socket, `non-local or invalid UI connection from ${remoteIp}`);
+      return;
+    }
+
+    // Authenticate the first WebSocket frame instead of placing the secret in
+    // the URL, where reverse-proxy/access logs and diagnostics may retain it.
+    const authTimeout = setTimeout(() => {
+      this.rejectSocket(socket, "UI authentication timed out");
+    }, 5000);
+    socket.once("message", (raw) => {
+      clearTimeout(authTimeout);
+      let auth: { type?: unknown; token?: unknown };
+      try {
+        auth = JSON.parse(raw.toString()) as { type?: unknown; token?: unknown };
+      } catch {
+        this.rejectSocket(socket, "malformed UI authentication frame");
+        return;
+      }
+      if (
+        auth.type !== "UI_AUTH" ||
+        typeof auth.token !== "string" ||
+        !this.isValidLocalUiToken(auth.token)
+      ) {
+        this.rejectSocket(socket, "invalid UI authentication");
+        return;
+      }
+
+      this.attachAuthenticatedUiClient(socket);
+    });
+  }
+
+  private attachAuthenticatedUiClient(socket: WebSocket): void {
     this.uiClients.add(socket);
     logger.info("WsHub", `Local UI connected (active UI clients: ${this.uiClients.size})`);
 
@@ -196,6 +295,78 @@ export class WsHub {
     });
   }
 
+  private isAllowedMessage(socket: WebSocket, value: unknown): value is EngineMessage {
+    const now = Date.now();
+    const windowState = this.messageWindows.get(socket);
+    if (!windowState || now - windowState.startedAt >= 1000) {
+      this.messageWindows.set(socket, { startedAt: now, count: 1 });
+    } else {
+      windowState.count += 1;
+      if (windowState.count > 120) {
+        logger.warn("WsHub", "WebSocket message rate limit exceeded.");
+        socket.close(1008, "Message rate limit exceeded");
+        return false;
+      }
+    }
+
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const msg = value as Record<string, unknown>;
+    if (typeof msg.type !== "string" || typeof msg.timestamp !== "number" || !Number.isFinite(msg.timestamp)) return false;
+    const bounded = (field: unknown, max: number) => typeof field === "string" && field.length <= max;
+    switch (msg.type) {
+      case "SYNC_ACK":
+        return bounded(msg.syncId, 128);
+      case "SYNC_CONFLICT_EVENT":
+        return bounded(msg.relativePath, 4096) && bounded(msg.localHash, 64) && bounded(msg.remoteHash, 64) && bounded(msg.originHost, 255) && typeof msg.detectedAt === "number";
+      case "PING":
+      case "PONG":
+      case "PEER_LIST_REQUEST":
+      case "DISCONNECT_PEER":
+      case "UNWATCH_FOLDER":
+      case "SNAPSHOT_CREATE":
+        return true;
+      case "ENGINE_CONFIG":
+        return msg.pollIntervalMs === undefined || (typeof msg.pollIntervalMs === "number" && Number.isFinite(msg.pollIntervalMs) && msg.pollIntervalMs >= 5000 && msg.pollIntervalMs <= 60000);
+      case "CONNECT_PEER":
+        return bounded(msg.peerIp, 64) && (msg.peerHostName === undefined || bounded(msg.peerHostName, 255)) && (msg.localDisplayName === undefined || bounded(msg.localDisplayName, 80));
+      case "WATCH_FOLDER": {
+        const folderPath = msg.folderPath;
+        return typeof folderPath === "string" && folderPath.length > 0 && folderPath.length <= 4096;
+      }
+      case "FILE_SYNC_EVENT":
+        return ["add", "change", "unlink", "addDir", "unlinkDir"].includes(String(msg.action)) &&
+          bounded(msg.relativePath, 4096) && bounded(msg.originHost, 255) &&
+          (msg.contentBase64 === undefined || bounded(msg.contentBase64, 20 * 1024 * 1024)) &&
+          (msg.hash === undefined || /^[a-f0-9]{64}$/i.test(String(msg.hash)));
+      case "VAULT_SYNC":
+        return ["upsert", "delete"].includes(String(msg.action)) &&
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
+          (msg.snippetId === undefined || bounded(msg.snippetId, 128)) &&
+          (msg.snippet === undefined || (typeof msg.snippet === "object" && msg.snippet !== null && bounded((msg.snippet as Record<string, unknown>).id, 128) && JSON.stringify(msg.snippet).length <= 100000));
+      case "CHAT_MESSAGE":
+        return bounded(msg.id, 128) && bounded(msg.sender, 80) && bounded(msg.text, 10000) &&
+          (msg.codeSnippet === undefined || bounded(msg.codeSnippet, 20000)) &&
+          (msg.language === undefined || bounded(msg.language, 64));
+      case "WEBRTC_SIGNAL":
+        return ["offer", "answer", "ice-candidate", "hangup"].includes(String(msg.signalType)) &&
+          ["voice", "screen"].includes(String(msg.mediaKind)) &&
+          (msg.cameraSupported === undefined || (msg.mediaKind === "voice" && typeof msg.cameraSupported === "boolean")) &&
+          (msg.cameraId === undefined || (msg.mediaKind === "voice" && typeof msg.cameraId === "string" &&
+            /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(msg.cameraId))) &&
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
+          (msg.sdp === undefined || (typeof msg.sdp === "object" && JSON.stringify(msg.sdp).length <= 100000)) &&
+          (msg.candidate === undefined || (typeof msg.candidate === "object" && JSON.stringify(msg.candidate).length <= 10000));
+      case "BOARD_SYNC":
+        return ["upsert", "delete", "full-sync"].includes(String(msg.action)) &&
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
+          (msg.cardId === undefined || bounded(msg.cardId, 128)) &&
+          (msg.card === undefined || (typeof msg.card === "object" && JSON.stringify(msg.card).length <= 50000)) &&
+          (msg.cards === undefined || (Array.isArray(msg.cards) && msg.cards.length <= 200 && JSON.stringify(msg.cards).length <= 2_000_000));
+      default:
+        return false;
+    }
+  }
+
   private async handleUiMessage(sender: WebSocket, rawText: string): Promise<void> {
     let msg: EngineMessage;
     try {
@@ -206,6 +377,11 @@ export class WsHub {
         message: "Malformed JSON payload received from UI.",
         timestamp: Date.now(),
       });
+      return;
+    }
+
+    if (!this.isAllowedMessage(sender, msg)) {
+      this.sendJson(sender, { type: "ENGINE_ERROR", message: "Invalid or rate-limited message.", timestamp: Date.now() });
       return;
     }
 
@@ -301,6 +477,7 @@ export class WsHub {
 
       case "WEBRTC_SIGNAL":
       case "BOARD_SYNC":
+      case "VAULT_SYNC":
       case "CHAT_MESSAGE": {
         // Relay to connected remote peer
         this.sendToPeer(msg);
@@ -315,8 +492,17 @@ export class WsHub {
   }
 
   private connectToPeer(peerIp: string, peerHostName?: string, localDisplayName?: string): void {
-    const cleanIp = peerIp.trim();
-    if (!cleanIp) return;
+    const cleanIp = this.normalizeIp(peerIp);
+    if (!cleanIp || !this.isKnownTailnetPeer(cleanIp)) {
+      this.broadcastToUi({
+        type: "PEER_STATUS",
+        status: "error",
+        peer: null,
+        reason: "The selected device is not an online member of this Tailscale network.",
+        timestamp: Date.now(),
+      });
+      return;
+    }
 
     this.disconnectPeer("Switching peer connection");
 
@@ -384,8 +570,10 @@ export class WsHub {
       timestamp: Date.now(),
     });
 
+    void this.replayOutbox(socket);
+
     socket.on("message", (raw) => {
-      void this.handlePeerMessage(raw.toString());
+      void this.handlePeerMessage(raw.toString(), socket);
     });
 
     socket.on("close", (_code, reasonBuf) => {
@@ -428,7 +616,7 @@ export class WsHub {
     }
   }
 
-  private async handlePeerMessage(rawText: string): Promise<void> {
+  private async handlePeerMessage(rawText: string, sender: WebSocket): Promise<void> {
     let msg: EngineMessage;
     try {
       msg = JSON.parse(rawText) as EngineMessage;
@@ -437,8 +625,23 @@ export class WsHub {
       return;
     }
 
+    if (!this.isAllowedMessage(sender, msg)) {
+      logger.warn("WsHub", "Dropped invalid or rate-limited message from remote peer.");
+      return;
+    }
+
+    if (msg.type === "SYNC_ACK") {
+      const pending = this.pendingFileEvents.get(msg.syncId);
+      if (pending?.type !== "FILE_SYNC_EVENT") return;
+      this.syncEngine.acknowledgeLocalChange(pending);
+      this.pendingFileEvents.delete(msg.syncId);
+      await this.persistOutbox();
+      return;
+    }
+
     if (msg.type === "FILE_SYNC_EVENT") {
       const applied = await this.syncEngine.applyRemoteChange(msg);
+      if (applied && msg.syncId) this.sendJson(sender, { type: "SYNC_ACK", syncId: msg.syncId, timestamp: Date.now() });
       if (applied) {
         this.broadcastToUi({
           ...msg,
@@ -451,7 +654,9 @@ export class WsHub {
     if (
       msg.type === "WEBRTC_SIGNAL" ||
       msg.type === "BOARD_SYNC" ||
-      msg.type === "CHAT_MESSAGE"
+      msg.type === "VAULT_SYNC" ||
+      msg.type === "CHAT_MESSAGE" ||
+      msg.type === "SYNC_CONFLICT_EVENT"
     ) {
       this.broadcastToUi(msg);
       return;
@@ -466,15 +671,56 @@ export class WsHub {
     const message: EngineMessage = {
       type: "FILE_SYNC_EVENT",
       ...payload,
+      syncId: crypto.randomUUID(),
       direction: "outbound",
     };
 
-    this.sendToPeer(message);
+    this.pendingFileEvents.set(message.syncId!, message);
+    void this.persistOutbox().then(() => this.sendToPeer(message));
     // Notify local UI (without sending heavy base64 payload to UI feed)
     this.broadcastToUi({
       ...message,
       contentBase64: undefined,
     });
+  }
+
+  private async loadOutbox(): Promise<void> {
+    try {
+      const raw = await fsp.readFile(this.outboxPath, "utf-8");
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) for (const item of parsed) {
+        if (item && typeof item === "object" && (item as EngineMessage).type === "FILE_SYNC_EVENT" && typeof (item as { syncId?: unknown }).syncId === "string") {
+          this.pendingFileEvents.set((item as { syncId: string }).syncId, item as EngineMessage);
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") logger.warn("WsHub", "Could not load sync outbox", error);
+    }
+  }
+
+  private async persistOutbox(): Promise<void> {
+    await this.outboxLoad;
+    this.outboxWriteQueue = this.outboxWriteQueue.then(async () => {
+      const temp = this.outboxPath + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
+      try {
+        await fsp.mkdir(path.dirname(this.outboxPath), { recursive: true });
+        await fsp.writeFile(temp, JSON.stringify([...this.pendingFileEvents.values()]), { mode: 0o600, flag: "wx" });
+        await fsp.rename(temp, this.outboxPath);
+      } catch (error) {
+        await fsp.rm(temp, { force: true }).catch(() => undefined);
+        logger.error("WsHub", "Could not persist sync outbox", error);
+      }
+    });
+    await this.outboxWriteQueue;
+  }
+
+  private async replayOutbox(socket: WebSocket): Promise<void> {
+    await this.outboxLoad;
+    if (socket !== this.peerSocket || socket.readyState !== WebSocket.OPEN) return;
+    for (const message of this.pendingFileEvents.values()) {
+      if (socket !== this.peerSocket || socket.readyState !== WebSocket.OPEN) break;
+      this.sendJson(socket, message);
+    }
   }
 
   private sendToPeer(message: EngineMessage): void {

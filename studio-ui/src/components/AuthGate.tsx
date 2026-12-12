@@ -105,7 +105,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setError(t("usernameTooShort"));
       return;
     }
-    if (password.length < 6) {
+    if (!isReturning && password.length < 12) {
       setError(t("passwordTooShort"));
       return;
     }
