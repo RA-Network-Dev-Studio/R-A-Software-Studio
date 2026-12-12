@@ -110,7 +110,9 @@ describe("WsHub local UI authentication integration", () => {
     while (Date.now() < deadline) {
       try {
         assert.equal(await fsp.readFile(target, "utf8"), "peer-sync-content");
-        peerSocket.close();
+        const closed = new Promise<void>((resolve) => peerSocket.once("close", () => resolve()));
+        peerSocket.terminate();
+        await closed;
         return;
       } catch {
         await new Promise((resolve) => setTimeout(resolve, 25));

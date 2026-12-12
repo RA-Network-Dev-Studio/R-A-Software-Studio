@@ -341,7 +341,7 @@ export class SyncEngine extends EventEmitter {
         const parentRealPath = await fsp.realpath(path.dirname(targetPath));
         const rootRealPath = await fsp.realpath(this.watchedFolder);
         const rootPrefix = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
-        if (!parentRealPath.startsWith(rootPrefix)) return false;
+        if (parentRealPath !== rootRealPath && !parentRealPath.startsWith(rootPrefix)) return false;
         const tempPath = `${targetPath}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
         try {
           await fsp.writeFile(tempPath, buffer, { flag: "wx", mode: 0o600 });

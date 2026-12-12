@@ -290,7 +290,7 @@ export class WsHub {
       case "CONNECT_PEER":
         return bounded(msg.peerIp, 64) && (msg.peerHostName === undefined || bounded(msg.peerHostName, 255)) && (msg.localDisplayName === undefined || bounded(msg.localDisplayName, 80));
       case "WATCH_FOLDER":
-        return bounded(msg.folderPath, 4096) && msg.folderPath.length > 0;
+        return typeof msg.folderPath === "string" && msg.folderPath.length > 0 && msg.folderPath.length <= 4096;
       case "FILE_SYNC_EVENT":
         return ["add", "change", "unlink", "addDir", "unlinkDir"].includes(String(msg.action)) &&
           bounded(msg.relativePath, 4096) && bounded(msg.originHost, 255) &&
