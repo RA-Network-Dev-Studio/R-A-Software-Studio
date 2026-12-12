@@ -42,6 +42,7 @@ export interface BoardCardPayload {
 
 export type EngineMessage =
   | { type: "SYNC_ACK"; syncId: string; timestamp: number }
+  | { type: "SYNC_CONFLICT_EVENT"; relativePath: string; localHash: string; remoteHash: string; originHost: string; detectedAt: number; timestamp: number }
   | {
       type: "ENGINE_HELLO";
       version: string;
