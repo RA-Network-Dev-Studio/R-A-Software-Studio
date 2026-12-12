@@ -133,7 +133,7 @@ export type EngineMessage =
   | {
       type: "WEBRTC_SIGNAL";
       signalType: WebRTCSignalType;
-      mediaKind: "voice" | "screen";
+      mediaKind: "voice" | "screen" | "camera";
       sdp?: unknown;
       candidate?: unknown;
       senderHost?: string;
