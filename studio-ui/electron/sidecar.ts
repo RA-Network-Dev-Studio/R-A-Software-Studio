@@ -90,9 +90,16 @@ export class EngineSidecar {
         args = [builtEntry];
         console.log(`[Sidecar] Launching compiled engine: ${builtEntry}`);
       } else if (fs.existsSync(sourceEntry)) {
-        command = isWin ? "npx.cmd" : "npx";
-        args = ["tsx", sourceEntry];
-        console.log(`[Sidecar] Launching TypeScript engine in dev mode: ${sourceEntry}`);
+        // Launch the local tsx CLI through the current Node executable.
+        // Spawning npx.cmd on Windows can flash a console window on every restart.
+        const tsxCli = path.resolve(engineDir, "node_modules", "tsx", "dist", "cli.mjs");
+        if (!fs.existsSync(tsxCli)) {
+          console.warn(`[Sidecar] Local tsx runtime not found at ${tsxCli}. Run npm install in the engine folder.`);
+          return;
+        }
+        command = process.execPath;
+        args = [tsxCli, sourceEntry];
+        console.log(`[Sidecar] Launching TypeScript engine without a shell: ${sourceEntry}`);
       } else {
         console.warn("[Sidecar] No engine entry file found.");
         return;
