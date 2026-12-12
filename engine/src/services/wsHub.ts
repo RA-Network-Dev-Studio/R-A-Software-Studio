@@ -52,6 +52,7 @@ export class WsHub {
     });
 
     this.discovery.on("peersUpdated", (result: { self: PeerInfo | null; peers: PeerInfo[] }) => {
+      if (result.self?.hostName) this.syncEngine.setHostName(result.self.hostName);
       if (this.uiClients.size === 0) return;
       this.broadcastToUi({
         type: "PEER_LIST_RESPONSE",
@@ -63,11 +64,12 @@ export class WsHub {
   }
 
   public async start(): Promise<void> {
-    const initial = await this.discovery.discover();
-    this.discovery.startBackgroundMonitoring(10000);
-    if (initial.self?.hostName) {
-      this.syncEngine.setHostName(initial.self.hostName);
-    }
+    const discoveryStartedAt = performance.now();
+    const initialDiscovery = this.discovery.discover().then((result) => {
+      const duration = Math.round(performance.now() - discoveryStartedAt);
+      logger.info("WsHub", `Initial Tailscale check finished in ${duration} ms (${result.peers.length} online peers)`);
+    });
+    this.discovery.startBackgroundMonitoring();
 
     this.httpServer = http.createServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -84,7 +86,22 @@ export class WsHub {
     this.wss = new WebSocketServer({ server: this.httpServer });
 
     this.wss.on("connection", (socket, request) => {
-      this.handleIncomingConnection(socket, request);
+      const parameters = new URLSearchParams((request.url ?? "").split("?", 2)[1]);
+      if (parameters.get("role") !== "peer") {
+        this.handleIncomingConnection(socket, request);
+        return;
+      }
+
+      // The local UI can open immediately. Peer admission still uses the initial Tailscale results.
+      socket.pause();
+      const onError = (error: Error) => logger.debug("WsHub", "Peer disconnected before discovery completed", error);
+      socket.on("error", onError);
+      void initialDiscovery.then(() => {
+        socket.off("error", onError);
+        if (socket.readyState !== WebSocket.OPEN) return;
+        this.handleIncomingConnection(socket, request);
+        socket.resume();
+      });
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -105,10 +122,17 @@ export class WsHub {
     }
     this.uiClients.clear();
 
-    await new Promise<void>((resolve) => {
-      if (!this.wss) return resolve();
-      this.wss.close(() => resolve());
-    });
+    const wss = this.wss;
+    if (wss) {
+      const forceClose = setTimeout(() => {
+        for (const client of wss.clients) client.terminate();
+      }, 750);
+      try {
+        await new Promise<void>((resolve) => wss.close(() => resolve()));
+      } finally {
+        clearTimeout(forceClose);
+      }
+    }
 
     await new Promise<void>((resolve) => {
       if (!this.httpServer) return resolve();
@@ -346,7 +370,7 @@ export class WsHub {
 
   private attachPeerSocket(socket: WebSocket, peer: PeerInfo): void {
     if (this.peerSocket && this.peerSocket !== socket) {
-      this.peerSocket.removeAllListeners();
+      this.peerSocket.removeAllListeners("message");
       this.peerSocket.close(1000, "Replaced by newer peer session");
     }
 
@@ -390,7 +414,7 @@ export class WsHub {
       const sock = this.peerSocket;
       this.peerSocket = null;
       this.connectedPeer = null;
-      sock.removeAllListeners();
+      sock.removeAllListeners("message");
       if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
         sock.close(1000, reason);
       }

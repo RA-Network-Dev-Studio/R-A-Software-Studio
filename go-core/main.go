@@ -87,7 +87,10 @@ func main() {
 		}
 	})
 
-	go tsMonitor.Start(ctx)
+	// Electron already runs peer discovery in the Node engine.
+	if os.Getenv("RA_CORE_TAILSCALE_POLL") != "off" {
+		go tsMonitor.Start(ctx)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", hub.HandleWebSocket)
