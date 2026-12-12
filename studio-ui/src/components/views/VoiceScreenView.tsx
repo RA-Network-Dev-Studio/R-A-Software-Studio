@@ -10,14 +10,21 @@ import {
   Radio,
   RefreshCw,
   Unplug,
+  Video,
+  VideoOff,
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
+import type { useCallCamera } from "../../hooks/useCallCamera";
+import { CallCameraVideo, cameraLabels } from "../CallCameraVideo";
 import { PeerConnectionStatus, PeerInfo } from "../../types/studio";
 import { ScreenPickerModal, ScreenSourceItem } from "../ScreenPickerModal";
 import { ScreenShareStage } from "../ScreenShareStage";
 
 interface VoiceScreenViewProps {
+  active: boolean;
+  camera: ReturnType<typeof useCallCamera>;
+  cameraAvailable: boolean;
   username: string;
   avatarDataUrl?: string | null;
   tailscaleConnected: boolean;
@@ -52,6 +59,9 @@ function formatCallTime(startedAt: number | null, now: number): string {
 
 export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
   ({
+    active,
+    camera,
+    cameraAvailable,
     username,
     avatarDataUrl,
     tailscaleConnected,
@@ -77,7 +87,9 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
     onStartScreenShare,
     onStopScreenShare,
   }) => {
-    const { t } = useI18n();
+    const { language, t } = useI18n();
+    const video = cameraLabels[language];
+    const cameraButtonLabel = camera.starting ? video.busy : camera.localStream ? video.stop : video.start;
     const [pickerOpen, setPickerOpen] = useState(false);
     const [loadingSources, setLoadingSources] = useState(false);
     const [screenSources, setScreenSources] = useState<ScreenSourceItem[]>([]);
@@ -299,6 +311,14 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
             </div>
           )}
 
+          {active && (camera.localStream || camera.remoteStream) && (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              {camera.remoteStream && <CallCameraVideo stream={camera.remoteStream} label={peerDisplayName || video.remote} />}
+              {camera.localStream && <CallCameraVideo stream={camera.localStream} label={video.local} local />}
+            </div>
+          )}
+          {camera.error && <p role="alert" className="text-[12px] text-studio-crimson">{video.failed}</p>}
+
           {/* Online Tailscale Peers */}
           <div className="rounded-2xl glass-panel overflow-hidden">
             <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
@@ -442,6 +462,22 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
               <span className="hidden sm:inline">
                 {isSharingScreen ? t("stopScreenShare") : t("shareScreen")}
               </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!cameraAvailable || camera.starting}
+              onClick={() => camera.localStream ? camera.stopCamera() : void camera.startCamera()}
+              aria-label={cameraButtonLabel}
+              aria-pressed={Boolean(camera.localStream)}
+              title={cameraAvailable ? cameraButtonLabel : video.unavailable}
+              className={`flex h-10 items-center gap-2 rounded-xl border px-3 text-[12.5px] font-medium transition-colors disabled:opacity-35 ${
+                camera.localStream
+                  ? "border-studio-accent bg-studio-accent/20 text-studio-accent"
+                  : "border-white/10 bg-white/[0.04] text-white hover:bg-white/[0.08]"
+              }`}
+            >
+              {camera.localStream ? <Video className="w-4 h-4 shrink-0" /> : <VideoOff className="w-4 h-4 shrink-0" />}
             </button>
 
             <div className="w-px h-6 bg-white/10 mx-0.5" />

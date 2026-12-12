@@ -357,6 +357,9 @@ const StudioShell: React.FC = () => {
             className={viewClass("comms")}
           >
             <VoiceScreenView
+              active={activeNav === "comms"}
+              camera={studio.rtc.camera}
+              cameraAvailable={studio.rtc.cameraAvailable}
               username={username}
               avatarDataUrl={identity.avatarDataUrl}
               tailscaleConnected={studio.tailscaleConnected}

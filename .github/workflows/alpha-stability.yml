@@ -35,6 +35,9 @@ jobs:
       - name: Check concurrent backups
         if: matrix.project == 'engine'
         run: node --test tests/snapshots.test.cjs
+      - name: Check two-way camera calls in Electron
+        if: matrix.project == 'studio-ui'
+        run: npm exec -- electron tests/camera.electron.cjs
       - name: Check Windows uninstall
         if: matrix.project == 'installer'
         run: node --test tests/uninstall.test.cjs

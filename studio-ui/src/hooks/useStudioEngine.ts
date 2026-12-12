@@ -130,6 +130,7 @@ export function useStudioEngine(
   const rtc = useWebRTC({
     sendSignal: (signal) => sendRaw(signal as unknown as Record<string, unknown>),
     selfHost: displayName,
+    peerKey: engineOnline && peerStatus === "connected" ? connectedPeer?.tailscaleIp : undefined,
   });
 
   useEffect(() => {
