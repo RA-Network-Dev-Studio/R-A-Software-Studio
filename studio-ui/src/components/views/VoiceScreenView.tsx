@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  Camera,
+  CameraOff,
   HeadphoneOff,
   Headphones,
   Mic,
@@ -33,6 +35,9 @@ interface VoiceScreenViewProps {
   isSharingScreen: boolean;
   activeScreenStream: MediaStream | null;
   isLocalScreenPreview: boolean;
+  cameraActive: boolean;
+  activeCameraStream: MediaStream | null;
+  isLocalCameraPreview: boolean;
   onRefreshPeers: () => void;
   onConnectPeer: (peer: PeerInfo) => void;
   onDisconnectPeer: () => void;
@@ -42,6 +47,7 @@ interface VoiceScreenViewProps {
   onToggleDeafen: () => void;
   onStartScreenShare: (sourceId?: string) => void;
   onStopScreenShare: () => void;
+  onToggleCamera: () => void;
 }
 
 function formatCallTime(startedAt: number | null, now: number): string {
@@ -67,6 +73,9 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
     isSharingScreen,
     activeScreenStream,
     isLocalScreenPreview,
+    cameraActive,
+    activeCameraStream,
+    isLocalCameraPreview,
     onRefreshPeers,
     onConnectPeer,
     onDisconnectPeer,
@@ -76,6 +85,7 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
     onToggleDeafen,
     onStartScreenShare,
     onStopScreenShare,
+    onToggleCamera,
   }) => {
     const { t } = useI18n();
     const [pickerOpen, setPickerOpen] = useState(false);
@@ -120,7 +130,15 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
           peerLabel={peerDisplayName || t("teammateLabel")}
           isLocalPreview={isLocalScreenPreview}
           onClose={onStopScreenShare}
-        />
+        />        {activeCameraStream && (
+          <div className="absolute top-4 right-4 z-30 w-56 overflow-hidden rounded-2xl border border-white/20 bg-black/80 shadow-2xl">
+            <video autoPlay playsInline muted={isLocalCameraPreview}
+              ref={(element) => { if (element && element.srcObject !== activeCameraStream) element.srcObject = activeCameraStream; }}
+              className="w-full aspect-video object-cover"
+            />
+            <div className="px-3 py-1.5 text-[11px] text-white/80">{isLocalCameraPreview ? username : peerDisplayName || t("teammateLabel")}</div>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto p-6 pb-24 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -421,6 +439,16 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
               </span>
             </button>
 
+            <button
+              type="button"
+              disabled={!voiceActive}
+              onClick={onToggleCamera}
+              title={cameraActive ? "Turn camera off" : "Turn camera on"}
+              className={"h-10 px-3.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-2 transition-colors disabled:opacity-35 disabled:cursor-not-allowed " + (cameraActive ? "bg-studio-accent/20 border-studio-accent text-studio-accent" : "bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-white")}
+            >
+              {cameraActive ? <CameraOff className="w-4 h-4 shrink-0" /> : <Camera className="w-4 h-4 shrink-0" />}
+              <span className="hidden sm:inline">{cameraActive ? "Turn camera off" : "Turn camera on"}</span>
+            </button>
             <button
               type="button"
               disabled={!voiceActive}
