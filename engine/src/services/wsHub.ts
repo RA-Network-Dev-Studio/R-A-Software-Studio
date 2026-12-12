@@ -289,8 +289,10 @@ export class WsHub {
         return msg.pollIntervalMs === undefined || (typeof msg.pollIntervalMs === "number" && Number.isFinite(msg.pollIntervalMs) && msg.pollIntervalMs >= 5000 && msg.pollIntervalMs <= 60000);
       case "CONNECT_PEER":
         return bounded(msg.peerIp, 64) && (msg.peerHostName === undefined || bounded(msg.peerHostName, 255)) && (msg.localDisplayName === undefined || bounded(msg.localDisplayName, 80));
-      case "WATCH_FOLDER":
-        return typeof msg.folderPath === "string" && msg.folderPath.length > 0 && msg.folderPath.length <= 4096;
+      case "WATCH_FOLDER": {
+        const folderPath = msg.folderPath;
+        return typeof folderPath === "string" && folderPath.length > 0 && folderPath.length <= 4096;
+      }
       case "FILE_SYNC_EVENT":
         return ["add", "change", "unlink", "addDir", "unlinkDir"].includes(String(msg.action)) &&
           bounded(msg.relativePath, 4096) && bounded(msg.originHost, 255) &&
