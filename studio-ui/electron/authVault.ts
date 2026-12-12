@@ -489,15 +489,52 @@ export class AuthVaultService {
         return { success: false, error: "INVALID_PROFILE_FILE" };
       }
 
-      await fsp.mkdir(getVaultDir(), { recursive: true });
-      await fsp.writeFile(getVaultPath(), JSON.stringify(parsed, null, 2), "utf-8");
+      await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
+
+      // Stage and parse the imported file before touching the active profile.
+      const vaultPath = getVaultPath();
+      const stagedPath = `${vaultPath}.${crypto.randomBytes(8).toString("hex")}.import.tmp`;
+      const stagedContent = JSON.stringify(parsed, null, 2);
+      await fsp.writeFile(stagedPath, stagedContent, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      const stagedParsed: unknown = JSON.parse(await fsp.readFile(stagedPath, "utf-8"));
+      if (!isValidEncryptedVault(stagedParsed) || stagedParsed.username !== parsed.username) {
+        await fsp.rm(stagedPath, { force: true });
+        return { success: false, error: "INVALID_PROFILE_FILE" };
+      }
+
+      // Keep a recoverable copy of the current profile, then atomically swap.
+      let backupPath: string | undefined;
+      let movedOriginal = false;
+      try {
+        if (fs.existsSync(vaultPath)) {
+          backupPath = `${vaultPath}.backup-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+          await fsp.copyFile(vaultPath, backupPath, fs.constants.COPYFILE_EXCL);
+          await fsp.rename(vaultPath, `${vaultPath}.pre-import.tmp`);
+          movedOriginal = true;
+        }
+
+        const previousPath = `${vaultPath}.pre-import.tmp`;
+        await fsp.rename(stagedPath, vaultPath);
+        if (movedOriginal) await fsp.rm(previousPath, { force: true });
+      } catch (swapError) {
+        await fsp.rm(stagedPath, { force: true }).catch(() => undefined);
+        const previousPath = `${vaultPath}.pre-import.tmp`;
+        if (movedOriginal && fs.existsSync(previousPath) && !fs.existsSync(vaultPath)) {
+          await fsp.rename(previousPath, vaultPath).catch(() => undefined);
+        }
+        if (backupPath && !fs.existsSync(vaultPath) && fs.existsSync(backupPath)) {
+          await fsp.copyFile(backupPath, vaultPath).catch(() => undefined);
+        }
+        throw swapError;
+      }
+
       await clearSessionKey();
       this.activeIdentity = null;
       this.activeKey = null;
       this.failedAttempts = 0;
       this.lockedUntilMs = 0;
 
-      return { success: true, username: parsed.username };
+      return { success: true, username: parsed.username, backupPath };
     } catch {
       return { success: false, error: "INVALID_PROFILE_FILE" };
     }
