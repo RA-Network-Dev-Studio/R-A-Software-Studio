@@ -13,12 +13,12 @@
     "test": "tsx --test src/services/syncEngine.test.ts src/services/wsHub.integration.test.ts"
   },
   "dependencies": {
-    "archiver": "^7.0.1",
+    "archiver": "^8.0.0",
     "chokidar": "^3.6.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/archiver": "^6.0.2",
+    "@types/archiver": "^8.0.0",
     "@types/node": "^20.17.6",
     "@types/ws": "^8.5.13",
     "tsx": "^4.19.2",
