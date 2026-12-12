@@ -326,6 +326,20 @@ export class SyncEngine extends EventEmitter {
         }
         const incomingHash = actualHash;
 
+        // Never silently overwrite a local edit made while the peer was offline.
+        const knownLocalHash = this.knownFileHashes.get(payload.relativePath);
+        if (knownLocalHash && knownLocalHash !== incomingHash) {
+          this.emit("syncConflict", {
+            relativePath: payload.relativePath,
+            localHash: knownLocalHash,
+            remoteHash: incomingHash,
+            originHost: payload.originHost,
+            detectedAt: Date.now(),
+          });
+          logger.warn("SyncEngine", `Conflict detected; preserved local file: ${payload.relativePath}`);
+          return false;
+        }
+
         // Skip redundant disk write if file already matches incoming hash
         if (this.knownFileHashes.get(payload.relativePath) === incomingHash) {
           logger.debug("SyncEngine", `Remote hash already present for ${payload.relativePath}`);
