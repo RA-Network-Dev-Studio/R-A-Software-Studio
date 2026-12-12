@@ -24,6 +24,13 @@ export const LiveSyncView: React.FC<LiveSyncViewProps> = React.memo(
 
         <div className="rounded-xl border border-studio-accent/25 bg-studio-accent/5 px-4 py-3 text-[12px] leading-relaxed text-studio-muted">
           <span className="font-semibold text-studio-text">{t("syncGuideTitle")}</span> {t("syncGuideBody")}
+          <ol className="mt-2 ml-4 list-decimal space-y-1 text-[11.5px]">
+            <li>Choose <strong>Mount Folder</strong> and select the local project/repository folder you want to monitor.</li>
+            <li>Keep R&A Studio running while you edit files. New file activity appears in the live feed below.</li>
+            <li>Use <strong>Save Snapshot</strong> to create a ZIP backup of the current watched folder.</li>
+            <li>Check the activity path and origin host to identify which teammate/device made a change.</li>
+          </ol>
+          <p className="mt-2 text-[11px] text-studio-subtle">Live Sync monitors the folder on this computer; it does not replace Git commits or remote backups.</p>
         </div>
 
         {/* Repository Mount & Snapshot Bar */}
