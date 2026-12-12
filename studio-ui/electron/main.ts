@@ -176,14 +176,17 @@ function registerIpcHandlers(): void {
     return authVault.exportEncryptedProfile(result.filePath);
   });
 
-  secureHandle("auth:import", async () => {
+  secureHandle("auth:import", async (_event, payload: { password: string }) => {
     const result = await dialog.showOpenDialog({
       title: "Import Encrypted R&A Studio Profile",
       properties: ["openFile"],
       filters: [{ name: "R&A Studio Encrypted Profile", extensions: ["rastudio"] }],
     });
     if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
-    return authVault.importEncryptedProfile(result.filePaths[0]);
+    if (!payload || typeof payload.password !== "string" || payload.password.length < 1 || payload.password.length > 1024) {
+      return { success: false, error: "PASSWORD_REQUIRED" };
+    }
+    return authVault.importEncryptedProfile(result.filePaths[0], payload.password);
   });
 
   secureHandle("dialog:select-image", async () => {
