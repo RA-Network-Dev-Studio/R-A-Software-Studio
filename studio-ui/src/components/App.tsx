@@ -372,6 +372,9 @@ const StudioShell: React.FC = () => {
               isSharingScreen={studio.rtc.isSharingScreen}
               activeScreenStream={activeScreenStream}
               isLocalScreenPreview={isLocalScreenPreview}
+              cameraActive={studio.rtc.cameraActive}
+              activeCameraStream={studio.rtc.remoteCameraStream || studio.rtc.localCameraPreview}
+              isLocalCameraPreview={!studio.rtc.remoteCameraStream && Boolean(studio.rtc.localCameraPreview)}
               onRefreshPeers={studio.refreshPeers}
               onConnectPeer={(peer) => {
                 studio.connectPeer(peer);
@@ -387,6 +390,7 @@ const StudioShell: React.FC = () => {
               onToggleDeafen={studio.rtc.toggleDeafen}
               onStartScreenShare={(sourceId) => void studio.rtc.startScreenShare(sourceId)}
               onStopScreenShare={studio.rtc.stopScreenShare}
+              onToggleCamera={() => void (studio.rtc.cameraActive ? studio.rtc.stopCamera() : studio.rtc.startCamera())}
             />
           </motion.div>
 
