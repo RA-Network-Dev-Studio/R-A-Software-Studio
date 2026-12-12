@@ -22,6 +22,13 @@ export const SnapshotsTimelineView: React.FC<SnapshotsTimelineViewProps> = React
   ({ watchedFolder, snapshots, onCreateSnapshot, onUpdateNote, onRestoreVersion }) => {
     const { language, t } = useI18n();
     const [newNote, setNewNote] = useState("");
+    const [search, setSearch] = useState("");
+    const query = search.trim().toLocaleLowerCase(language);
+    const visibleSnapshots = query
+      ? snapshots.filter(({ fileName, note, author }) =>
+          [fileName, note, author].some((value) => value?.toLocaleLowerCase(language).includes(query))
+        )
+      : snapshots;
 
     const handleCreate = (e: React.FormEvent) => {
       e.preventDefault();
@@ -61,6 +68,19 @@ export const SnapshotsTimelineView: React.FC<SnapshotsTimelineViewProps> = React
           </button>
         </form>
 
+        {snapshots.length > 0 && (
+          <label className="block">
+            <span className="sr-only">{t("timelineSearch")}</span>
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t("timelineSearch")}
+              className="w-full h-10 px-3.5 rounded-xl glass-card text-[13px] text-studio-text outline-none focus:border-studio-accent"
+            />
+          </label>
+        )}
+
         {/* Timeline List */}
         {snapshots.length === 0 ? (
           <div className="py-16 rounded-2xl glass-panel text-center space-y-2">
@@ -72,9 +92,13 @@ export const SnapshotsTimelineView: React.FC<SnapshotsTimelineViewProps> = React
               {t("timelineEmptyDesc")}
             </p>
           </div>
+        ) : visibleSnapshots.length === 0 ? (
+          <p role="status" className="py-10 rounded-2xl glass-panel text-center text-[13px] text-studio-muted">
+            {t("timelineNoSearchResults")}
+          </p>
         ) : (
           <div className="space-y-3">
-            {snapshots.map((snap) => (
+            {visibleSnapshots.map((snap) => (
               <div
                 key={snap.id}
                 className="p-4 rounded-2xl glass-panel flex flex-col md:flex-row md:items-center justify-between gap-4"
