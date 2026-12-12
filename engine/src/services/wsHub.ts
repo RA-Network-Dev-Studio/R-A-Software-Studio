@@ -48,7 +48,9 @@ export class WsHub {
     this.localUiToken = process.env.ENGINE_LOCAL_TOKEN ?? "";
     this.outboxLoad = this.loadOutbox();
     this.syncEngine.on("syncConflict", (conflict: { relativePath: string; localHash: string; remoteHash: string; originHost: string; detectedAt: number }) => {
-      this.broadcastToUi({ type: "SYNC_CONFLICT_EVENT", ...conflict, timestamp: Date.now() });
+      const event: EngineMessage = { type: "SYNC_CONFLICT_EVENT", ...conflict, timestamp: Date.now() };
+      this.broadcastToUi(event);
+      this.sendToPeer(event);
     });
 
     this.syncEngine.on("localChange", (payload: FileSyncPayload) => {
@@ -289,6 +291,8 @@ export class WsHub {
     switch (msg.type) {
       case "SYNC_ACK":
         return bounded(msg.syncId, 128);
+      case "SYNC_CONFLICT_EVENT":
+        return bounded(msg.relativePath, 4096) && bounded(msg.localHash, 64) && bounded(msg.remoteHash, 64) && bounded(msg.originHost, 255) && typeof msg.detectedAt === "number";
       case "PING":
       case "PONG":
       case "PEER_LIST_REQUEST":
@@ -606,7 +610,7 @@ export class WsHub {
 
     if (msg.type === "FILE_SYNC_EVENT") {
       const applied = await this.syncEngine.applyRemoteChange(msg);
-      if (msg.syncId) this.sendJson(sender, { type: "SYNC_ACK", syncId: msg.syncId, timestamp: Date.now() });
+      if (applied && msg.syncId) this.sendJson(sender, { type: "SYNC_ACK", syncId: msg.syncId, timestamp: Date.now() });
       if (applied) {
         this.broadcastToUi({
           ...msg,
@@ -620,7 +624,8 @@ export class WsHub {
       msg.type === "WEBRTC_SIGNAL" ||
       msg.type === "BOARD_SYNC" ||
       msg.type === "VAULT_SYNC" ||
-      msg.type === "CHAT_MESSAGE"
+      msg.type === "CHAT_MESSAGE" ||
+      msg.type === "SYNC_CONFLICT_EVENT"
     ) {
       this.broadcastToUi(msg);
       return;
@@ -640,8 +645,7 @@ export class WsHub {
     };
 
     this.pendingFileEvents.set(message.syncId!, message);
-    void this.persistOutbox();
-    this.sendToPeer(message);
+    void this.persistOutbox().then(() => this.sendToPeer(message));
     // Notify local UI (without sending heavy base64 payload to UI feed)
     this.broadcastToUi({
       ...message,
