@@ -28,8 +28,8 @@ export interface InstallResult {
   error?: string;
 }
 
-const APP_DISPLAY_NAME = "R&A Studio Alpha 1.0.0";
-const APP_VERSION = "1.0.0-alpha.1";
+const APP_DISPLAY_NAME = "R&A Studio 1.0.0-alpha.3";
+const APP_VERSION = "1.0.0-alpha.3";
 const PUBLISHER = "RA-Studio";
 const UNINSTALL_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio";
 const RUN_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -304,7 +304,7 @@ export async function runWindowsInstallation(
     emit({
       percent: 100,
       stage: "Installation complete",
-      logLine: `[DONE] R&A Studio Alpha 1.0.0 installed cleanly (${(totalBytes / (1024 * 1024)).toFixed(1)} MB).`,
+      logLine: `[DONE] R&A Studio 1.0.0-alpha.3 installed cleanly (${(totalBytes / (1024 * 1024)).toFixed(1)} MB).`,
     });
 
     return {

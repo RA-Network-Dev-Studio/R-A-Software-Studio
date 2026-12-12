@@ -1,4 +1,4 @@
-# Native Windows NSIS Installer Configuration -> RA-Studio-Alpha-1.0.0-setup.exe
+# Native Windows NSIS Installer Configuration -> RA-Studio-${version}-setup.exe
 # Run with cwd: /studio-ui
 appId: com.rastudio.desktop
 productName: RA-Studio
@@ -28,7 +28,7 @@ win:
       arch:
         - x64
   icon: assets/icon.ico
-  artifactName: RA-Studio-Alpha-1.0.0-setup.exe
+  artifactName: RA-Studio-${version}-setup.exe
 
 nsis:
   oneClick: false
@@ -37,7 +37,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: R&A Studio
-  uninstallDisplayName: R&A Studio Alpha 1.0.0
+  uninstallDisplayName: R&A Studio 1.0.0-alpha.3
   deleteAppDataOnUninstall: false
   runAfterFinish: true
   license: assets/LICENSE.txt

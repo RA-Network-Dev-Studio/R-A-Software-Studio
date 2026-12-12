@@ -8,7 +8,7 @@ import { DesktopNotificationPayload, DesktopNotificationWindow } from "./notific
 import { EngineSidecar } from "./sidecar";
 import { CustomStudioTray } from "./trayWindow";
 
-const APP_DISPLAY_VERSION = "Alpha 1.0.0";
+const APP_DISPLAY_VERSION = "1.0.0-alpha.3";
 if (process.platform === "win32") {
   app.setAppUserModelId("com.rastudio.desktop");
 }

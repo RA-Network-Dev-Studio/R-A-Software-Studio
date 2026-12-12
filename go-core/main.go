@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	coreVersion     = "1.0.0-alpha.1"
+	coreVersion     = "1.0.0-alpha.3"
 	defaultCoreAddr = "127.0.0.1:8766"
 )
 

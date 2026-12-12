@@ -2,7 +2,7 @@ import { Language } from "../i18n/translations";
 import { NotificationSoundPreset } from "../utils/sound";
 
 export const STUDIO_NAME = "R&A Studio";
-export const STUDIO_VERSION = "Alpha 1.0.0";
+export const STUDIO_VERSION = "1.0.0-alpha.3";
 
 export type ThemeMode = "dark" | "system" | "light";
 export type NavCategory =

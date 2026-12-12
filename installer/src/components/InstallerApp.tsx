@@ -96,7 +96,7 @@ export const InstallerApp: React.FC = () => {
               R&amp;A Software Studio
             </span>
             <span className="font-mono text-[9.5px] tracking-wider uppercase px-1.5 py-0.5 rounded bg-[#5B9BD5]/15 border border-[#5B9BD5]/35 text-[#7BB3E8]">
-              ALPHA 1.0.0
+              1.0.0-alpha.3
             </span>
           </div>
 

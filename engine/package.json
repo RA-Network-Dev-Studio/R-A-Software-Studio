@@ -1,6 +1,6 @@
 {
   "name": "@ra-studio/engine",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0-alpha.3",
   "description": "Local P2P backend, Tailscale discovery, WebSocket signaling hub, and real-time repository sync engine for Tailscale Studio.",
   "main": "dist/index.js",
   "scripts": {

@@ -56,7 +56,7 @@ function createInstallerWindow(): void {
     transparent: true,
     backgroundColor: "#00000000",
     center: true,
-    title: "TailStudio Alpha 1.0.0 — Installer",
+    title: "TailStudio 1.0.0-alpha.3 — Installer",
     webPreferences: {
       preload: PRELOAD_PATH,
       contextIsolation: true,

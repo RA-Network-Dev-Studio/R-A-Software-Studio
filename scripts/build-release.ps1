@@ -1,8 +1,9 @@
 $ErrorActionPreference = "Stop"
-Write-Host "Starting Tailscale Studio Alpha 1.0.0 Dual Windows Build..." -ForegroundColor Cyan
 
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+$releaseVersion = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version
+Write-Host "Starting R&A Studio v$releaseVersion Windows build..." -ForegroundColor Cyan
 
 if (-not (Test-Path "$root\node_modules")) {
     npm install
@@ -18,4 +19,5 @@ if (-not (Test-Path "$root\installer\node_modules")) {
 }
 
 node "$root\scripts\build-release.mjs"
-Write-Host "Done! Artifacts ready in release\Alpha-1.0.0\" -ForegroundColor Green
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "Done! Artifacts ready in release/v$releaseVersion/" -ForegroundColor Green

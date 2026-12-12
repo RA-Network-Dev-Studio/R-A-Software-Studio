@@ -1,4 +1,4 @@
-R&A SOFTWARE STUDIO — END-USER LICENSE AGREEMENT (ALPHA 1.0.0)
+R&A SOFTWARE STUDIO — END-USER LICENSE AGREEMENT (1.0.0-alpha.3)
 ================================================================
 
 Copyright (c) 2026 R&A Software Studio. All rights reserved.
@@ -15,7 +15,7 @@ Copyright (c) 2026 R&A Software Studio. All rights reserved.
    uploaded to third-party cloud servers by R&A Software Studio.
 
 3. ALPHA RELEASE DISCLAIMER
-   This build is an Alpha pre-release (Alpha 1.0.0) provided "AS IS",
+   This build is an Alpha pre-release (1.0.0-alpha.3) provided "AS IS",
    without warranty of any kind, express or implied. Always maintain
    standard Git backups of your source repositories.
 

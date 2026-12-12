@@ -3,7 +3,7 @@ export type Language = "he" | "en";
 export const TRANSLATIONS = {
   en: {
     appName: "R&A Studio",
-    version: "ALPHA 1.0.0",
+    version: "1.0.0-alpha.3",
     searchPlaceholder: "Search files, tasks, settings, actions...",
     searchHint: "Ctrl+K",
     searchNoResults: "No matching items found.",
@@ -330,7 +330,7 @@ export const TRANSLATIONS = {
   },
   he: {
     appName: "R&A Studio",
-    version: "ALPHA 1.0.0",
+    version: "1.0.0-alpha.3",
     searchPlaceholder: "חפש קבצים, משימות, הגדרות ופעולות...",
     searchHint: "Ctrl+K",
     searchNoResults: "לא נמצאו תוצאות תואמות.",

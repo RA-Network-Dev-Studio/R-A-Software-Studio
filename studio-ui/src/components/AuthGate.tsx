@@ -189,7 +189,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               R&amp;A Software Studio
             </span>
             <span className="font-mono text-[9.5px] font-semibold tracking-widest uppercase px-2 py-0.5 rounded-md bg-[#5B9BD5]/12 border border-[#5B9BD5]/30 text-[#7BB3E8]">
-              ALPHA 1.0.0
+              1.0.0-alpha.3
             </span>
           </div>
         </div>

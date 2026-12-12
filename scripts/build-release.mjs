@@ -12,7 +12,10 @@ const GO_CORE_DIR = path.join(ROOT_DIR, "go-core");
 const ENGINE_DIR = path.join(ROOT_DIR, "engine");
 const STUDIO_UI_DIR = path.join(ROOT_DIR, "studio-ui");
 const INSTALLER_DIR = path.join(ROOT_DIR, "installer");
-const RELEASE_DIR = path.join(ROOT_DIR, "release", "Alpha-1.0.0");
+const { version } = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf-8"));
+const RELEASE_DIR = path.join(ROOT_DIR, "release", `v${version}`);
+const SETUP_NAME = `RA-Studio-${version}-setup.exe`;
+const PORTABLE_NAME = `RA-Studio-${version}-installer.exe`;
 
 const NPM_CMD = process.platform === "win32" ? "npm.cmd" : "npm";
 const NPX_CMD = process.platform === "win32" ? "npx.cmd" : "npx";
@@ -95,17 +98,17 @@ async function main() {
   // 3. Compile /studio-ui (React + Vite + Electron Main)
   runStep("3/6 Building /studio-ui frontend & Electron main", NPM_CMD, ["run", "build"], STUDIO_UI_DIR);
 
-  // 4. Build Native Windows NSIS Setup (RA-Studio-Alpha-1.0.0-setup.exe) + win-unpacked directory
+  // 4. Build Native Windows NSIS Setup + win-unpacked directory
   const setupConfig = path.join(INSTALLER_DIR, "electron-builder.setup.yml");
   runStep(
-    "4/6 Packaging Native Windows NSIS installer (RA-Studio-Alpha-1.0.0-setup.exe)",
+    "4/6 Packaging Native Windows NSIS installer",
     NPX_CMD,
-    ["electron-builder", "--win", "nsis", "--config", setupConfig],
+    ["electron-builder", "--win", "nsis", "--config", setupConfig, "--publish", "never"],
     STUDIO_UI_DIR
   );
 
-  const setupSource = path.join(STUDIO_UI_DIR, "dist-release", "RA-Studio-Alpha-1.0.0-setup.exe");
-  const setupDest = path.join(RELEASE_DIR, "RA-Studio-Alpha-1.0.0-setup.exe");
+  const setupSource = path.join(STUDIO_UI_DIR, "dist-release", SETUP_NAME);
+  const setupDest = path.join(RELEASE_DIR, SETUP_NAME);
   if (!fs.existsSync(setupSource)) {
     throw new Error(`Expected NSIS setup at ${setupSource}`);
   }
@@ -121,26 +124,26 @@ async function main() {
   console.log(`\n[Release] 5/6 Archiving unpacked Studio + Engine + Go Core into payload.zip...`);
   await zipDirectory(unpackedDir, payloadZipPath);
 
-  // 6. Build Custom Animated Installer (RA-Studio-Alpha-1.0.0-installer.exe)
+  // 6. Build Custom Animated Installer
   runStep("6a/6 Compiling Custom Installer UI (/installer)", NPM_CMD, ["run", "build"], INSTALLER_DIR);
 
   const installerConfig = path.join(INSTALLER_DIR, "electron-builder.installer.yml");
   runStep(
     "6b/6 Packaging Custom Animated Portable Installer (RA-Studio-Alpha-1.0.0-installer.exe)",
     NPX_CMD,
-    ["electron-builder", "--win", "portable", "--config", installerConfig],
+    ["electron-builder", "--win", "portable", "--config", installerConfig, "--publish", "never"],
     INSTALLER_DIR
   );
 
-  const customSource = path.join(INSTALLER_DIR, "dist-release", "RA-Studio-Alpha-1.0.0-installer.exe");
-  const customDest = path.join(RELEASE_DIR, "RA-Studio-Alpha-1.0.0-installer.exe");
+  const customSource = path.join(INSTALLER_DIR, "dist-release", PORTABLE_NAME);
+  const customDest = path.join(RELEASE_DIR, PORTABLE_NAME);
   if (!fs.existsSync(customSource)) {
     throw new Error(`Expected custom installer at ${customSource}`);
   }
   fs.copyFileSync(customSource, customDest);
 
   console.log(`\n============================================================`);
-  console.log(`[Release] DUAL WINDOWS BUILD COMPLETE (Alpha 1.0.0)`);
+  console.log(`[Release] DUAL WINDOWS BUILD COMPLETE (${version})`);
   console.log(`  1. Native NSIS Setup:     ${setupDest}`);
   console.log(`  2. Custom Studio Setup:   ${customDest}`);
   console.log(`============================================================\n`);

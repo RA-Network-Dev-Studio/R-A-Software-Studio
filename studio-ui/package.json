@@ -1,8 +1,8 @@
 {
   "name": "ra-studio-ui",
-  "version": "1.0.0-alpha.1",
-  "displayVersion": "Alpha 1.0.0",
-  "description": "R&A Studio Alpha 1.0.0 — Collaborative P2P Desktop Studio over Tailscale",
+  "version": "1.0.0-alpha.3",
+  "displayVersion": "1.0.0-alpha.3",
+  "description": "R&A Studio 1.0.0-alpha.3 — Collaborative P2P Desktop Studio over Tailscale",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",

@@ -1,8 +1,8 @@
 {
   "name": "tailscale-studio-monorepo",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0-alpha.3",
   "private": true,
-  "description": "Tailscale Studio Alpha 1.0.0 — Monorepo & Dual Windows Release Pipeline",
+  "description": "Tailscale Studio 1.0.0-alpha.3 — Monorepo & Dual Windows Release Pipeline",
   "scripts": {
     "install:all": "npm --prefix engine install && npm --prefix studio-ui install && npm --prefix installer install",
     "build:engine": "npm --prefix engine run build:exe",

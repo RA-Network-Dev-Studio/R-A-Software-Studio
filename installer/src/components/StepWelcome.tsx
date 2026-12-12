@@ -50,7 +50,7 @@ export const StepWelcome: React.FC<StepWelcomeProps> = ({
               R&amp;A Software Studio
             </h1>
             <span className="font-mono text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded-md bg-[#5B9BD5]/15 border border-[#5B9BD5]/35 text-[#7BB3E8]">
-              ALPHA 1.0.0
+              1.0.0-alpha.3
             </span>
           </div>
           <p className="text-[13.5px] text-[#96A2B2] max-w-md mx-auto leading-relaxed">

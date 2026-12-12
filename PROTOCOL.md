@@ -1,4 +1,4 @@
-# Tailscale Studio — Wire Protocol Specification (Alpha 1.0.0)
+# Tailscale Studio — Wire Protocol Specification (1.0.0-alpha.3)
 
 All communication between `/studio-ui` (local Electron renderer & tray), `/engine` (local Node.js sidecar), and a remote peer's `/engine` occurs over **WebSockets on port `8765`** using UTF-8 JSON frames.
 
@@ -28,7 +28,7 @@ interface BaseMessage {
 ## Message Types
 
 ### 1. Discovery & Peer Session
-- `ENGINE_HELLO` (Engine -> UI): `{ type: "ENGINE_HELLO", version: "Alpha 1.0.0", port: 8765, self: PeerInfo | null, watchedFolder: string | null, connectedPeer: PeerInfo | null, timestamp }`
+- `ENGINE_HELLO` (Engine -> UI): `{ type: "ENGINE_HELLO", version: "1.0.0-alpha.3", port: 8765, self: PeerInfo | null, watchedFolder: string | null, connectedPeer: PeerInfo | null, timestamp }`
 - `PEER_LIST_REQUEST` (UI -> Engine): `{ type: "PEER_LIST_REQUEST", timestamp }`
 - `PEER_LIST_RESPONSE` (Engine -> UI): `{ type: "PEER_LIST_RESPONSE", self: PeerInfo | null, peers: PeerInfo[], error?: string, timestamp }`
 - `CONNECT_PEER` (UI -> Engine): `{ type: "CONNECT_PEER", peerIp: string, peerHostName?: string, timestamp }`

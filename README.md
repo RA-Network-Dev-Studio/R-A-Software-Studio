@@ -100,14 +100,14 @@ Run the unified release pipeline from the repository root (ensure the directory 
 npm run build:release
 ```
 
-The build outputs two standalone Windows installers under `release/Alpha-1.0.0/`:
+The build outputs two standalone Windows installers under `release/v1.0.0-alpha.3/`:
 
 | Artifact | Description |
 | :--- | :--- |
-| `RA-Studio-Alpha-1.0.0-setup.exe` | Native Windows NSIS wizard for fast, lightweight installation |
-| `RA-Studio-Alpha-1.0.0-installer.exe` | Custom animated Electron installer with R&A Studio visual styling |
+| `RA-Studio-1.0.0-alpha.3-setup.exe` | Native Windows NSIS wizard for fast, lightweight installation |
+| `RA-Studio-1.0.0-alpha.3-installer.exe` | Custom animated Electron installer with R&A Studio visual styling |
 
-Upload both executables directly as assets to a new **GitHub Release** tagged `v1.0.0-alpha.1`.
+Upload both executables directly as assets to a new **GitHub Release** tagged `v1.0.0-alpha.3`.
 
 ## Documentation
 
