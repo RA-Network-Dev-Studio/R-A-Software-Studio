@@ -72,11 +72,10 @@ async function main() {
     shell: false,
   });
   if (goCheck.status === 0) {
-    runStep("1a/6 Tidying /go-core Go modules", GO_CMD, ["mod", "tidy"], GO_CORE_DIR);
     runStep(
-      "1b/6 Building Go Core Sidecar (ra-core.exe)",
+      "1/6 Building Go Core Sidecar (ra-core.exe)",
       GO_CMD,
-      ["build", "-ldflags=-s -w -H=windowsgui", "-o", "bin/ra-core.exe", "."],
+      ["build", "-mod=readonly", "-ldflags=-s -w -H=windowsgui", "-o", "bin/ra-core.exe", "."],
       GO_CORE_DIR
     );
   } else {

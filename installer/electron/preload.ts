@@ -11,8 +11,7 @@ const installerBridge = {
     createDesktopShortcut: boolean;
     launchOnStartup: boolean;
   }) => ipcRenderer.invoke("installer:start", options),
-  launchStudioAndQuit: (executablePath: string): void =>
-    ipcRenderer.send("installer:launch-and-quit", executablePath),
+  launchStudioAndQuit: (): Promise<boolean> => ipcRenderer.invoke("installer:launch-and-quit"),
   minimizeWindow: (): void => ipcRenderer.send("installer:minimize"),
   closeWindow: (): void => ipcRenderer.send("installer:close"),
   onProgress: (

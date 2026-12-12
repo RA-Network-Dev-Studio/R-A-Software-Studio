@@ -64,16 +64,14 @@ export const InstallerApp: React.FC = () => {
     setLogs([]);
     setStage("Installing R&A Software Studio...");
 
-    const result = await window.installerBridge?.startInstall({
-      targetDir,
-      createDesktopShortcut,
-      launchOnStartup,
-    });
-
-    if (result) {
+    try {
+      const result = await window.installerBridge?.startInstall({ targetDir, createDesktopShortcut, launchOnStartup });
+      if (!result) throw new Error("Installer connection is unavailable.");
       setInstallResult(result);
-      setStep("complete");
+    } catch (error) {
+      setInstallResult({ success: false, targetDir, error: error instanceof Error ? error.message : "Installation failed." });
     }
+    setStep("complete");
   };
 
   const currentIdx = STEPS.indexOf(step);
@@ -179,11 +177,7 @@ export const InstallerApp: React.FC = () => {
               <StepComplete
                 key="complete"
                 result={installResult}
-                onLaunch={() => {
-                  if (installResult.executablePath) {
-                    window.installerBridge?.launchStudioAndQuit(installResult.executablePath);
-                  }
-                }}
+                onLaunch={async () => (await window.installerBridge?.launchStudioAndQuit()) ?? false}
                 onClose={() => window.installerBridge?.closeWindow()}
               />
             )}

@@ -30,7 +30,7 @@ export interface InstallerBridgeAPI {
     createDesktopShortcut: boolean;
     launchOnStartup: boolean;
   }) => Promise<InstallResult>;
-  launchStudioAndQuit: (executablePath: string) => void;
+  launchStudioAndQuit: () => Promise<boolean>;
   minimizeWindow: () => void;
   closeWindow: () => void;
   onProgress: (callback: (evt: InstallProgressEvent) => void) => () => void;
