@@ -481,7 +481,7 @@ export class AuthVaultService {
 
   public async importEncryptedProfile(
     sourceFilePath: string
-  ): Promise<{ success: boolean; username?: string; error?: string }> {
+  ): Promise<{ success: boolean; username?: string; backupPath?: string; error?: string }> {
     try {
       const raw = await fsp.readFile(sourceFilePath, "utf-8");
       const parsed: unknown = JSON.parse(raw);
