@@ -34,7 +34,7 @@ jobs:
       - run: npm run build
       - name: Check backups and startup
         if: matrix.project == 'engine'
-        run: node --test tests/snapshots.test.cjs tests/startup.test.cjs
+        run: node --test tests/snapshots.test.cjs tests/startup.test.cjs tests/outbox.test.cjs
       - name: Check Roy’s sync and WebSocket regressions on the combined branch
         if: github.ref_name == 'test/combined-alpha-media-recovery' && matrix.project == 'engine'
         run: npm test

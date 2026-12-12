@@ -1,4 +1,4 @@
-export const ENGINE_VERSION = "Alpha 1.0.0";
+export const ENGINE_VERSION = "1.0.0-alpha.3";
 export const DEFAULT_ENGINE_PORT = 8765;
 
 export interface PeerInfo {
@@ -42,6 +42,7 @@ export interface BoardCardPayload {
 
 export type EngineMessage =
   | { type: "SYNC_ACK"; syncId: string; timestamp: number }
+  | { type: "SYNC_READY"; timestamp: number }
   | { type: "SYNC_CONFLICT_EVENT"; relativePath: string; localHash: string; remoteHash: string; originHost: string; detectedAt: number; timestamp: number }
   | {
       type: "ENGINE_HELLO";

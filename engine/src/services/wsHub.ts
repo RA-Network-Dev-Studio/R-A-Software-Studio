@@ -17,6 +17,14 @@ import { SnapshotService } from "./snapshotService";
 import { SyncEngine } from "./syncEngine";
 import { TailscaleDiscovery } from "./tailscaleDiscovery";
 
+type FileSyncMessage = Extract<EngineMessage, { type: "FILE_SYNC_EVENT" }>;
+
+interface ScopedFileEvent {
+  workspace: string;
+  peerId: string;
+  message: FileSyncMessage;
+}
+
 export class WsHub {
   private readonly port: number;
   private readonly localUiToken: string;
@@ -31,8 +39,9 @@ export class WsHub {
   private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
   private peerSocket: WebSocket | null = null;
   private connectedPeer: PeerInfo | null = null;
-  private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox.json");
-  private readonly pendingFileEvents = new Map<string, EngineMessage>();
+  private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox-v2.json");
+  private readonly pendingFileEvents = new Map<string, ScopedFileEvent>();
+  private readonly lastPeerByWorkspace = new Map<string, string>();
   private outboxLoad: Promise<void> | null = null;
   private outboxWriteQueue: Promise<void> = Promise.resolve();
 
@@ -316,6 +325,8 @@ export class WsHub {
     switch (msg.type) {
       case "SYNC_ACK":
         return bounded(msg.syncId, 128);
+      case "SYNC_READY":
+        return true;
       case "SYNC_CONFLICT_EVENT":
         return bounded(msg.relativePath, 4096) && bounded(msg.localHash, 64) && bounded(msg.remoteHash, 64) && bounded(msg.originHost, 255) && typeof msg.detectedAt === "number";
       case "PING":
@@ -425,7 +436,9 @@ export class WsHub {
 
       case "WATCH_FOLDER": {
         try {
+          await this.outboxLoad;
           await this.syncEngine.startWatching(msg.folderPath);
+          this.resumeWorkspaceOutbox();
           this.broadcastToUi({
             type: "WATCH_STATUS",
             active: true,
@@ -570,7 +583,7 @@ export class WsHub {
       timestamp: Date.now(),
     });
 
-    void this.replayOutbox(socket);
+    this.resumeWorkspaceOutbox();
 
     socket.on("message", (raw) => {
       void this.handlePeerMessage(raw.toString(), socket);
@@ -630,10 +643,15 @@ export class WsHub {
       return;
     }
 
+    if (msg.type === "SYNC_READY") {
+      await this.replayOutbox(sender);
+      return;
+    }
+
     if (msg.type === "SYNC_ACK") {
       const pending = this.pendingFileEvents.get(msg.syncId);
-      if (pending?.type !== "FILE_SYNC_EVENT") return;
-      this.syncEngine.acknowledgeLocalChange(pending);
+      if (!pending || !this.matchesActiveWorkspace(pending, sender)) return;
+      this.syncEngine.acknowledgeLocalChange(pending.message);
       this.pendingFileEvents.delete(msg.syncId);
       await this.persistOutbox();
       return;
@@ -668,15 +686,23 @@ export class WsHub {
   }
 
   private handleLocalFileChange(payload: FileSyncPayload): void {
-    const message: EngineMessage = {
+    const message: FileSyncMessage = {
       type: "FILE_SYNC_EVENT",
       ...payload,
       syncId: crypto.randomUUID(),
       direction: "outbound",
     };
 
-    this.pendingFileEvents.set(message.syncId!, message);
-    void this.persistOutbox().then(() => this.sendToPeer(message));
+    const workspace = this.syncEngine.getWatchedFolder();
+    const peerId = workspace ? this.lastPeerByWorkspace.get(workspace) : undefined;
+    if (workspace && peerId && message.syncId) {
+      const entry = { workspace, peerId, message };
+      this.pendingFileEvents.set(message.syncId, entry);
+      void this.persistOutbox().then(() => {
+        const socket = this.peerSocket;
+        if (socket && this.matchesActiveWorkspace(entry, socket)) this.sendJson(socket, message);
+      });
+    }
     // Notify local UI (without sending heavy base64 payload to UI feed)
     this.broadcastToUi({
       ...message,
@@ -688,10 +714,25 @@ export class WsHub {
     try {
       const raw = await fsp.readFile(this.outboxPath, "utf-8");
       const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) for (const item of parsed) {
-        if (item && typeof item === "object" && (item as EngineMessage).type === "FILE_SYNC_EVENT" && typeof (item as { syncId?: unknown }).syncId === "string") {
-          this.pendingFileEvents.set((item as { syncId: string }).syncId, item as EngineMessage);
+      if (!parsed || typeof parsed !== "object") return;
+      const state = parsed as { workspaces?: unknown; events?: unknown };
+      if (Array.isArray(state.workspaces)) {
+        for (const binding of state.workspaces) {
+          if (!Array.isArray(binding)) continue;
+          const [workspace, peerId] = binding;
+          if (typeof workspace === "string" && path.isAbsolute(workspace) && typeof peerId === "string" && peerId &&
+              !this.lastPeerByWorkspace.has(workspace)) this.lastPeerByWorkspace.set(workspace, peerId);
         }
+      }
+      if (!Array.isArray(state.events)) return;
+      for (const item of state.events) {
+        if (!item || typeof item !== "object") continue;
+        const entry = item as Partial<ScopedFileEvent>;
+        if (typeof entry.workspace !== "string" || !path.isAbsolute(entry.workspace) ||
+            typeof entry.peerId !== "string" || !entry.peerId ||
+            entry.message?.type !== "FILE_SYNC_EVENT" || typeof entry.message.syncId !== "string") continue;
+        const { workspace, peerId, message } = entry as ScopedFileEvent;
+        this.pendingFileEvents.set(entry.message.syncId, { workspace, peerId, message });
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") logger.warn("WsHub", "Could not load sync outbox", error);
@@ -704,7 +745,8 @@ export class WsHub {
       const temp = this.outboxPath + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
       try {
         await fsp.mkdir(path.dirname(this.outboxPath), { recursive: true });
-        await fsp.writeFile(temp, JSON.stringify([...this.pendingFileEvents.values()]), { mode: 0o600, flag: "wx" });
+        const data = { workspaces: [...this.lastPeerByWorkspace], events: [...this.pendingFileEvents.values()] };
+        await fsp.writeFile(temp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
         await fsp.rename(temp, this.outboxPath);
       } catch (error) {
         await fsp.rm(temp, { force: true }).catch(() => undefined);
@@ -714,12 +756,29 @@ export class WsHub {
     await this.outboxWriteQueue;
   }
 
+  private matchesActiveWorkspace(entry: ScopedFileEvent, socket: WebSocket): boolean {
+    return socket === this.peerSocket && socket.readyState === WebSocket.OPEN &&
+      entry.peerId === this.connectedPeer?.id && entry.workspace === this.syncEngine.getWatchedFolder();
+  }
+
+  private resumeWorkspaceOutbox(): void {
+    const workspace = this.syncEngine.getWatchedFolder();
+    const peerId = this.connectedPeer?.id;
+    const socket = this.peerSocket;
+    if (!workspace || !peerId || !socket) return;
+    if (this.lastPeerByWorkspace.get(workspace) !== peerId) {
+      this.lastPeerByWorkspace.set(workspace, peerId);
+      void this.persistOutbox();
+    }
+    this.sendJson(socket, { type: "SYNC_READY", timestamp: Date.now() });
+    void this.replayOutbox(socket);
+  }
+
   private async replayOutbox(socket: WebSocket): Promise<void> {
     await this.outboxLoad;
-    if (socket !== this.peerSocket || socket.readyState !== WebSocket.OPEN) return;
-    for (const message of this.pendingFileEvents.values()) {
-      if (socket !== this.peerSocket || socket.readyState !== WebSocket.OPEN) break;
-      this.sendJson(socket, message);
+    await this.outboxWriteQueue;
+    for (const entry of this.pendingFileEvents.values()) {
+      if (this.matchesActiveWorkspace(entry, socket)) this.sendJson(socket, entry.message);
     }
   }
 
