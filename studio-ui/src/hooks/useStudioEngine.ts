@@ -9,6 +9,7 @@ import {
   PeerInfo,
   SnapshotNotification,
   SnapshotRecord,
+  SyncConflict,
   ThemeMode,
   VaultSnippet,
 } from "../types/studio";
@@ -81,6 +82,7 @@ export function useStudioEngine(
 
   const [cards, setCards] = useState<BoardCard[]>(() => loadSavedCards());
   const [activities, setActivities] = useState<FileActivityItem[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [vaultSnippets, setVaultSnippets] = useState<VaultSnippet[]>(() =>
     loadJsonArray<VaultSnippet>(VAULT_STORAGE_KEY)
@@ -220,6 +222,16 @@ export function useStudioEngine(
                 },
                 ...prev.slice(0, 49),
               ]);
+              break;
+
+            case "SYNC_CONFLICT_EVENT":
+              setSyncConflicts((prev) => [{
+                relativePath: String(msg.relativePath || ""),
+                localHash: String(msg.localHash || ""),
+                remoteHash: String(msg.remoteHash || ""),
+                originHost: String(msg.originHost || "peer"),
+                detectedAt: Number(msg.detectedAt) || Date.now(),
+              }, ...prev].slice(0, 50));
               break;
 
             case "SNAPSHOT_RESULT": {
@@ -493,6 +505,7 @@ export function useStudioEngine(
     lastSnapshot,
     cards,
     activities,
+    syncConflicts,
     chatMessages,
     vaultSnippets,
     snapshotHistory,
