@@ -343,7 +343,7 @@ export class SyncEngine extends EventEmitter {
         // Skip redundant disk write if file already matches incoming hash
         if (this.knownFileHashes.get(payload.relativePath) === incomingHash) {
           logger.debug("SyncEngine", `Remote hash already present for ${payload.relativePath}`);
-          return false;
+          return true;
         }
 
         this.markSuppressed(payload.relativePath);
