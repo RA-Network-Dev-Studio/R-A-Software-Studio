@@ -277,11 +277,6 @@ export class WsHub {
     const msg = value as Record<string, unknown>;
     if (typeof msg.type !== "string" || typeof msg.timestamp !== "number" || !Number.isFinite(msg.timestamp)) return false;
     const bounded = (field: unknown, max: number) => typeof field === "string" && field.length <= max;
-    if (!this.isAllowedMessage(sender, msg)) {
-      this.sendJson(sender, { type: "ENGINE_ERROR", message: "Invalid or rate-limited message.", timestamp: Date.now() });
-      return;
-    }
-
     switch (msg.type) {
       case "PING":
       case "PONG":
@@ -332,6 +327,11 @@ export class WsHub {
         message: "Malformed JSON payload received from UI.",
         timestamp: Date.now(),
       });
+      return;
+    }
+
+    if (!this.isAllowedMessage(sender, msg)) {
+      this.sendJson(sender, { type: "ENGINE_ERROR", message: "Invalid or rate-limited message.", timestamp: Date.now() });
       return;
     }
 
