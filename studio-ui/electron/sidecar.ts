@@ -114,12 +114,16 @@ export class EngineSidecar {
 
     if (this.engineRestartTimer) return;
     this.isStopping = false;
+    const environment = { ...process.env };
+    if (!app.isPackaged && command === process.execPath) {
+      environment.ELECTRON_RUN_AS_NODE = "1";
+    }
     const launch = () => spawn(command, args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       env: {
-        ...process.env,
+        ...environment,
         ENGINE_PORT: process.env.ENGINE_PORT || "8765",
         RA_CORE_PORT: process.env.RA_CORE_PORT || "8766",
       },
