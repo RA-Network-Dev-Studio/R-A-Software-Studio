@@ -37,6 +37,8 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   const localScreenStreamRef = useRef<MediaStream | null>(null);
   const localCameraStreamRef = useRef<MediaStream | null>(null);
   const activeMediaKindRef = useRef<"voice" | "screen" | "camera">("voice");
+  const screenSenderRef = useRef<RTCRtpSender | null>(null);
+  const cameraSenderRef = useRef<RTCRtpSender | null>(null);
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
   const vadCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
@@ -277,6 +279,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
       track.stop();
     });
     localScreenStreamRef.current = null;
+    if (screenSenderRef.current) void screenSenderRef.current.replaceTrack(null).catch(() => {});
     setLocalScreenPreview(null);
     setIsSharingScreen(false);
 
@@ -333,11 +336,10 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
         videoTrack.onended = () => stopScreenShare();
 
         const pc = ensurePeerConnection("screen");
-        const existingVideoSender = pc.getSenders().find((s) => s.track?.kind === "video");
-        if (existingVideoSender) {
-          await existingVideoSender.replaceTrack(videoTrack);
+        if (screenSenderRef.current) {
+          await screenSenderRef.current.replaceTrack(videoTrack);
         } else {
-          pc.addTrack(videoTrack, stream);
+          screenSenderRef.current = pc.addTrack(videoTrack, stream);
         }
 
         const offer = await pc.createOffer();
@@ -361,6 +363,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   const stopCamera = useCallback(() => {
     localCameraStreamRef.current?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
     localCameraStreamRef.current = null;
+    if (cameraSenderRef.current) void cameraSenderRef.current.replaceTrack(null).catch(() => {});
     setLocalCameraPreview(null);
     setCameraActive(false);
     setRemoteCameraStream(null);
@@ -383,9 +386,8 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
       activeMediaKindRef.current = "camera";
       track.onended = () => stopCamera();
       const pc = ensurePeerConnection("camera");
-      const sender = pc.getSenders().find((item) => item.track?.kind === "video");
-      if (sender) await sender.replaceTrack(track);
-      else pc.addTrack(track, stream);
+      if (cameraSenderRef.current) await cameraSenderRef.current.replaceTrack(track);
+      else cameraSenderRef.current = pc.addTrack(track, stream);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       sendSignal({ type: "WEBRTC_SIGNAL", signalType: "offer", mediaKind: "camera", sdp: offer, senderHost: selfHost, timestamp: Date.now() });
