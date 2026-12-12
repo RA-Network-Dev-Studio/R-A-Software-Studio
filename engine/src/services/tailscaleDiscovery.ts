@@ -194,6 +194,7 @@ export class TailscaleDiscovery extends EventEmitter {
     try {
       const { stdout } = await execFileAsync(this.binaryPath, ["status", "--json"], {
         timeout: 5500,
+        windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,
       });
 

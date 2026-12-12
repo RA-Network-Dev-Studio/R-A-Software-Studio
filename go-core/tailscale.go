@@ -103,6 +103,7 @@ func (tm *TailscaleMonitor) PollNow(parent context.Context) {
 	}
 
 	cmd := exec.CommandContext(ctx, "tailscale", "status", "--json")
+	hideTailscaleConsole(cmd)
 	out, err := cmd.Output()
 	if err == nil && len(out) > 0 {
 		var raw rawTailscaleStatus

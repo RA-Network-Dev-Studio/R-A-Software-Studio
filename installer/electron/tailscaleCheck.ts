@@ -29,12 +29,13 @@ export async function checkTailscaleStatus(): Promise<TailscalePreflightResult> 
   const binary = detectedPath || "tailscale";
 
   try {
-    const { stdout: verOut } = await execFileAsync(binary, ["version"], { timeout: 4000 });
+    const { stdout: verOut } = await execFileAsync(binary, ["version"], { timeout: 4000, windowsHide: true });
     const version = verOut.split(/\r?\n/)[0]?.trim() || "installed";
 
     try {
       const { stdout: statusOut } = await execFileAsync(binary, ["status", "--json"], {
         timeout: 5000,
+        windowsHide: true,
         maxBuffer: 2 * 1024 * 1024,
       });
       const parsed = JSON.parse(statusOut);
