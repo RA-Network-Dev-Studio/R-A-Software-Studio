@@ -174,12 +174,19 @@ Set-ItemProperty -Path '${UNINSTALL_REG_KEY}' -Name 'NoRepair' -Type DWord -Valu
   await runPowerShell(ps);
 }
 
-async function registerStartupEntry(exePath: string): Promise<void> {
-  const ps = `
-New-Item -Path '${RUN_REG_KEY}' -Force | Out-Null;
-Set-ItemProperty -Path '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}' -Value '"${escapePsString(exePath)}"';
-`.trim();
-  await runPowerShell(ps);
+async function configureStartupEntry(exePath: string, enabled: boolean): Promise<void> {
+  const executable = escapePsString(exePath);
+  const command = `"${executable}"`;
+  const ps = enabled ? `
+New-Item -Path '${RUN_REG_KEY}' -Force | Out-Null
+Set-ItemProperty -LiteralPath '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}' -Value '${command}'
+` : `
+$current = Get-ItemPropertyValue -LiteralPath '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}' -ErrorAction SilentlyContinue
+if ($current -eq '${command}' -or $current -eq '${executable}') {
+  Remove-ItemProperty -LiteralPath '${RUN_REG_KEY}' -Name '${RUN_REG_VALUE}'
+}
+`;
+  await runPowerShell(ps.trim());
 }
 
 export async function runWindowsInstallation(
@@ -275,15 +282,14 @@ export async function runWindowsInstallation(
       await createWindowsShortcut(desktopShortcut, exePath, targetDir, APP_DISPLAY_NAME);
     }
 
-    // Optional Launch on Windows Startup
-    if (options.launchOnStartup) {
-      emit({
-        percent: 91,
-        stage: "Configuring Windows Startup",
-        logLine: `[REGISTRY] Writing HKCU Run entry for TailStudio`,
-      });
-      await registerStartupEntry(exePath);
-    }
+    emit({
+      percent: 91,
+      stage: "Configuring Windows Startup",
+      logLine: options.launchOnStartup
+        ? "[REGISTRY] Enabling Studio at Windows startup"
+        : "[REGISTRY] Disabling Studio at Windows startup for this installation",
+    });
+    await configureStartupEntry(exePath, options.launchOnStartup);
 
     // Write uninstaller script & Windows Apps & Features Registry entry
     emit({

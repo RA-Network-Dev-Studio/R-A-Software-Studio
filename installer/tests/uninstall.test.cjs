@@ -9,7 +9,7 @@ const AdmZip = require("adm-zip");
 
 const run = promisify(execFile);
 
-test("uninstall removes the bundled files and preserves user files", { skip: process.platform !== "win32" }, async (t) => {
+test("upgrade honors startup opt-out and uninstall preserves user files", { skip: process.platform !== "win32" }, async (t) => {
   const tempRoot = await fs.realpath(os.tmpdir());
   const directory = await fs.mkdtemp(path.join(tempRoot, "ra-installer-"));
   t.after(async () => {
@@ -28,9 +28,15 @@ test("uninstall removes the bundled files and preserves user files", { skip: pro
 
   // Run the real installation logic with only Electron and registry/shortcut writes stubbed.
   const installerSource = await fs.readFile(path.join(__dirname, "../dist-electron/windowsInstaller.js"), "utf8");
+  const powershellScripts = [];
   const dependencies = {
     electron: { app: { isPackaged: true } },
-    child_process: { execFile: (_program, _args, _options, done) => done(null) },
+    child_process: {
+      execFile: (_program, args, _options, done) => {
+        powershellScripts.push(args.at(-1));
+        done(null);
+      },
+    },
   };
   const exports = {};
   new Function("require", "exports", "process", installerSource)(
@@ -44,9 +50,34 @@ test("uninstall removes the bundled files and preserves user files", { skip: pro
   const result = await exports.runWindowsInstallation({
     targetDir,
     createDesktopShortcut: false,
-    launchOnStartup: false,
+    launchOnStartup: true,
   }, () => {});
   assert.equal(result.success, true, result.error);
+  assert.ok(powershellScripts.some((script) => script.includes("Set-ItemProperty") && script.includes("-Name 'TailStudio'")));
+  const upgrade = await exports.runWindowsInstallation({
+    targetDir,
+    createDesktopShortcut: false,
+    launchOnStartup: false,
+  }, () => {});
+  assert.equal(upgrade.success, true, upgrade.error);
+  const optOut = powershellScripts.find((script) => script.includes("Get-ItemPropertyValue") && script.includes("-Name 'TailStudio'"));
+  assert.ok(optOut, "upgrade with startup disabled generates an opt-out command");
+
+  const registryFixture = path.join(directory, "startup-fixture.ps1");
+  const checkOptOut = async (currentValue) => {
+    const escaped = currentValue.replaceAll("'", "''");
+    await fs.writeFile(registryFixture, `\uFEFF
+function Get-ItemPropertyValue { param($LiteralPath, $Name, $ErrorAction); return '${escaped}' }
+function Remove-ItemProperty { param($LiteralPath, $Name); Write-Output $Name }
+${optOut}
+`);
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", registryFixture],
+      { cwd: directory, windowsHide: true, timeout: 15000 });
+    return stdout.trim();
+  };
+  assert.equal(await checkOptOut(`"${upgrade.executablePath}"`), "TailStudio");
+  assert.equal(await checkOptOut(`"${path.join(directory, "Other Studio", "RA-Studio.exe")}"`), "");
+
   await fs.writeFile(path.join(targetDir, "resources", "my-notes.txt"), "keep notes");
 
   const scriptPath = path.join(targetDir, "uninstall-ra-studio.ps1");
