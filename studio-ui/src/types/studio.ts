@@ -107,6 +107,14 @@ export interface SnapshotRecord {
   timestamp: number;
 }
 
+export interface SyncConflict {
+  relativePath: string;
+  localHash: string;
+  remoteHash: string;
+  originHost: string;
+  detectedAt: number;
+}
+
 export interface FileActivityItem {
   id: string;
   action: "add" | "change" | "unlink" | "addDir" | "unlinkDir";
