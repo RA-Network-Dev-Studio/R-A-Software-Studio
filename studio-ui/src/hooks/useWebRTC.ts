@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export interface WebRTCSignalMessage {
   type: "WEBRTC_SIGNAL";
   signalType: "offer" | "answer" | "ice-candidate" | "hangup";
-  mediaKind: "voice" | "screen";
+  mediaKind: "voice" | "screen" | "camera";
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
   senderHost?: string;
@@ -28,10 +28,15 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [remoteScreenStream, setRemoteScreenStream] = useState<MediaStream | null>(null);
   const [localScreenPreview, setLocalScreenPreview] = useState<MediaStream | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [remoteCameraStream, setRemoteCameraStream] = useState<MediaStream | null>(null);
+  const [localCameraPreview, setLocalCameraPreview] = useState<MediaStream | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localAudioStreamRef = useRef<MediaStream | null>(null);
   const localScreenStreamRef = useRef<MediaStream | null>(null);
+  const localCameraStreamRef = useRef<MediaStream | null>(null);
+  const activeMediaKindRef = useRef<"voice" | "screen" | "camera">("voice");
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
   const vadCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
@@ -102,7 +107,8 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
   const cleanupPeerConnectionIfIdle = useCallback(() => {
     const hasAudio = Boolean(localAudioStreamRef.current);
     const hasScreen = Boolean(localScreenStreamRef.current);
-    if (!hasAudio && !hasScreen && pcRef.current) {
+    const hasCamera = Boolean(localCameraStreamRef.current);
+    if (!hasAudio && !hasScreen && !hasCamera && pcRef.current) {
       pcRef.current.ontrack = null;
       pcRef.current.onicecandidate = null;
       pcRef.current.onconnectionstatechange = null;
@@ -119,6 +125,7 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
 
+      activeMediaKindRef.current = mediaKind;
       pc.onicecandidate = (event) => {
         if (event.candidate) {
           sendSignal({
@@ -347,6 +354,46 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
     [ensurePeerConnection, sendSignal, selfHost, stopScreenShare]
   );
 
+  const stopCamera = useCallback(() => {
+    localCameraStreamRef.current?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    localCameraStreamRef.current = null;
+    setLocalCameraPreview(null);
+    setCameraActive(false);
+    setRemoteCameraStream(null);
+    sendSignal({ type: "WEBRTC_SIGNAL", signalType: "hangup", mediaKind: "camera", senderHost: selfHost, timestamp: Date.now() });
+    cleanupPeerConnectionIfIdle();
+  }, [cleanupPeerConnectionIfIdle, sendSignal, selfHost]);
+
+  const startCamera = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera capture is unavailable in this environment.");
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } },
+      });
+      const track = stream.getVideoTracks()[0];
+      if (!track) throw new Error("No camera video track was captured.");
+      localCameraStreamRef.current = stream;
+      setLocalCameraPreview(stream);
+      setCameraActive(true);
+      activeMediaKindRef.current = "camera";
+      track.onended = () => stopCamera();
+      const pc = ensurePeerConnection("camera");
+      const sender = pc.getSenders().find((item) => item.track?.kind === "video");
+      if (sender) await sender.replaceTrack(track);
+      else pc.addTrack(track, stream);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendSignal({ type: "WEBRTC_SIGNAL", signalType: "offer", mediaKind: "camera", sdp: offer, senderHost: selfHost, timestamp: Date.now() });
+    } catch (error) {
+      localCameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      localCameraStreamRef.current = null;
+      setLocalCameraPreview(null);
+      setCameraActive(false);
+      console.error("[WebRTC] Failed to start camera:", error);
+    }
+  }, [ensurePeerConnection, sendSignal, selfHost, stopCamera]);
+
   const handleIncomingSignal = useCallback(
     async (msg: WebRTCSignalMessage) => {
       if (msg.signalType === "hangup") {
@@ -389,7 +436,8 @@ export function useWebRTC({ sendSignal, selfHost }: UseWebRTCOptions) {
     return () => {
       stopSpeakingMonitor();
       localAudioStreamRef.current?.getTracks().forEach((t) => t.stop());
-      localScreenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localScreenStreamRef.current?.getTracks().forEach((t) => t.stop());\n      localCameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localCameraStreamRef.current?.getTracks().forEach((t) => t.stop());
       if (remoteAudioElRef.current) {
         remoteAudioElRef.current.srcObject = null;
         remoteAudioElRef.current = null;
