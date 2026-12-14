@@ -174,6 +174,7 @@ export interface StudioBridgeAPI {
   openOptions: () => Promise<{ success: boolean; message?: string }>;
   getEngineToken: () => Promise<string>;
   clearAppCache: () => Promise<{ cleared: boolean; timestamp: number }>;
+  getResourceMetrics: () => Promise<{ cpuPercent:number; appMemoryMB:number; totalMemoryMB:number; freeMemoryMB:number; processCount:number; capturedAt:number }>;
   selectFolder: () => Promise<string | null>;
   showItemInFolder: (filePath: string) => Promise<boolean>;
   selectImage: () => Promise<{ dataUrl?: string; canceled?: boolean; error?: string }>;
