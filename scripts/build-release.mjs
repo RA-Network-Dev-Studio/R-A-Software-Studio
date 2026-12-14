@@ -16,6 +16,7 @@ const { version } = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json
 const RELEASE_DIR = path.join(ROOT_DIR, "release", `v${version}`);
 const SETUP_NAME = `RA-Studio-${version}-setup.exe`;
 const PORTABLE_NAME = `RA-Studio-${version}-installer.exe`;
+const OPTIONS_NAME = `RA-Studio-${version}-options.exe`;
 
 const NPM_CMD = process.platform === "win32" ? "npm.cmd" : "npm";
 const NPX_CMD = process.platform === "win32" ? "npx.cmd" : "npx";
