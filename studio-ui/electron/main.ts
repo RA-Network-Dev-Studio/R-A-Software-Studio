@@ -2,6 +2,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, sess
 import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
+import os from "os";
 import crypto from "crypto";
 import { AuthVaultService } from "./authVault";
 import { DesktopNotificationPayload, DesktopNotificationWindow } from "./notificationWindow";
@@ -152,6 +153,22 @@ function registerIpcHandlers(): void {
   secureHandle("system:clear-cache", async () => {
     await session.defaultSession.clearCache();
     return { cleared: true, timestamp: Date.now() };
+  });
+
+  secureHandle("system:metrics", () => {
+    const metrics = app.getAppMetrics();
+    const appCpuPercent = metrics.reduce((sum, item) => sum + (item.cpu?.percentCPUUsage || 0), 0);
+    const appMemoryMB = metrics.reduce((sum, item) => sum + (item.memory?.workingSetSize || 0), 0) / 1024;
+    const totalMemoryMB = os.totalmem() / (1024 * 1024);
+    const freeMemoryMB = os.freemem() / (1024 * 1024);
+    return {
+      cpuPercent: Math.round(appCpuPercent * 10) / 10,
+      appMemoryMB: Math.round(appMemoryMB),
+      totalMemoryMB: Math.round(totalMemoryMB),
+      freeMemoryMB: Math.round(freeMemoryMB),
+      processCount: metrics.length,
+      capturedAt: Date.now(),
+    };
   });
 
   // Encrypted Profile Vault IPC
