@@ -15,6 +15,8 @@ files:
   - package.json
 
 extraResources:
+  - from: ../installer/resources/RA-Studio-Options.exe
+    to: RA-Studio-Options.exe
   - from: ../engine/bin/ra-studio-engine.exe
     to: engine/ra-studio-engine.exe
   - from: ../go-core/bin
