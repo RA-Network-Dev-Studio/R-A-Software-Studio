@@ -17,6 +17,7 @@ import { ActiveCallFloatingBar } from "./ActiveCallFloatingBar";
 import { AuthGate } from "./AuthGate";
 import { NavSidebar } from "./NavSidebar";
 import { OnboardingProgress, OnboardingTour } from "./OnboardingTour";
+import { PageGuide } from "./PageGuide";
 import { PeerPopoutToast } from "./PeerPopoutToast";
 import { StudioToast, ToastContainer } from "./ToastContainer";
 import { TopBar } from "./TopBar";
@@ -498,6 +499,7 @@ const StudioShell: React.FC = () => {
               }
             />
           </motion.div>
+          <PageGuide activeNav={activeNav} />
         </main>
       </div>
 
