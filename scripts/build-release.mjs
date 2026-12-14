@@ -80,13 +80,12 @@ async function main() {
 
   runStep("3/7 Building Studio UI", NPM_CMD, ["run", "build"], STUDIO_UI_DIR);
   const unpackedDir = path.join(STUDIO_UI_DIR, "dist-release", "win-unpacked");
-  if (!fs.existsSync(unpackedDir)) throw new Error(`Expected unpacked app at ${unpackedDir}`);
-
   const payloadZipPath = path.join(RESOURCES_DIR, "payload.zip");
   const optionsConfig = path.join(INSTALLER_DIR, "electron-builder.options.yml");
   const setupConfig = path.join(INSTALLER_DIR, "electron-builder.setup.yml");
   runStep("4/8 Preparing unpacked Studio app", NPX_CMD,
     ["electron-builder", "--win", "--dir", "--config", setupConfig, "--publish", "never"], STUDIO_UI_DIR);
+  if (!fs.existsSync(unpackedDir)) throw new Error(`Expected unpacked app at ${unpackedDir}`);
 
   // Build Options against the complete Studio payload, then embed the Options
   // executable into the Studio payload. This avoids a recursive self-embedding zip.
