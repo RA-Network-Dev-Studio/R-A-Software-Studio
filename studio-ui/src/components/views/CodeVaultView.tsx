@@ -42,7 +42,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
         }
       }
       previousSnippets.current = snippets;
-      if (changed) { setVersions(next); localStorage.setItem(VERSION_KEY, JSON.stringify(next)); }
+      if (changed) { setVersions(next); try { localStorage.setItem(VERSION_KEY, JSON.stringify(next)); } catch { /* preserve the current view if storage is full */ } }
     }, [snippets]);
 
     const filtered = useMemo(() => {
@@ -301,7 +301,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
               [...(versions[historyFor] || [])].reverse().map((version)=>(
                 <div key={version.versionId} className="rounded-xl border border-white/10 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2"><div><div className="text-xs font-semibold text-studio-text">{version.title}</div><div className="text-[10px] text-studio-muted">{new Date(version.savedAt).toLocaleString()} · {version.language}</div></div>
-                    <button onClick={()=>{onUpsertSnippet({...version,id:historyFor,updatedAt:Date.now()});setHistoryFor(null);}} className="px-3 py-1.5 rounded-lg bg-studio-accent/15 text-studio-accent text-[11px]">Restore this version</button>
+                    <button onClick={()=>{onUpsertSnippet({...version,id:historyFor!,updatedAt:Date.now()});setHistoryFor(null);}} className="px-3 py-1.5 rounded-lg bg-studio-accent/15 text-studio-accent text-[11px]">Restore this version</button>
                   </div>
                   <pre dir="ltr" className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 p-2 text-[10px] text-slate-300">{version.content}</pre>
                 </div>
