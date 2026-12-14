@@ -34,7 +34,6 @@ const STEPS: TourStep[] = [
 interface OnboardingTourProps {
   progress: OnboardingProgress;
   open: boolean;
-  progress: { createdCard: boolean; movedToInProgress: boolean; openedSearch: boolean };
   onSelectNav: (nav: NavCategory) => void;
   onStepCompleteSound: () => void;
   onFinish: () => void;
