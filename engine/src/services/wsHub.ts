@@ -39,6 +39,7 @@ export class WsHub {
   private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
   private peerSocket: WebSocket | null = null;
   private connectedPeer: PeerInfo | null = null;
+  private peerSocketDirection: "inbound" | "outbound" | null = null;
   private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox-v2.json");
   private readonly pendingFileEvents = new Map<string, ScopedFileEvent>();
   private readonly lastPeerByWorkspace = new Map<string, string>();
@@ -235,7 +236,7 @@ export class WsHub {
         displayName: remoteDisplayName,
         online: true,
         active: true,
-      });
+      }, "inbound");
       return;
     }
 
@@ -517,15 +518,23 @@ export class WsHub {
       return;
     }
 
-    this.disconnectPeer("Switching peer connection");
-
     const self = this.discovery.getSelf();
+    const knownPeer = this.discovery.getCachedPeers().find((p) => p.tailscaleIp === cleanIp);
+    const localHost = (self?.hostName || os.hostname()).toLowerCase();
+    const remoteHost = (knownPeer?.hostName || peerHostName || cleanIp).toLowerCase();
+    // Both clients may receive a click at once. Only the lexicographically first
+    // host initiates; the other waits for the inbound socket. This prevents
+    // crossed WebSocket dials from replacing each other indefinitely.
+    if (localHost.localeCompare(remoteHost) > 0) {
+      this.broadcastToUi({ type: "PEER_STATUS", status: "connecting", peer: knownPeer ?? { id: `peer-${cleanIp}`, hostName: peerHostName || cleanIp, dnsName: peerHostName || cleanIp, tailscaleIp: cleanIp, os: "unknown", online: true, active: true }, timestamp: Date.now() });
+      return;
+    }
+    this.disconnectPeer("Switching peer connection");
     const selfHost = encodeURIComponent(self?.hostName || os.hostname());
     const selfIp = encodeURIComponent(self?.tailscaleIp || "");
     const encodedName = encodeURIComponent(localDisplayName || self?.hostName || os.hostname());
     const targetUrl = `ws://${cleanIp}:${this.port}?role=peer&host=${selfHost}&displayName=${encodedName}&ip=${selfIp}`;
 
-    const knownPeer = this.discovery.getCachedPeers().find((p) => p.tailscaleIp === cleanIp);
     const peerInfo: PeerInfo = knownPeer ?? {
       id: `peer-${cleanIp}`,
       hostName: peerHostName || cleanIp,
@@ -548,7 +557,7 @@ export class WsHub {
 
     outboundSocket.on("open", () => {
       logger.info("WsHub", `Outbound P2P connection established with ${peerInfo.hostName} (${cleanIp})`);
-      this.attachPeerSocket(outboundSocket, peerInfo);
+      this.attachPeerSocket(outboundSocket, peerInfo, "outbound");
     });
 
     outboundSocket.on("error", (err) => {
@@ -567,13 +576,21 @@ export class WsHub {
     });
   }
 
-  private attachPeerSocket(socket: WebSocket, peer: PeerInfo): void {
+  private attachPeerSocket(socket: WebSocket, peer: PeerInfo, direction: "inbound" | "outbound"): void {
+    const selfHost = (this.discovery.getSelf()?.hostName || os.hostname()).toLowerCase();
+    const remoteHost = (peer.hostName || peer.tailscaleIp).toLowerCase();
+    const preferredDirection = selfHost.localeCompare(remoteHost) <= 0 ? "outbound" : "inbound";
     if (this.peerSocket && this.peerSocket !== socket) {
+      if (this.peerSocket.readyState === WebSocket.OPEN && this.peerSocketDirection === preferredDirection && direction !== preferredDirection) {
+        socket.close(1000, "Duplicate peer connection; keeping deterministic session");
+        return;
+      }
       this.peerSocket.removeAllListeners("message");
-      this.peerSocket.close(1000, "Replaced by newer peer session");
+      this.peerSocket.close(1000, "Replaced by deterministic peer session");
     }
 
     this.peerSocket = socket;
+    this.peerSocketDirection = direction;
     this.connectedPeer = peer;
 
     this.broadcastToUi({
@@ -593,6 +610,7 @@ export class WsHub {
       const reason = reasonBuf.toString() || "Peer closed connection";
       if (this.peerSocket === socket) {
         this.peerSocket = null;
+        this.peerSocketDirection = null;
         this.connectedPeer = null;
         logger.info("WsHub", `Peer disconnected (${peer.hostName}): ${reason}`);
         this.broadcastToUi({
@@ -614,6 +632,7 @@ export class WsHub {
     if (this.peerSocket) {
       const sock = this.peerSocket;
       this.peerSocket = null;
+      this.peerSocketDirection = null;
       this.connectedPeer = null;
       sock.removeAllListeners("message");
       if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
