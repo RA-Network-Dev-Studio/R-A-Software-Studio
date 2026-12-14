@@ -20,7 +20,13 @@ interface UseWebRTCOptions {
 }
 
 const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [],
+  // Public STUN servers let peers discover their NAT-facing addresses. Without
+  // ICE servers, calls commonly fail when the two computers are on different networks.
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" },
+  ],
+  iceCandidatePoolSize: 8,
 };
 
 export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
@@ -48,6 +54,7 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
   }, [peerKey]);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const lastPeer = useRef(peerKey);
   const callGeneration = useRef(0);
   const localAudioStreamRef = useRef<MediaStream | null>(null);
@@ -138,6 +145,7 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
       }
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
+      pendingIceCandidatesRef.current = [];
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -406,6 +414,10 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
       try {
         if (msg.signalType === "offer" && msg.sdp) {
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          for (const candidate of pendingIceCandidatesRef.current.splice(0)) {
+            try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
+            catch (candidateError) { console.warn("[WebRTC] Skipped queued ICE candidate:", candidateError); }
+          }
           if (msg.mediaKind === "voice") {
             setRemoteVoice(true);
             setCameraPeer(msg.cameraSupported === true ? peerKey ?? null : null);
@@ -423,9 +435,14 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
           });
         } else if (msg.signalType === "answer" && msg.sdp) {
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          for (const candidate of pendingIceCandidatesRef.current.splice(0)) {
+            try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
+            catch (candidateError) { console.warn("[WebRTC] Skipped queued ICE candidate:", candidateError); }
+          }
           if (msg.mediaKind === "voice") setCameraPeer(msg.cameraSupported === true ? peerKey ?? null : null);
         } else if (msg.signalType === "ice-candidate" && msg.candidate) {
-          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          if (!pc.remoteDescription) pendingIceCandidatesRef.current.push(msg.candidate);
+          else await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         }
       } catch (err) {
         console.error("[WebRTC] Signal processing error:", err);
@@ -456,6 +473,7 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
       pcRef.current.close();
       pcRef.current = null;
     }
+    pendingIceCandidatesRef.current = [];
     deafenedRef.current = false;
     micMutedBeforeDeafenRef.current = false;
     setVoiceActive(false);
