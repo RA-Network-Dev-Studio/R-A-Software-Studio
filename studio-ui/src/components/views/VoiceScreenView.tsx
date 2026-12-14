@@ -1,5 +1,5 @@
 import {
-  AlertTriangle,
+  AlertTriangle,\n  ShieldBan,
   HeadphoneOff,
   Headphones,
   Mic,
@@ -94,6 +94,8 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
     const [loadingSources, setLoadingSources] = useState(false);
     const [screenSources, setScreenSources] = useState<ScreenSourceItem[]>([]);
     const [now, setNow] = useState(Date.now());
+    const [blockedPeers, setBlockedPeers] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ra_studio_blocked_peers_v1") || "[]") as string[]; } catch { return []; } });
+    const toggleBlockedPeer = (peerId: string) => setBlockedPeers((previous) => { const next = previous.includes(peerId) ? previous.filter((id)=>id!==peerId) : [...previous,peerId]; try { localStorage.setItem("ra_studio_blocked_peers_v1",JSON.stringify(next)); } catch {} return next; });
 
     useEffect(() => {
       if (!voiceActive || !callStartedAt) return;
@@ -127,6 +129,17 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
 
     return (
       <div className="h-full flex flex-col overflow-hidden relative">
+        <section className="mx-5 mt-4 rounded-2xl glass-panel p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3"><div><h2 className="text-sm font-semibold text-studio-text">Device Management</h2><p className="text-[11px] text-studio-muted">מכשירים שהתגלו ברשת וניהול חסימה מקומית במחשב זה.</p></div><button type="button" onClick={onRefreshPeers} className="px-3 py-1.5 rounded-lg glass-card text-[11px] text-studio-text">רענון</button></div>
+          {peers.length===0 ? <p className="text-xs text-studio-muted">לא נמצאו מכשירים.</p> : peers.map((peer)=> {
+            const blocked=blockedPeers.includes(peer.id); const connected=connectedPeer?.id===peer.id;
+            return <div key={peer.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+              <div className="min-w-0"><div className="text-xs font-medium text-studio-text truncate">{peer.displayName||peer.hostName}</div><div className="text-[10px] text-studio-muted font-mono">{peer.tailscaleIp} · {peer.online?"Online":"Offline"}</div></div>
+              <div className="flex items-center gap-2">{connected && <button type="button" onClick={onDisconnectPeer} className="px-2.5 py-1.5 rounded-lg glass-card text-[10px] text-studio-text">Disconnect</button>}<button type="button" onClick={()=>toggleBlockedPeer(peer.id)} className={`px-2.5 py-1.5 rounded-lg text-[10px] flex items-center gap-1 ${blocked?"bg-rose-500/15 text-rose-300":"glass-card text-studio-muted"}`}><ShieldBan className="w-3 h-3"/>{blocked?"Unblock locally":"Block on this PC"}</button></div>
+            </div>;
+          })}
+          <p className="text-[10px] text-studio-subtle">החסימה נשמרת מקומית במחשב זה בלבד; היא אינה מבטלת הרשאות Tailscale או הרשאות במחשבים אחרים.</p>
+        </section>
         <ScreenShareStage
           stream={activeScreenStream}
           peerLabel={peerDisplayName || t("teammateLabel")}
