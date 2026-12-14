@@ -371,6 +371,24 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(
           >
             {/* GENERAL */}
             {activeTab === "general" && (
+              <div className="p-4 rounded-2xl glass-panel flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-[14.5px] font-semibold text-studio-text">ניהול ותחזוקת התוכנה</h2>
+                  <p className="text-[12.5px] text-studio-muted mt-0.5">פתיחת מסך האפשרויות לעדכון, תיקון או הסרת R&amp;A Studio.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const result = await window.studioBridge?.openOptions();
+                    if (!result?.success) window.alert(result?.message || "לא ניתן לפתוח את מסך האפשרויות.");
+                  }}
+                  className="h-10 px-4 rounded-xl bg-studio-accent/15 border border-studio-accent/40 text-studio-accent hover:bg-studio-accent/25 text-[12px] font-semibold transition-colors shrink-0"
+                >
+                  פתיחת מסך אופציות תוכנה
+                </button>
+              </div>
+            )}
+            {activeTab === "general" && (
               <>
                 <div className="p-4 rounded-2xl glass-panel space-y-3">
                   <div>
