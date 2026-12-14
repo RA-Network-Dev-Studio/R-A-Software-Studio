@@ -133,6 +133,15 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(
     onReplayOnboarding,
   }) => {
     const { language, setLanguage, t } = useI18n();
+    const [accentTheme, setAccentTheme] = useState(() => {
+      try { return localStorage.getItem("ra_studio_accent_theme_v1") || "default"; } catch { return "default"; }
+    });
+    useEffect(() => {
+      const root = document.documentElement;
+      root.classList.remove("theme-cyan", "theme-violet", "theme-emerald", "theme-amber", "theme-rose");
+      if (accentTheme !== "default") root.classList.add(`theme-${accentTheme}`);
+      try { localStorage.setItem("ra_studio_accent_theme_v1", accentTheme); } catch { /* ignore storage failures */ }
+    }, [accentTheme]);
 
     // Language portal state
     const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -485,6 +494,15 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(
                           ? t("themeSystem")
                           : t("themeLight")}
                       </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl glass-panel space-y-3">
+                  <div><h2 className="text-[14px] font-semibold text-studio-text">Custom Themes</h2><p className="text-[12px] text-studio-muted mt-0.5">בחרו צבע הדגשה לממשק. הבחירה נשמרת במחשב זה.</p></div>
+                  <div className="flex flex-wrap gap-2">
+                    {(["default","cyan","violet","emerald","amber","rose"] as const).map((theme)=>(
+                      <button key={theme} type="button" onClick={()=>setAccentTheme(theme)} className={`px-3 py-2 rounded-lg border text-[11px] capitalize ${accentTheme===theme?"border-studio-accent bg-studio-accent/15 text-studio-accent":"border-white/10 text-studio-muted"}`}>{theme==="default"?"R&A Blue":theme}</button>
                     ))}
                   </div>
                 </div>
