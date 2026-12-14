@@ -55,6 +55,19 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
     const [goHealth, setGoHealth] = useState<GoCoreHealth | null>(null);
     const [checking, setChecking] = useState(false);
     const [cacheMsg, setCacheMsg] = useState<string | null>(null);
+    const [resourceMetrics, setResourceMetrics] = useState<{cpuPercent:number;appMemoryMB:number;totalMemoryMB:number;freeMemoryMB:number;processCount:number;capturedAt:number} | null>(null);
+
+    useEffect(() => {
+      if (!active || !window.studioBridge?.getResourceMetrics) return;
+      let alive = true;
+      const refresh = async () => {
+        try { const metrics = await window.studioBridge!.getResourceMetrics(); if (alive) setResourceMetrics(metrics); }
+        catch { if (alive) setResourceMetrics(null); }
+      };
+      void refresh();
+      const interval = window.setInterval(() => void refresh(), 3000);
+      return () => { alive = false; window.clearInterval(interval); };
+    }, [active]);
 
     const healthRequest = useRef<AbortController | null>(null);
     const fetchGoHealth = useCallback(async () => {
@@ -178,6 +191,17 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
             <span>{cacheMsg}</span>
           </motion.div>
         )}
+
+        <section className="rounded-2xl glass-panel p-4 space-y-3">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-studio-text"><Activity className="w-4 h-4 text-studio-accent"/>Resource Monitor</div>
+          {resourceMetrics ? <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div><div className="text-[10px] text-studio-muted">Studio CPU</div><div className="text-lg font-semibold text-studio-text tabular-nums">{resourceMetrics.cpuPercent.toFixed(1)}%</div></div>
+            <div><div className="text-[10px] text-studio-muted">Studio RAM</div><div className="text-lg font-semibold text-studio-text tabular-nums">{resourceMetrics.appMemoryMB} MB</div></div>
+            <div><div className="text-[10px] text-studio-muted">System RAM</div><div className="text-lg font-semibold text-studio-text tabular-nums">{Math.round((resourceMetrics.totalMemoryMB-resourceMetrics.freeMemoryMB)/resourceMetrics.totalMemoryMB*100)}%</div></div>
+            <div><div className="text-[10px] text-studio-muted">Network</div><div className="text-lg font-semibold text-studio-text">{navigator.onLine ? "Online" : "Offline"}</div></div>
+          </div> : <p className="text-xs text-studio-muted">Resource metrics are available in the installed desktop application.</p>}
+          <p className="text-[10px] text-studio-subtle">CPU and memory are sampled from Electron processes; network shows connectivity state, not bandwidth throughput.</p>
+        </section>
 
         {/* Live Service Status Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
