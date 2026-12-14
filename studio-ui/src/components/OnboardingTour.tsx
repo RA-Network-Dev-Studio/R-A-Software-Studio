@@ -4,6 +4,12 @@ import React, { useEffect, useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { NavCategory } from "../types/studio";
 
+export interface OnboardingProgress {
+  createdCard: boolean;
+  movedToInProgress: boolean;
+  openedSearch: boolean;
+}
+
 interface TourStep {
   nav: NavCategory;
   titleHe: string;
@@ -26,6 +32,7 @@ const STEPS: TourStep[] = [
 ];
 
 interface OnboardingTourProps {
+  progress: OnboardingProgress;
   open: boolean;
   progress: { createdCard: boolean; movedToInProgress: boolean; openedSearch: boolean };
   onSelectNav: (nav: NavCategory) => void;
