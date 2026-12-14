@@ -84,11 +84,14 @@ async function main() {
 
   const payloadZipPath = path.join(RESOURCES_DIR, "payload.zip");
   const optionsConfig = path.join(INSTALLER_DIR, "electron-builder.options.yml");
+  const setupConfig = path.join(INSTALLER_DIR, "electron-builder.setup.yml");
+  runStep("4/8 Preparing unpacked Studio app", NPX_CMD,
+    ["electron-builder", "--win", "--dir", "--config", setupConfig, "--publish", "never"], STUDIO_UI_DIR);
 
   // Build Options against the complete Studio payload, then embed the Options
   // executable into the Studio payload. This avoids a recursive self-embedding zip.
   await zipDirectory(unpackedDir, payloadZipPath);
-  runStep("4/7 Packaging standalone Options utility", NPX_CMD,
+  runStep("5/8 Packaging standalone Options utility", NPX_CMD,
     ["electron-builder", "--win", "portable", "--config", optionsConfig, "--publish", "never"], INSTALLER_DIR);
   const optionsSource = path.join(INSTALLER_DIR, "dist-options", OPTIONS_NAME);
   const optionsResource = path.join(RESOURCES_DIR, "RA-Studio-Options.exe");
@@ -99,15 +102,14 @@ async function main() {
   await zipDirectory(unpackedDir, payloadZipPath);
 
   // Native NSIS installer includes the utility as an extra resource.
-  const setupConfig = path.join(INSTALLER_DIR, "electron-builder.setup.yml");
-  runStep("5/7 Packaging Native Windows Setup", NPX_CMD,
+  runStep("6/8 Packaging Native Windows Setup", NPX_CMD,
     ["electron-builder", "--win", "nsis", "--config", setupConfig, "--publish", "never"], STUDIO_UI_DIR);
   copyArtifact(path.join(STUDIO_UI_DIR, "dist-release", SETUP_NAME),
     path.join(RELEASE_DIR, SETUP_NAME), "Native setup");
 
-  runStep("6/7 Building Custom Installer UI", NPM_CMD, ["run", "build"], INSTALLER_DIR);
+  runStep("7/8 Building Custom Installer UI", NPM_CMD, ["run", "build"], INSTALLER_DIR);
   const installerConfig = path.join(INSTALLER_DIR, "electron-builder.installer.yml");
-  runStep("7/7 Packaging Custom Animated Installer", NPX_CMD,
+  runStep("8/8 Packaging Custom Animated Installer", NPX_CMD,
     ["electron-builder", "--win", "portable", "--config", installerConfig, "--publish", "never"], INSTALLER_DIR);
   copyArtifact(path.join(INSTALLER_DIR, "dist-release", PORTABLE_NAME),
     path.join(RELEASE_DIR, PORTABLE_NAME), "Custom installer");
