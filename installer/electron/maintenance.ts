@@ -25,14 +25,27 @@ function defaultInstallDir(): string {
 }
 
 async function findInstallDir(): Promise<string> {
+  const candidates = new Set<string>([
+    defaultInstallDir(),
+    path.join(process.env.LOCALAPPDATA || "", "Programs", "RA-Studio"),
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "RA-Studio"),
+  ].filter(Boolean).map((item) => path.resolve(item)));
+
+  // Prefer the registered install location, but never trust it without checking
+  // that it actually contains the Studio executable.
   try {
-    const { stdout } = await execFileAsync("powershell.exe", [
-      "-NoProfile", "-NonInteractive", "-Command",
-      `(Get-ItemProperty -LiteralPath '${UNINSTALL_KEY}').InstallLocation`
+    const { stdout } = await execFileAsync("reg.exe", [
+      "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio",
+      "/v", "InstallLocation",
     ], { windowsHide: true, timeout: 10000 });
-    const value = stdout.trim();
-    if (value && path.isAbsolute(value)) return path.resolve(value);
-  } catch { /* fall back to the default location */ }
+    const match = stdout.match(/InstallLocation\\s+REG_SZ\\s+(.+)/i);
+    if (match?.[1]?.trim()) candidates.add(path.resolve(match[1].trim()));
+  } catch { /* registry entry may not exist */ }
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, "RA-Studio.exe"))) return candidate;
+  }
+  // Return the default so the caller can provide a useful missing-install error.
   return defaultInstallDir();
 }
 
@@ -54,6 +67,15 @@ function safeDestination(root: string, entryName: string): string {
 export async function repairInstallation(): Promise<MaintenanceResult> {
   if (process.platform !== "win32") return { success: false, message: "Repair is supported on Windows only." };
   const root = await findInstallDir();
+  const archivePath = payloadPath();
+
+  if (!fs.existsSync(path.join(root, "RA-Studio.exe"))) {
+    return { success: false, message: `R&A Studio was not found in the detected installation folder: ${root}. Reinstall the application first.` };
+  }
+  if (!fs.existsSync(archivePath)) {
+    return { success: false, message: `The repair package is missing: ${archivePath}. Rebuild or reinstall using the latest installer.` };
+  }
+
   try {
     const running = await execFileAsync("tasklist.exe", ["/FI", "IMAGENAME eq RA-Studio.exe", "/FO", "CSV", "/NH"], {
       windowsHide: true, timeout: 10000,
@@ -61,45 +83,47 @@ export async function repairInstallation(): Promise<MaintenanceResult> {
     if (running.stdout.toLowerCase().includes('"ra-studio.exe"')) {
       return { success: false, message: "Close R&A Studio on this computer before running Repair, then try again." };
     }
-  } catch { /* tasklist failure is non-fatal; file replacement will report any lock errors */ }
-  const archivePath = payloadPath();
-  if (!fs.existsSync(archivePath)) {
-    return { success: false, message: "Repair package is missing. Rebuild the release package and try again." };
-  }
-  const rootReal = path.resolve(root);
-  const zip = new AdmZip(archivePath);
-  const entries = zip.getEntries().filter((entry) => !entry.isDirectory);
-  if (!entries.some((entry) => entry.entryName.replace(/^[/\\]+/, "") === "RA-Studio.exe")) {
-    return { success: false, message: "Repair package is invalid: RA-Studio.exe is missing." };
-  }
+  } catch { /* file locks will be reported during replacement */ }
 
   const repaired: string[] = [];
-  const staging = path.join(path.dirname(rootReal), `.RA-Studio-repair-${process.pid}-${Date.now()}`);
+  const staging = path.join(os.tmpdir(), `RA-Studio-repair-stage-${process.pid}-${Date.now()}`);
   try {
+    const zip = new AdmZip(archivePath);
+    const entries = zip.getEntries().filter((entry) => !entry.isDirectory);
+    const normalizedNames = entries.map((entry) => entry.entryName.replace(/^[\\/]+/, "").replace(/\\\\/g, "/"));
+    if (!normalizedNames.includes("RA-Studio.exe") || entries.length < 5) {
+      throw new Error("Repair package is incomplete or invalid. No application files were changed.");
+    }
+
     await fsp.mkdir(staging, { recursive: false });
     for (const entry of entries) {
-      const destination = safeDestination(rootReal, entry.entryName);
-      const relative = path.relative(rootReal, destination);
+      const relative = entry.entryName.replace(/^[\\/]+/, "").replace(/\\\\/g, path.sep);
+      const destination = safeDestination(path.resolve(root), relative);
       const staged = safeDestination(staging, relative);
       const data = entry.getData();
       await fsp.mkdir(path.dirname(staged), { recursive: true });
       await fsp.writeFile(staged, data);
+
       let valid = false;
       try {
         const current = await fsp.readFile(destination);
         valid = createHash("sha256").update(current).digest("hex") === createHash("sha256").update(data).digest("hex");
-      } catch { /* missing file */ }
+      } catch { /* absent or unreadable file is restored below */ }
+
       if (!valid) {
         await fsp.mkdir(path.dirname(destination), { recursive: true });
         const temporary = destination + `.repair-${process.pid}.tmp`;
         await fsp.copyFile(staged, temporary);
+        await fsp.rm(destination, { force: true }).catch(() => undefined);
         await fsp.rename(temporary, destination);
         repaired.push(relative);
       }
     }
     return {
       success: true,
-      message: repaired.length ? `Repair completed. Restored ${repaired.length} damaged or missing files.` : "All application files are already valid. No repairs were needed.",
+      message: repaired.length
+        ? `Repair completed. Restored ${repaired.length} missing or damaged application files.`
+        : "All application files match the repair package. No repairs were needed.",
       details: repaired,
     };
   } catch (error) {
@@ -158,17 +182,53 @@ export async function checkForLatestUpdate(): Promise<MaintenanceResult> {
 export async function uninstallInstallation(): Promise<MaintenanceResult> {
   if (process.platform !== "win32") return { success: false, message: "Uninstall is supported on Windows only." };
   const root = await findInstallDir();
-  const launcher = path.join(root, "uninstall-ra-studio.cmd");
-  if (!fs.existsSync(launcher)) {
-    return { success: false, message: `The registered uninstaller was not found in ${root}. No files were removed.` };
+  if (!fs.existsSync(path.join(root, "RA-Studio.exe"))) {
+    return { success: false, message: `The application folder was not found at ${root}. No files were removed.` };
   }
-  const child = spawn("cmd.exe", ["/d", "/s", "/c", `"${launcher}"`], {
-    cwd: root, detached: true, stdio: "ignore", windowsHide: false,
-  });
-  child.once("error", () => undefined);
-  child.unref();
-  return {
-    success: true,
-    message: "The uninstaller has started. It removes application files, shortcuts and the app's Windows registry entries. Personal documents and other files are preserved.",
-  };
+
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const roaming = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+  const desktop = path.join(os.homedir(), "Desktop");
+  const startMenu = path.join(roaming, "Microsoft", "Windows", "Start Menu", "Programs");
+  const exactTargets = [
+    root,
+    path.join(local, "RA-Studio"),
+    path.join(roaming, "RA-Studio"),
+    path.join(roaming, "R&A Studio"),
+    path.join(local, "R&A Studio"),
+  ];
+  const shortcuts = [
+    path.join(desktop, "R&A Studio.lnk"),
+    path.join(startMenu, "R&A Studio.lnk"),
+    path.join(startMenu, "RA-Studio", "R&A Studio.lnk"),
+  ];
+
+  const ps = [
+    "$ErrorActionPreference = 'Continue'",
+    "Get-Process -Name 'RA-Studio' -ErrorAction SilentlyContinue | Stop-Process -Force",
+    "Start-Sleep -Milliseconds 700",
+    ...exactTargets.map((target) => `if (Test-Path -LiteralPath ${JSON.stringify(target)}) { Remove-Item -LiteralPath ${JSON.stringify(target)} -Recurse -Force -ErrorAction Stop }`),
+    ...shortcuts.map((target) => `if (Test-Path -LiteralPath ${JSON.stringify(target)}) { Remove-Item -LiteralPath ${JSON.stringify(target)} -Force }`),
+    "Remove-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'TailStudio' -ErrorAction SilentlyContinue",
+    "Remove-Item -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio' -Recurse -Force -ErrorAction SilentlyContinue",
+    "$remaining = @(" + exactTargets.map((target) => `(Test-Path -LiteralPath ${JSON.stringify(target)})`).join(",") + ")",
+    "if ($remaining -contains $true) { exit 2 }",
+  ].join("; ");
+  const encoded = Buffer.from(ps, "utf16le").toString("base64");
+  try {
+    await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
+      windowsHide: true, timeout: 60000,
+    });
+    return {
+      success: true,
+      message: "R&A Studio and its known application data folders, shortcuts and Windows registration were removed. Personal documents outside the app-owned folders were not touched.",
+      details: [...exactTargets, ...shortcuts],
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: `Uninstall could not remove every application file. Close R&A Studio and try again. ${error instanceof Error ? error.message : ""}`,
+      details: exactTargets,
+    };
+  }
 }
