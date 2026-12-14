@@ -63,6 +63,7 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
   const vadCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
   const deafenedRef = useRef(false);
+  const vadNoiseFloorRef = useRef(0.008);
   const micMutedBeforeDeafenRef = useRef(false);
 
   const stopSpeakingMonitor = useCallback(() => {
@@ -87,22 +88,30 @@ export function useWebRTC({ sendSignal, selfHost, peerKey }: UseWebRTCOptions) {
         const ctx = new AudioCtx();
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.72;
+        vadNoiseFloorRef.current = 0.008;
         source.connect(analyser);
         vadCtxRef.current = ctx;
 
-        const buffer = new Uint8Array(analyser.frequencyBinCount);
+        const buffer = new Uint8Array(analyser.fftSize);
         vadTimerRef.current = window.setInterval(() => {
           const track = stream.getAudioTracks()[0];
           if (!track || !track.enabled || track.readyState !== "live") {
             setLocalSpeaking(false);
             return;
           }
-          analyser.getByteFrequencyData(buffer);
-          let sum = 0;
-          for (let i = 0; i < buffer.length; i++) sum += buffer[i];
-          const avg = sum / buffer.length;
-          setLocalSpeaking(avg > 14);
+          analyser.getByteTimeDomainData(buffer);
+          let energy = 0;
+          for (let i = 0; i < buffer.length; i++) {
+            const sample = (buffer[i] - 128) / 128;
+            energy += sample * sample;
+          }
+          const rms = Math.sqrt(energy / buffer.length);
+          const floor = vadNoiseFloorRef.current;
+          if (rms < floor * 2.2) vadNoiseFloorRef.current = floor * 0.92 + rms * 0.08;
+          const threshold = Math.max(0.018, vadNoiseFloorRef.current * 2.8);
+          setLocalSpeaking(rms > threshold);
         }, 150);
       } catch {
         setLocalSpeaking(false);
