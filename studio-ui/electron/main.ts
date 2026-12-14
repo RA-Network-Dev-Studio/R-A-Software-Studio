@@ -131,6 +131,23 @@ function createMainWindow(): void {
 
 function registerIpcHandlers(): void {
   secureHandle("app:get-version", () => APP_DISPLAY_VERSION);
+  secureHandle("options:open", async () => {
+    if (process.platform !== "win32") return { success: false, message: "Options is supported on Windows only." };
+    const executableDir = path.dirname(app.getPath("exe"));
+    const candidates = [
+      path.join(executableDir, "RA-Studio-Options.exe"),
+      path.join(process.resourcesPath, "RA-Studio-Options.exe"),
+    ];
+    const optionsExe = candidates.find((candidate) => fs.existsSync(candidate));
+    if (!optionsExe) {
+      return { success: false, message: "The Options utility is not installed. Run the latest R&A Studio installer to add it." };
+    }
+    const { spawn } = await import("child_process");
+    const child = spawn(optionsExe, [], { detached: true, stdio: "ignore", windowsHide: false });
+    child.once("error", (error) => console.error("[Options] Failed to launch:", error));
+    child.unref();
+    return { success: true };
+  });
   secureHandle("engine:get-token", () => engineLocalToken);
   secureHandle("system:clear-cache", async () => {
     await session.defaultSession.clearCache();
