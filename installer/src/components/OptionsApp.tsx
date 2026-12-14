@@ -1,14 +1,15 @@
 import { motion } from "framer-motion";
-import { ArrowDownToLine, CheckCircle2, CircleAlert, Loader2, RefreshCw, ShieldCheck, Trash2, Wrench, X } from "lucide-react";
+import { ArrowDownToLine, CheckCircle2, CircleAlert, History, Loader2, RefreshCw, ShieldCheck, Trash2, Wrench, X } from "lucide-react";
 import React, { useState } from "react";
 import raLogo from "../assets/ra-logo.png";
 import { MaintenanceResult } from "../types/installer";
 
-type Action = "update" | "repair" | "uninstall" | null;
+type Action = "update" | "repair" | "rollback" | "uninstall" | null;
 
 const cards = [
   { id: "update" as const, icon: RefreshCw, title: "עדכון לגרסה האחרונה", description: "בדיקת הגרסה העדכנית ב־GitHub, אימות תקינות קובץ ההתקנה והפעלת העדכון.", accent: "text-sky-300", badge: "UPDATE" },
   { id: "repair" as const, icon: Wrench, title: "תיקון התקנה", description: "סריקת קובצי התוכנה והשוואתם לחבילת המקור. קבצים חסרים או פגומים ישוחזרו.", accent: "text-emerald-300", badge: "REPAIR" },
+  { id: "rollback" as const, icon: History, title: "חזרה לגרסה קודמת", description: "שחזור קובצי ההתקנה מגיבוי שנוצר לפני עדכון מאומת. זמין לאחר עדכון שבוצע דרך Options.", accent: "text-amber-300", badge: "ROLLBACK" },
   { id: "uninstall" as const, icon: Trash2, title: "הסרת התוכנה", description: "הסרת קובצי R&A Studio, קיצורי הדרך והרישום של התוכנה ב־Windows.", accent: "text-rose-300", badge: "REMOVE" },
 ];
 
@@ -29,7 +30,9 @@ export const OptionsApp: React.FC = () => {
         ? await bridge.checkForUpdate()
         : selected === "repair"
           ? await bridge.repairInstallation()
-          : await bridge.uninstallInstallation();
+          : selected === "rollback"
+            ? await bridge.rollbackInstallation()
+            : await bridge.uninstallInstallation();
       setResult(response);
     } catch (error) {
       setResult({ success: false, message: error instanceof Error ? error.message : "The operation failed." });
@@ -61,7 +64,7 @@ export const OptionsApp: React.FC = () => {
             <p className="text-[12.5px] text-[#96A2B2] mt-1">בחר פעולה לביצוע. קבצים אישיים שאינם שייכים להתקנה נשמרים.</p>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {cards.map((card, index) => {
               const Icon = card.icon;
               const selected = action === card.id;
