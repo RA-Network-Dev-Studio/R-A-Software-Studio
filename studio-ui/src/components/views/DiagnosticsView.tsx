@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import {
   Activity,
   CheckCircle2,
+  FileDown,
   Cpu,
   Headphones,
   Radio,
@@ -133,6 +134,27 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checking ? "animate-spin" : ""}`} />
               <span>{t("diagRefreshHealth")}</span>
+            </button>
+
+            <button type="button" onClick={() => {
+              const report = {
+                product: "R&A Studio",
+                generatedAt: new Date().toISOString(),
+                version: window.studioBridge ? "desktop" : "browser",
+                status: { engineOnline, tailscaleConnected, voiceActive, selfIp: selfIp || null, watchedFolder },
+                goCore: goHealth,
+                logs: logs.slice(0, 1000),
+                userAgent: navigator.userAgent,
+              };
+              const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = `ra-studio-diagnostic-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+              link.click();
+              URL.revokeObjectURL(url);
+            }} className="h-9 px-3.5 rounded-xl glass-card hover:border-studio-accent/50 text-[12.5px] font-medium text-studio-text flex items-center gap-1.5">
+              <FileDown className="w-3.5 h-3.5"/><span>One-Click Report</span>
             </button>
 
             <button
