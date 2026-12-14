@@ -39,7 +39,7 @@ export const OptionsApp: React.FC = () => {
   };
 
   return (
-    <div className="w-screen h-screen p-2 bg-transparent select-none">
+    <div dir="rtl" lang="he" className="w-screen h-screen p-2 bg-transparent select-none text-right">
       <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
         className="w-full h-full rounded-2xl bg-[#0D0F12] border border-white/10 shadow-2xl flex flex-col overflow-hidden">
         <header className="drag-region h-12 px-5 border-b border-white/[0.08] bg-[#14171C] flex items-center justify-between shrink-0">
@@ -54,7 +54,7 @@ export const OptionsApp: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 min-h-0 p-7 overflow-y-auto studio-grid-bg">
+        <main dir="rtl" className="flex-1 min-h-0 p-7 overflow-y-auto studio-grid-bg text-right">
           <div className="mb-6">
             <div className="flex items-center gap-2 text-[10px] font-mono tracking-[0.2em] text-[#7BB3E8] mb-2"><ShieldCheck className="w-3.5 h-3.5" /> MAINTENANCE CENTER</div>
             <h1 className="text-[23px] font-semibold tracking-tight text-[#ECF0F6]">ניהול ותחזוקת התוכנה</h1>
