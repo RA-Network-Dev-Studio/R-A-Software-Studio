@@ -1,5 +1,5 @@
-import { Check, Code2, Copy, FileCode2, Plus, Search, Terminal, Trash2 } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import { Check, Code2, Copy, FileCode2, History, Plus, Search, Terminal, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { VaultSnippet } from "../../types/studio";
 
@@ -11,6 +11,8 @@ interface CodeVaultViewProps {
 }
 
 const LANGUAGES = ["ts", "js", "bash", "powershell", "json", "sql", "css", "python"];
+type VaultVersion = VaultSnippet & { versionId: string; savedAt: number };
+const VERSION_KEY = "ra_studio_vault_versions_v1";
 
 export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
   ({ snippets, username, onUpsertSnippet, onDeleteSnippet }) => {
@@ -24,6 +26,23 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
     const [language, setLanguage] = useState("powershell");
     const [content, setContent] = useState("");
     const [copiedId, setCopiedId] = useState<string | null>(null);
+    const previousSnippets = useRef<VaultSnippet[]>(snippets);
+    const [versions, setVersions] = useState<Record<string, VaultVersion[]>>(() => { try { return JSON.parse(localStorage.getItem(VERSION_KEY) || "{}") as Record<string, VaultVersion[]>; } catch { return {}; } });
+    const [historyFor, setHistoryFor] = useState<string | null>(null);
+    useEffect(() => {
+      const next = { ...versions }; let changed = false;
+      for (const current of snippets) {
+        const old = previousSnippets.current.find((item) => item.id === current.id);
+        if (old && (old.content !== current.content || old.title !== current.title || old.language !== current.language)) {
+          const list = next[current.id] || [];
+          if (!list.length || list[list.length - 1].content !== old.content || list[list.length - 1].updatedAt !== old.updatedAt) {
+            next[current.id] = [...list, { ...old, versionId: `v-${old.updatedAt}-${list.length + 1}`, savedAt: Date.now() }].slice(-30); changed = true;
+          }
+        }
+      }
+      previousSnippets.current = snippets;
+      if (changed) { setVersions(next); localStorage.setItem(VERSION_KEY, JSON.stringify(next)); }
+    }, [snippets]);
 
     const filtered = useMemo(() => {
       const q = search.trim().toLowerCase();
@@ -224,6 +243,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
                     <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-white/[0.06] text-studio-accent ltr-isolate">
                       {item.language}
                     </span>
+                    <button type="button" onClick={() => setHistoryFor(item.id)} title="Version history" className="h-7 px-2 rounded-lg glass-card hover:border-studio-accent/50 text-[11px] text-studio-muted flex items-center gap-1"><History className="w-3 h-3"/><span>{(versions[item.id] || []).length}</span></button>
                     <button
                       type="button"
                       onClick={() => void handleCopy(item)}
@@ -261,6 +281,22 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
             ))}
           </div>
         )}
+      {historyFor && (
+        <div className="fixed inset-0 z-[90] bg-black/65 flex items-center justify-center p-4" onMouseDown={(e)=>{if(e.target===e.currentTarget)setHistoryFor(null);}}>
+          <section className="w-full max-w-2xl max-h-[80vh] overflow-y-auto rounded-2xl border border-studio-accent/30 bg-[#111820] p-5 space-y-3">
+            <div className="flex items-center justify-between"><h2 className="text-sm font-semibold text-studio-text">Version history</h2><button onClick={()=>setHistoryFor(null)} className="text-xs text-studio-muted">Close</button></div>
+            {(versions[historyFor] || []).length === 0 ? <p className="text-xs text-studio-muted">No previous versions recorded yet. Future edits will appear here.</p> :
+              [...(versions[historyFor] || [])].reverse().map((version)=>(
+                <div key={version.versionId} className="rounded-xl border border-white/10 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2"><div><div className="text-xs font-semibold text-studio-text">{version.title}</div><div className="text-[10px] text-studio-muted">{new Date(version.savedAt).toLocaleString()} · {version.language}</div></div>
+                    <button onClick={()=>{onUpsertSnippet({...version,id:historyFor,updatedAt:Date.now()});setHistoryFor(null);}} className="px-3 py-1.5 rounded-lg bg-studio-accent/15 text-studio-accent text-[11px]">Restore this version</button>
+                  </div>
+                  <pre dir="ltr" className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 p-2 text-[10px] text-slate-300">{version.content}</pre>
+                </div>
+              ))}
+          </section>
+        </div>
+      )}
       </div>
     );
   }
