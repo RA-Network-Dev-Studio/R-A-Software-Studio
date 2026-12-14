@@ -94,15 +94,13 @@ const StudioShell: React.FC = () => {
   }, []);
 
   // Live Diagnostics Activity Log
-  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>(() => [
-    {
-      id: `log-boot-${Date.now()}`,
-      level: "info",
-      source: "System",
-      message: "R&A Studio initialized",
-      timestamp: Date.now(),
-    },
-  ]);
+  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem("ra_studio_audit_log_v1");
+      if (saved) return JSON.parse(saved) as DiagnosticLogEntry[];
+    } catch { /* start with a fresh audit log if storage is damaged */ }
+    return [{ id: `log-boot-${Date.now()}`, level: "info", source: "System", message: "R&A Studio initialized", timestamp: Date.now() }];
+  });
 
   const appendDiagLog = useCallback(
     (
@@ -110,16 +108,14 @@ const StudioShell: React.FC = () => {
       level: DiagnosticLogEntry["level"],
       message: string
     ) => {
-      setDiagnosticLogs((prev) => [
-        {
+      setDiagnosticLogs((prev) => {
+        const next = [{
           id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          source,
-          level,
-          message,
-          timestamp: Date.now(),
-        },
-        ...prev.slice(0, 99),
-      ]);
+          source, level, message, timestamp: Date.now(),
+        }, ...prev].slice(0, 500);
+        try { localStorage.setItem("ra_studio_audit_log_v1", JSON.stringify(next)); } catch { /* storage quota / private mode */ }
+        return next;
+      });
     },
     []
   );
