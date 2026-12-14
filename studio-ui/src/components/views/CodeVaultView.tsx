@@ -1,4 +1,4 @@
-import { Check, Code2, Copy, FileCode2, History, Plus, Search, Terminal, Trash2 } from "lucide-react";
+import { Check, Code2, Copy, FileCode2, History, Pencil, Plus, Search, Terminal, Trash2 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/useI18n";
 import { VaultSnippet } from "../../types/studio";
@@ -20,6 +20,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
     const [search, setSearch] = useState("");
     const [filterKind, setFilterKind] = useState<"all" | "code" | "command" | "template">("all");
     const [composerOpen, setComposerOpen] = useState(false);
+    const [editingId, setEditingId] = useState<string | null>(null);
 
     const [title, setTitle] = useState("");
     const [kind, setKind] = useState<"code" | "command" | "template">("command");
@@ -61,7 +62,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
       e.preventDefault();
       if (!title.trim() || !content.trim()) return;
       onUpsertSnippet({
-        id: `vault-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: editingId || `vault-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         title: title.trim(),
         kind,
         language,
@@ -71,7 +72,17 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
       });
       setTitle("");
       setContent("");
+      setEditingId(null);
       setComposerOpen(false);
+    };
+
+    const handleEdit = (item: VaultSnippet) => {
+      setEditingId(item.id);
+      setTitle(item.title);
+      setKind(item.kind);
+      setLanguage(item.language);
+      setContent(item.content);
+      setComposerOpen(true);
     };
 
     const handleCopy = async (item: VaultSnippet) => {
@@ -156,7 +167,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setComposerOpen(false)}
+                onClick={() => { setComposerOpen(false); setEditingId(null); setTitle(""); setContent(""); }}
                 className="h-8 px-3 rounded-lg glass-card text-[12px] text-studio-muted hover:text-studio-text"
               >
                 {t("cancel")}
@@ -243,6 +254,7 @@ export const CodeVaultView: React.FC<CodeVaultViewProps> = React.memo(
                     <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-white/[0.06] text-studio-accent ltr-isolate">
                       {item.language}
                     </span>
+                    <button type="button" onClick={() => handleEdit(item)} title="Edit snippet" className="h-7 w-7 rounded-lg glass-card text-studio-muted hover:text-studio-accent flex items-center justify-center"><Pencil className="w-3 h-3"/></button>
                     <button type="button" onClick={() => setHistoryFor(item.id)} title="Version history" className="h-7 px-2 rounded-lg glass-card hover:border-studio-accent/50 text-[11px] text-studio-muted flex items-center gap-1"><History className="w-3 h-3"/><span>{(versions[item.id] || []).length}</span></button>
                     <button
                       type="button"
