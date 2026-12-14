@@ -83,6 +83,10 @@ async function main() {
   const payloadZipPath = path.join(RESOURCES_DIR, "payload.zip");
   const optionsConfig = path.join(INSTALLER_DIR, "electron-builder.options.yml");
   const setupConfig = path.join(INSTALLER_DIR, "electron-builder.setup.yml");
+  const optionsResource = path.join(RESOURCES_DIR, "RA-Studio-Options.exe");
+  // electron-builder validates extraResources during the directory-only pass.
+  // A temporary placeholder is replaced by the real signed-off build immediately below.
+  fs.writeFileSync(optionsResource, Buffer.from("RA-STUDIO-OPTIONS-PENDING"));
   runStep("4/8 Preparing unpacked Studio app", NPX_CMD,
     ["electron-builder", "--win", "--dir", "--config", setupConfig, "--publish", "never"], STUDIO_UI_DIR);
   if (!fs.existsSync(unpackedDir)) throw new Error(`Expected unpacked app at ${unpackedDir}`);
@@ -93,7 +97,6 @@ async function main() {
   runStep("5/8 Packaging standalone Options utility", NPX_CMD,
     ["electron-builder", "--win", "portable", "--config", optionsConfig, "--publish", "never"], INSTALLER_DIR);
   const optionsSource = path.join(INSTALLER_DIR, "dist-options", OPTIONS_NAME);
-  const optionsResource = path.join(RESOURCES_DIR, "RA-Studio-Options.exe");
   copyArtifact(optionsSource, optionsResource, "Options utility");
   copyArtifact(optionsSource, path.join(unpackedDir, "RA-Studio-Options.exe"), "Options utility into app payload");
 
