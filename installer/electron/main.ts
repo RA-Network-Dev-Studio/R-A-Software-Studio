@@ -8,7 +8,7 @@ import {
   launchInstalledStudio,
   runWindowsInstallation,
 } from "./windowsInstaller";
-import { checkForLatestUpdate, repairInstallation, uninstallInstallation } from "./maintenance";
+import { checkForLatestUpdate, repairInstallation, rollbackLastUpdate, uninstallInstallation } from "./maintenance";
 
 const DEV_SERVER_URL = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 const DIST_DIR = path.resolve(__dirname, "..", "dist");
@@ -106,6 +106,10 @@ function registerIpc(): void {
   ipcMain.handle("options:repair", async (event) => {
     if (!isInstallerSender(event) || !maintenanceMode) throw new Error("Untrusted maintenance request.");
     return repairInstallation();
+  });
+  ipcMain.handle("options:rollback", async (event) => {
+    if (!isInstallerSender(event) || !maintenanceMode) throw new Error("Untrusted maintenance request.");
+    return rollbackLastUpdate();
   });
   ipcMain.handle("options:uninstall", async (event) => {
     if (!isInstallerSender(event) || !maintenanceMode) throw new Error("Untrusted maintenance request.");
