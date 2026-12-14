@@ -106,3 +106,11 @@
   direction: ltr;
   unicode-bidi: isolate;
 }
+
+
+/* User-selectable accent palettes */
+:root.theme-cyan { --studio-accent: 6 182 212; --studio-accent-hover: 34 211 238; --studio-accent-ink: 8 20 26; }
+:root.theme-violet { --studio-accent: 139 92 246; --studio-accent-hover: 167 139 250; --studio-accent-ink: 255 255 255; }
+:root.theme-emerald { --studio-accent: 16 185 129; --studio-accent-hover: 52 211 153; --studio-accent-ink: 5 25 18; }
+:root.theme-amber { --studio-accent: 245 158 11; --studio-accent-hover: 251 191 36; --studio-accent-ink: 30 20 5; }
+:root.theme-rose { --studio-accent: 244 63 94; --studio-accent-hover: 251 113 133; --studio-accent-ink: 255 255 255; }
