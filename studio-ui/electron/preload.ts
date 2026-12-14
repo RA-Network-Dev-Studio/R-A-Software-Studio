@@ -34,6 +34,7 @@ const studioBridge = {
   getEngineToken: (): Promise<string> => ipcRenderer.invoke("engine:get-token"),
   clearAppCache: (): Promise<{ cleared: boolean; timestamp: number }> =>
     ipcRenderer.invoke("system:clear-cache"),
+  getResourceMetrics: (): Promise<{ cpuPercent:number; appMemoryMB:number; totalMemoryMB:number; freeMemoryMB:number; processCount:number; capturedAt:number }> => ipcRenderer.invoke("system:metrics"),
   selectFolder: (): Promise<string | null> => ipcRenderer.invoke("dialog:select-folder"),
   showItemInFolder: (filePath: string): Promise<boolean> =>
     ipcRenderer.invoke("shell:show-in-folder", filePath),
