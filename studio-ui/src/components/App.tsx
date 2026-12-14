@@ -489,7 +489,7 @@ const StudioShell: React.FC = () => {
               selfIp={studio.selfPeer?.tailscaleIp}
               watchedFolder={studio.watchedFolder}
               logs={diagnosticLogs}
-              onClearLogs={() => setDiagnosticLogs([])}
+              onClearLogs={() => { setDiagnosticLogs([]); try { localStorage.removeItem("ra_studio_audit_log_v1"); } catch {} }}
               onCacheCleared={() =>
                 appendDiagLog("System", "success", "Application cache cleared by user")
               }
