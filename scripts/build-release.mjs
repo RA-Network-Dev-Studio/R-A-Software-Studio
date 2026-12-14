@@ -143,10 +143,26 @@ async function main() {
   }
   fs.copyFileSync(customSource, customDest);
 
+  // 7. Build the standalone maintenance Options application.
+  const optionsConfig = path.join(INSTALLER_DIR, "electron-builder.options.yml");
+  runStep(
+    "7/7 Packaging standalone Options maintenance utility",
+    NPX_CMD,
+    ["electron-builder", "--win", "portable", "--config", optionsConfig, "--publish", "never"],
+    INSTALLER_DIR
+  );
+  const optionsSource = path.join(INSTALLER_DIR, "dist-options", OPTIONS_NAME);
+  const optionsDest = path.join(RELEASE_DIR, OPTIONS_NAME);
+  if (!fs.existsSync(optionsSource)) {
+    throw new Error(`Expected Options utility at ${optionsSource}`);
+  }
+  fs.copyFileSync(optionsSource, optionsDest);
+
   console.log(`\n============================================================`);
-  console.log(`[Release] DUAL WINDOWS BUILD COMPLETE (${version})`);
+  console.log(`[Release] THREE WINDOWS ARTIFACTS COMPLETE (${version})`);
   console.log(`  1. Native NSIS Setup:     ${setupDest}`);
   console.log(`  2. Custom Studio Setup:   ${customDest}`);
+  console.log(`  3. Options Utility:       ${optionsDest}`);
   console.log(`============================================================\n`);
 }
 
