@@ -38,7 +38,7 @@ async function findInstallDir(): Promise<string> {
       "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio",
       "/v", "InstallLocation",
     ], { windowsHide: true, timeout: 10000 });
-    const match = stdout.match(/InstallLocation\\s+REG_SZ\\s+(.+)/i);
+    const match = stdout.match(/InstallLocation\s+REG_SZ\s+(.+)/i);
     if (match?.[1]?.trim()) candidates.add(path.resolve(match[1].trim()));
   } catch { /* registry entry may not exist */ }
 
