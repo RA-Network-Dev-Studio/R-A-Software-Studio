@@ -1,0 +1,30 @@
+# Standalone R&A Studio maintenance utility
+appId: com.rastudio.options
+productName: RA-Studio-Options
+copyright: Copyright © 2026 R&A Software Studio
+
+directories:
+  output: dist-options
+  buildResources: assets
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - assets/icon.*
+  - package.json
+
+extraResources:
+  - from: resources/payload.zip
+    to: payload.zip
+
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: assets/icon.ico
+  executableName: RA-Studio-Options
+  artifactName: RA-Studio-${version}-options.exe
+
+portable:
+  artifactName: RA-Studio-${version}-options.exe
