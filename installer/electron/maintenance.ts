@@ -49,6 +49,42 @@ async function findInstallDir(): Promise<string> {
   return defaultInstallDir();
 }
 
+function rollbackRoot(): string {
+  return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "RA-Studio-Rollback");
+}
+
+async function createRollbackBackup(): Promise<string | null> {
+  const installDir = await findInstallDir();
+  if (!fs.existsSync(path.join(installDir, "RA-Studio.exe"))) return null;
+  const root = rollbackRoot();
+  const backupDir = path.join(root, new Date().toISOString().replace(/[:.]/g, "-"));
+  await fsp.mkdir(root, { recursive: true });
+  await fsp.cp(installDir, backupDir, { recursive: true, errorOnExist: true, force: false });
+  await fsp.writeFile(path.join(root, "latest.json"), JSON.stringify({ backupDir, installDir, createdAt: Date.now() }, null, 2), "utf8");
+  return backupDir;
+}
+
+export async function rollbackLastUpdate(): Promise<MaintenanceResult> {
+  if (process.platform !== "win32") return { success: false, message: "Rollback is supported on Windows only." };
+  const root = rollbackRoot();
+  const pointer = path.join(root, "latest.json");
+  if (!fs.existsSync(pointer)) return { success: false, message: "No verified pre-update backup was found on this computer." };
+  try {
+    const metadata = JSON.parse(await fsp.readFile(pointer, "utf8")) as { backupDir?: string; installDir?: string };
+    if (!metadata.backupDir || !metadata.installDir || !fs.existsSync(path.join(metadata.backupDir, "RA-Studio.exe"))) {
+      throw new Error("The rollback backup is incomplete or missing.");
+    }
+    const current = await findInstallDir();
+    if (path.resolve(current) !== path.resolve(metadata.installDir)) throw new Error("The installation folder changed since the backup was created.");
+    await execFileAsync("taskkill.exe", ["/IM", "RA-Studio.exe", "/T", "/F"], { windowsHide: true, timeout: 10000 }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await fsp.cp(metadata.backupDir, current, { recursive: true, force: true });
+    return { success: true, message: "The previous application files were restored. Start R&A Studio again.", details: [metadata.backupDir, current] };
+  } catch (error) {
+    return { success: false, message: error instanceof Error ? error.message : "Rollback failed." };
+  }
+}
+
 function payloadPath(): string {
   return app.isPackaged
     ? path.join(process.resourcesPath, "payload.zip")
@@ -168,12 +204,13 @@ export async function checkForLatestUpdate(): Promise<MaintenanceResult> {
     if (actual.toLowerCase() !== asset.digest.slice("sha256:".length).toLowerCase()) {
       throw new Error("Setup integrity check failed. The downloaded file was not executed.");
     }
+    const backupDir = await createRollbackBackup();
     const tempPath = path.join(os.tmpdir(), `RA-Studio-update-${Date.now()}.exe`);
     await fsp.writeFile(tempPath, bytes, { flag: "wx" });
     const child = spawn(tempPath, [], { detached: true, stdio: "ignore" });
     child.once("error", () => { void fsp.rm(tempPath, { force: true }); });
     child.unref();
-    return { success: true, message: `Verified update ${release.tag_name || ""} downloaded. The setup wizard is starting.`, details: [asset.name || "Setup"] };
+    return { success: true, message: `Verified update ${release.tag_name || ""} downloaded. The setup wizard is starting.`, details: [asset.name || "Setup", ...(backupDir ? [`Rollback backup: ${backupDir}`] : ["No existing installation backup was needed or found."])] };
   } catch (error) {
     return { success: false, message: error instanceof Error ? error.message : "Update check failed." };
   }
@@ -196,6 +233,7 @@ export async function uninstallInstallation(): Promise<MaintenanceResult> {
     path.join(roaming, "RA-Studio"),
     path.join(roaming, "R&A Studio"),
     path.join(local, "R&A Studio"),
+    rollbackRoot(),
   ];
   const shortcuts = [
     path.join(desktop, "R&A Studio.lnk"),
