@@ -22,9 +22,11 @@ const maintenanceMode = app.commandLine.hasSwitch("options") || process.argv.inc
 function isInstallerUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return DEV_SERVER_URL
-      ? url.origin === new URL(DEV_SERVER_URL).origin
-      : url.href === pathToFileURL(INSTALLER_PAGE).href;
+    if (DEV_SERVER_URL) return url.origin === new URL(DEV_SERVER_URL).origin;
+    const expected = pathToFileURL(INSTALLER_PAGE);
+    return url.protocol === "file:" &&
+      decodeURIComponent(url.pathname).toLowerCase() === decodeURIComponent(expected.pathname).toLowerCase() &&
+      (url.search === "" || url.search === "?mode=options");
   } catch { return false; }
 }
 
