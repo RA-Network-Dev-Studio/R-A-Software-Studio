@@ -17,7 +17,7 @@ const INSTALLER_PAGE = path.join(DIST_DIR, "index.html");
 let installerWindow: BrowserWindow | null = null;
 let installInProgress = false;
 let installedExecutable: string | null = null;
-const maintenanceMode = app.commandLine.hasSwitch("options") || process.argv.includes("--options");
+const maintenanceMode = app.commandLine.hasSwitch("options") || process.argv.includes("--options") || app.getName().toLowerCase().includes("options");
 
 function isInstallerUrl(value: string): boolean {
   try {
@@ -64,8 +64,8 @@ function createInstallerWindow(): void {
   installerWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   installerWindow.webContents.on("will-navigate", (event, url) => { if (!isInstallerUrl(url)) event.preventDefault(); });
   installerWindow.webContents.on("will-redirect", (event, url) => { if (!isInstallerUrl(url)) event.preventDefault(); });
-  if (DEV_SERVER_URL) void installerWindow.loadURL(DEV_SERVER_URL);
-  else void installerWindow.loadFile(INSTALLER_PAGE);
+  if (DEV_SERVER_URL) void installerWindow.loadURL(maintenanceMode ? `${DEV_SERVER_URL}?mode=options` : DEV_SERVER_URL);
+  else void installerWindow.loadFile(INSTALLER_PAGE, maintenanceMode ? { query: { mode: "options" } } : undefined);
 }
 
 function registerIpc(): void {
