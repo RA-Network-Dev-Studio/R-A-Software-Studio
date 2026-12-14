@@ -35,6 +35,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
     const [column, setColumn] = useState<BoardColumnId>("todo");
     const [title, setTitle] = useState("");
     const [body, setBody] = useState("");
+    const [dueDate, setDueDate] = useState("");
+    const [priority, setPriority] = useState<"low" | "medium" | "high">("medium");
+    const [labelsText, setLabelsText] = useState("");
     const [dragOverCol, setDragOverCol] = useState<BoardColumnId | null>(null);
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [chatText, setChatText] = useState("");
@@ -67,12 +70,18 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
         kind,
         title: title.trim(),
         body: body.trim(),
+        dueDate: dueDate || undefined,
+        priority,
+        labels: labelsText.split(",").map((label) => label.trim()).filter(Boolean).slice(0, 8),
         language: kind === "code" ? "ts" : undefined,
         author: username,
         updatedAt: Date.now(),
       });
       setTitle("");
       setBody("");
+      setDueDate("");
+      setPriority("medium");
+      setLabelsText("");
       setEditingCardId(null);
       setComposerOpen(false);
     };
@@ -83,6 +92,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
       setColumn(card.column);
       setTitle(card.title);
       setBody(card.body);
+      setDueDate(card.dueDate || "");
+      setPriority(card.priority || "medium");
+      setLabelsText((card.labels || []).join(", "));
       setComposerOpen(true);
     };
 
@@ -128,6 +140,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
                       setEditingCardId(null);
                       setTitle("");
                       setBody("");
+                      setDueDate("");
+                      setPriority("medium");
+                      setLabelsText("");
                       setComposerOpen((prev) => !prev);
                     }}
                 className="h-8 px-3.5 rounded-lg bg-studio-accent hover:bg-studio-accentHover text-studio-accentInk font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
@@ -194,6 +209,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
                   placeholder={t("cardTitlePlaceholder")}
                   className="w-full h-9 px-3 rounded-lg bg-studio-surface/90 border border-white/10 text-[13px] text-studio-text outline-none focus:border-studio-accent"
                 />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <label className="text-[10px] text-studio-muted space-y-1"><span>תאריך יעד</span><input type="date" value={dueDate} onChange={(e)=>setDueDate(e.target.value)} className="w-full h-8 px-2 rounded-lg bg-studio-surface border border-white/10 text-[11px] text-studio-text"/></label>
+                  <label className="text-[10px] text-studio-muted space-y-1"><span>עדיפות</span><select value={priority} onChange={(e)=>setPriority(e.target.value as "low"|"medium"|"high")} className="w-full h-8 px-2 rounded-lg bg-studio-surface border border-white/10 text-[11px] text-studio-text"><option value="low">נמוכה</option><option value="medium">בינונית</option><option value="high">גבוהה</option></select></label>
+                  <label className="text-[10px] text-studio-muted space-y-1"><span>תוויות (מופרדות בפסיק)</span><input value={labelsText} onChange={(e)=>setLabelsText(e.target.value)} placeholder="bug, frontend, urgent" className="w-full h-8 px-2 rounded-lg bg-studio-surface border border-white/10 text-[11px] text-studio-text"/></label>
+                </div>
                 <textarea
                   rows={3}
                   dir={kind === "code" ? "ltr" : "auto"}
@@ -332,6 +352,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = React.memo(
                             <h3 dir="auto" className="text-[13px] font-semibold text-studio-text leading-snug">
                               {card.title}
                             </h3>
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              {card.priority && <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${card.priority==="high"?"bg-rose-500/15 text-rose-300":card.priority==="low"?"bg-slate-500/15 text-slate-300":"bg-amber-500/15 text-amber-300"}`}>{card.priority==="high"?"עדיפות גבוהה":card.priority==="low"?"עדיפות נמוכה":"עדיפות בינונית"}</span>}
+                              {card.dueDate && <span className="px-1.5 py-0.5 rounded text-[9px] bg-white/5 text-studio-muted">יעד: {card.dueDate}</span>}
+                              {(card.labels||[]).map((label)=><span key={label} className="px-1.5 py-0.5 rounded text-[9px] bg-studio-accent/10 text-studio-accent">#{label}</span>)}
+                            </div>
 
                             {card.body &&
                               (card.kind === "code" ? (
