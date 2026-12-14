@@ -243,6 +243,7 @@ export async function uninstallInstallation(): Promise<MaintenanceResult> {
 
   const ps = [
     "$ErrorActionPreference = 'Continue'",
+    `while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 400 }`,
     "Get-Process -Name 'RA-Studio' -ErrorAction SilentlyContinue | Stop-Process -Force",
     "Start-Sleep -Milliseconds 700",
     ...exactTargets.map((target) => `if (Test-Path -LiteralPath ${JSON.stringify(target)}) { Remove-Item -LiteralPath ${JSON.stringify(target)} -Recurse -Force -ErrorAction Stop }`),
@@ -254,12 +255,14 @@ export async function uninstallInstallation(): Promise<MaintenanceResult> {
   ].join("; ");
   const encoded = Buffer.from(ps, "utf16le").toString("base64");
   try {
-    await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
-      windowsHide: true, timeout: 60000,
+    const cleanup = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
+      detached: true, stdio: "ignore", windowsHide: true,
     });
+    cleanup.once("error", (error) => console.error("[Options] Could not start delayed cleanup:", error));
+    cleanup.unref();
     return {
       success: true,
-      message: "R&A Studio and its known application data folders, shortcuts and Windows registration were removed. Personal documents outside the app-owned folders were not touched.",
+      message: "Full removal has been scheduled. The maintenance utility will close, then Windows will remove the application files, app-owned data folders, shortcuts, rollback backups and uninstall registration. Personal files outside those folders are not touched.",
       details: [...exactTargets, ...shortcuts],
     };
   } catch (error) {
