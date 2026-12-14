@@ -17,7 +17,7 @@ const INSTALLER_PAGE = path.join(DIST_DIR, "index.html");
 let installerWindow: BrowserWindow | null = null;
 let installInProgress = false;
 let installedExecutable: string | null = null;
-const maintenanceMode = app.commandLine.hasSwitch("options") || process.argv.includes("--options") || app.getName().toLowerCase().includes("options");
+const maintenanceMode = app.commandLine.hasSwitch("options") || process.argv.includes("--options") || app.getName().toLowerCase().includes("options") || path.basename(process.execPath).toLowerCase().includes("options");
 
 function isInstallerUrl(value: string): boolean {
   try {
