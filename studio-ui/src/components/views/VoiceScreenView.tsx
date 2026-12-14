@@ -401,7 +401,7 @@ export const VoiceScreenView: React.FC<VoiceScreenViewProps> = React.memo(
                       ) : (
                         <button
                           type="button"
-                          onClick={() => onConnectPeer(peer)}
+                          onClick={() => { if (!blockedPeers.includes(peer.id)) onConnectPeer(peer); }} disabled={blockedPeers.includes(peer.id)}
                           className="h-8 px-3.5 rounded-lg bg-studio-accent hover:bg-studio-accentHover text-studio-accentInk font-semibold text-[12px] shrink-0 transition-colors"
                         >
                           {t("connect")}
