@@ -54,6 +54,14 @@ function safeDestination(root: string, entryName: string): string {
 export async function repairInstallation(): Promise<MaintenanceResult> {
   if (process.platform !== "win32") return { success: false, message: "Repair is supported on Windows only." };
   const root = await findInstallDir();
+  try {
+    const running = await execFileAsync("tasklist.exe", ["/FI", "IMAGENAME eq RA-Studio.exe", "/FO", "CSV", "/NH"], {
+      windowsHide: true, timeout: 10000,
+    });
+    if (running.stdout.toLowerCase().includes('"ra-studio.exe"')) {
+      return { success: false, message: "Close R&A Studio on this computer before running Repair, then try again." };
+    }
+  } catch { /* tasklist failure is non-fatal; file replacement will report any lock errors */ }
   const archivePath = payloadPath();
   if (!fs.existsSync(archivePath)) {
     return { success: false, message: "Repair package is missing. Rebuild the release package and try again." };
