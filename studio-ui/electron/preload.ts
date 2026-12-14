@@ -30,6 +30,7 @@ export interface DesktopNotificationPayload {
 
 const studioBridge = {
   getVersion: (): Promise<string> => ipcRenderer.invoke("app:get-version"),
+  openOptions: (): Promise<{ success: boolean; message?: string }> => ipcRenderer.invoke("options:open"),
   getEngineToken: (): Promise<string> => ipcRenderer.invoke("engine:get-token"),
   clearAppCache: (): Promise<{ cleared: boolean; timestamp: number }> =>
     ipcRenderer.invoke("system:clear-cache"),
