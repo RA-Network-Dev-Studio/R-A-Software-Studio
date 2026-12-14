@@ -1,5 +1,6 @@
 import {
-  AlertTriangle,\n  ShieldBan,
+  AlertTriangle,
+  ShieldBan,
   HeadphoneOff,
   Headphones,
   Mic,
