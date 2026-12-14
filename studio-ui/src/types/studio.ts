@@ -168,6 +168,7 @@ export interface TraySyncState {
 
 export interface StudioBridgeAPI {
   getVersion: () => Promise<string>;
+  openOptions: () => Promise<{ success: boolean; message?: string }>;
   getEngineToken: () => Promise<string>;
   clearAppCache: () => Promise<{ cleared: boolean; timestamp: number }>;
   selectFolder: () => Promise<string | null>;
