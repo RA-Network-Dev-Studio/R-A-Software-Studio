@@ -18,6 +18,7 @@ export interface InstallerBridgeAPI {
   launchStudioAndQuit: () => Promise<boolean>;
   checkForUpdate: () => Promise<MaintenanceResult>;
   repairInstallation: () => Promise<MaintenanceResult>;
+  rollbackInstallation: () => Promise<MaintenanceResult>;
   uninstallInstallation: () => Promise<MaintenanceResult>;
   minimizeWindow: () => void;
   closeWindow: () => void;
