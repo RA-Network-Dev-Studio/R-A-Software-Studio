@@ -10,6 +10,7 @@ const installerBridge = {
   launchStudioAndQuit: (): Promise<boolean> => ipcRenderer.invoke("installer:launch-and-quit"),
   checkForUpdate: () => ipcRenderer.invoke("options:check-update"),
   repairInstallation: () => ipcRenderer.invoke("options:repair"),
+  rollbackInstallation: () => ipcRenderer.invoke("options:rollback"),
   uninstallInstallation: () => ipcRenderer.invoke("options:uninstall"),
   minimizeWindow: (): void => ipcRenderer.send("installer:minimize"),
   closeWindow: (): void => ipcRenderer.send("installer:close"),
