@@ -83,6 +83,9 @@ export interface BoardCard {
   body: string;
   language?: string;
   tag?: string;
+  dueDate?: string;
+  priority?: "low" | "medium" | "high";
+  labels?: string[];
   author: string;
   updatedAt: number;
 }
