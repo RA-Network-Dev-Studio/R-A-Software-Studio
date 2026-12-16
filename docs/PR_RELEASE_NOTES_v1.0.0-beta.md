@@ -4,7 +4,7 @@
 
 ## Review summary
 
-The native application now lives at the repository root. The Electron client, Go components, Node build and legacy installer sources remain in place. The new PowerShell entry point builds Velocity. The former helper is preserved as `scripts/build-alpha.ps1`. No legacy update, migration toast or external download runs by default.
+The native application now lives at the repository root. The Electron client, Go components, Node build and legacy installer sources remain in place. The new PowerShell entry point builds Velocity. The former helper is preserved as `scripts/build-alpha.ps1`. After login, Alpha now displays a dismissible Velocity announcement. Downloading requires a choice and an explicit click. There is no automatic update.
 
 ## Architecture and review map
 
@@ -42,11 +42,17 @@ The native application now lives at the repository root. The Electron client, Go
 3. Use disposable test projects. Avoid simultaneous editors or clients synchronizing the same paths. Verify both ends and do not reuse native data in Alpha.
 4. To roll back, exit the native tray process, uninstall only Velocity or remove the extracted folder, and reopen Alpha with its original data. Preserve the Windows account and export any encrypted work that must be transferred first. Uninstallation retains user data.
 
+## Automation
+
+- CI retains Go and Node checks and adds cached Windows Rust builds for main and beta branches. The CI artifact contains the executable, its integrity sidecar and a SHA-256 manifest.
+- The PR and weekly audit check Rust advisories, the checked-out Git index and common plaintext credential patterns in the built executable. Two exact test fixtures are recognized by digest. This is not a full history or entropy audit.
+- A version tag or manual dispatch builds from Cargo metadata and checks the release notes. Only the publication job has write access. Tag runs preserve an existing, verified CLI upload. A manual run can replace the four matching assets for the same commit.
+
 ## Verification
 
 - Passed cargo fmt --check, cargo check --locked, cargo clippy --locked --all-targets -- -D warnings, cargo build --release --locked and cargo test --locked (65 tests).
 - Tested the installation logic in both standard and animated modes before final packaging into fresh temporary directories using the VERIFY switch. Compared installed executable bytes, checked the two runtimes and sidecar, then uninstalled. Registry and shortcut changes intentionally excluded from that exercise.
-- Tested the legacy integration in a separate Alpha source copy with both TypeScript configurations. No real download was triggered. Publish the assets before enabling [the optional banner](../legacy-electron-migration-banner/README.md).
+- Tested both TypeScript configurations, the production Alpha build and the [migration banner](../legacy-electron-migration-banner/README.md) in an isolated Electron window using both languages and a mock bridge. Publish both assets before distributing the updated Alpha client.
 - System-command testing verified taskbar minimization, hiding on close and clean exit from the tray. Repeated openings returned identical popup bounds of 282 × 410 at 100% scale, centered at x = 1679 with a 10 px gap above the reported icon rectangle on the test display. Check secondary displays and alternate taskbar positions separately.
 - Captured 41 release views with an isolated profile, including diagnostics, repair results, the Hebrew feedback form and the tray. Both single and stacked alerts reported visible before capture. A 1.59 s toast observation found no uniformly bright triplets across 37 valid three-point samples within the alert. This does not cover every frame. A temporary shortcut returned the expected Velocity AppUserModelID. Media publication remains a separate editorial step.
 
@@ -57,9 +63,9 @@ The earlier beta benchmark recorded one process. In tests/native-media.ps1, 14 b
 | Release output | Bytes |
 | --- | ---: |
 | ra-studio.exe | 25,830,400 |
-| RA-Studio-Velocity-1.0.0-beta-Setup.exe | 8,322,246 |
-| RA-Studio-Velocity-1.0.0-beta-Installer.exe | 8,323,305 |
-| RA-Studio-Velocity-1.0.0-beta-Portable.zip | 10,956,596 |
+| RA-Studio-Velocity-1.0.0-beta-Setup.exe | 8,317,005 |
+| RA-Studio-Velocity-1.0.0-beta-Installer.exe | 8,322,456 |
+| RA-Studio-Velocity-1.0.0-beta-Portable.zip | 10,956,588 |
 
 Both PE icon groups contain 15 sizes from 16 to 256 px. FileVersion and ProductVersion strings use v1.0.0-beta. The four numeric Windows resource fields represent 1.0.0.10. The three prepared asset hashes match SHA256SUMS.txt, and the extracted executable matches the release binary. Recreate the manifest after any rebuild or signing.
 

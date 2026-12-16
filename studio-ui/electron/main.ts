@@ -1,3 +1,4 @@
+import { velocityDownloadUrl } from "./velocityDownload";
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, session, shell, IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import fs from "fs";
 import fsp from "fs/promises";
@@ -130,6 +131,10 @@ function createMainWindow(): void {
 }
 
 function registerIpcHandlers(): void {
+  secureHandle("velocity:download", async (event, kind: unknown) => {
+    if (event.sender !== mainWindow?.webContents) throw new Error("Invalid download sender");
+    await shell.openExternal(velocityDownloadUrl(kind));
+  });
   secureHandle("app:get-version", () => APP_DISPLAY_VERSION);
   secureHandle("engine:get-token", () => engineLocalToken);
   secureHandle("system:clear-cache", async () => {

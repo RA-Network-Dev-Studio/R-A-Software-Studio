@@ -1,25 +1,7 @@
-# Optional Alpha announcement
+# Velocity beta announcement in Alpha
 
-Only integrate after both named beta assets exist and are accessible to Alpha users. The target repository is private. Testers need repository access and a signed-in browser. No auto-update, filesystem access, background network request or forced redirect. The close button dismisses it for the current mount. The native dialog supports Escape and keyboard focus.
+The [React component and local assets](../studio-ui/src/components/legacy-electron-migration-banner/) are bundled into the authenticated Alpha workspace. Dismiss the toast to hide it for this mount. Escape or Back closes the comparison dialog. No remote content loads on startup.
 
-1. Copy this directory to `studio-ui/src/components/velocity`. Keep the PNG next to the CSS.
-2. Import `{ VelocityBanner }` from `"./velocity/VelocityBanner"` in `App.tsx`. Mount `<VelocityBanner language={language} />` immediately before `<TopBar` inside the authenticated return.
-3. Append to `studio-ui/electron/preload.ts` alongside the existing context bridge.
+An explicit download click calls the narrow preload bridge. The main process accepts only the trusted main renderer and resolves one of two fixed [release destinations](../studio-ui/electron/velocityDownload.ts) in the system browser. The browser may require a GitHub sign-in. Nothing is installed automatically. The tag and both assets need to be accessible before distributing this Alpha build.
 
-```ts
-contextBridge.exposeInMainWorld("velocityDownload", (kind: string) =>
-  ipcRenderer.invoke("velocity:download", kind));
-```
-
-4. In `studio-ui/electron/main.ts`, register beside the existing app:get-version handler. Retain the denial of window.open and the trusted sender check.
-
-```ts
-secureHandle("velocity:download", async (event, kind: unknown) => {
-  if (event.sender !== mainWindow?.webContents ||
-      (kind !== "Installer" && kind !== "Setup")) throw new Error("Invalid download");
-  const base = "https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.0-beta/";
-  await shell.openExternal(base + "RA-Studio-Velocity-1.0.0-beta-" + kind + ".exe");
-});
-```
-
-5. Test both languages, dismiss, Escape, both filenames and a rejected invalid option in a local Alpha build. An external browser handles download after an explicit click. The banner never installs or runs a file.
+Run `npm ci`, `npm run typecheck`, `npm run build` and `npm run test:velocity` in `studio-ui`. Tests use an isolated browser window and a mock download bridge.

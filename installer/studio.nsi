@@ -6,7 +6,10 @@ RequestExecutionLevel user
 !include "nsDialogs.nsh"
 !include "x64.nsh"
 !define PRODUCT "R&A Studio Velocity"
-!define VERSION "v1.0.0-beta"
+!ifndef PACKAGE_VERSION
+!define PACKAGE_VERSION "1.0.0-beta"
+!endif
+!define VERSION "v${PACKAGE_VERSION}"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RA-Studio-Velocity"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 Name "${PRODUCT}"
@@ -15,9 +18,9 @@ Caption "${PRODUCT} ${VERSION}"
 OutFile "..\target\verify-setup.exe"
 !else
 !ifdef ANIMATED
-OutFile "..\target\RA-Studio-Velocity-1.0.0-beta-Installer.exe"
+OutFile "..\target\RA-Studio-Velocity-${PACKAGE_VERSION}-Installer.exe"
 !else
-OutFile "..\target\RA-Studio-Velocity-1.0.0-beta-Setup.exe"
+OutFile "..\target\RA-Studio-Velocity-${PACKAGE_VERSION}-Setup.exe"
 !endif
 !endif
 InstallDir "$LOCALAPPDATA\RA-Studio-Velocity"

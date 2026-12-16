@@ -1,0 +1,15 @@
+name: Windows Rust toolchain
+description: Prepare cached Rust dependencies and a versioned audit tool
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        rustup toolchain install stable --profile minimal --component rustfmt,clippy
+        rustup default stable
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: velocity-windows
+        save-if: ${{ github.event_name == 'push' }}
+    - shell: pwsh
+      run: cargo install cargo-audit --version 0.23.0 --locked

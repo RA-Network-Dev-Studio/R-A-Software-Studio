@@ -6,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
+    $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+    if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid Cargo version' }
     if (!$Compiler) {
         $Compiler = (Get-Command makensis.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     }
@@ -33,7 +35,7 @@ try {
     }
     cargo fmt --check
     if ($LASTEXITCODE) { throw "format" }
-    cargo check --locked
+    cargo check --locked --all-targets
     if ($LASTEXITCODE) { throw "check" }
     cargo clippy --locked --all-targets -- -D warnings
     if ($LASTEXITCODE) { throw "clippy" }
@@ -44,29 +46,29 @@ try {
     Set-StudioSignature 'target/release/ra-studio.exe'
     $digest=(Get-FileHash -LiteralPath target/release/ra-studio.exe -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath target/release/ra-studio.exe.sha256 -Value $digest -Encoding Ascii
-    $crt = Get-ChildItem -Path 'C:\Program Files (x86)\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT','C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT' -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+    $crt = Get-ChildItem -Path 'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT','C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
     if (!$crt) { throw 'Install the x64 VC143 redistributable files from Visual Studio.' }
     New-Item -ItemType Directory -Path target/runtime -Force | Out-Null
     foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll') {
         Copy-Item -LiteralPath (Join-Path $crt.FullName $dll) -Destination target/runtime -Force
     }
-    $options = @('/INPUTCHARSET','UTF8','/V2')
+    $options = @('/INPUTCHARSET','UTF8','/V2',"/DPACKAGE_VERSION=$version")
     if ($VerifyOnly) { $options += '/DVERIFY' }
     & $Compiler @options 'installer/studio.nsi'
     if ($LASTEXITCODE) { throw "NSIS" }
     if (!$VerifyOnly) {
-        Set-StudioSignature 'target/RA-Studio-Velocity-1.0.0-beta-Setup.exe'
+        Set-StudioSignature "target/RA-Studio-Velocity-$version-Setup.exe"
         & $Compiler @options '/DANIMATED' 'installer/studio.nsi'
         if ($LASTEXITCODE) { throw "Animated installer" }
-        Set-StudioSignature 'target/RA-Studio-Velocity-1.0.0-beta-Installer.exe'
+        Set-StudioSignature "target/RA-Studio-Velocity-$version-Installer.exe"
         $staging = Join-Path 'target' ('portable-' + [guid]::NewGuid().ToString('N'))
-        $folder = Join-Path $staging 'RA-Studio-Velocity-1.0.0-beta-Portable'
+        $folder = Join-Path $staging "RA-Studio-Velocity-$version-Portable"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         Copy-Item -LiteralPath 'target/release/ra-studio.exe' -Destination (Join-Path $folder 'RA-Studio.exe')
         Copy-Item -LiteralPath 'target/release/ra-studio.exe.sha256' -Destination (Join-Path $folder 'RA-Studio.exe.sha256')
         Copy-Item -LiteralPath 'target/runtime/vcruntime140.dll','target/runtime/vcruntime140_1.dll','assets/Heebo-LICENSE.txt','assets/Media-LICENSE.txt','assets/Lucide-LICENSE.txt','assets/LICENSE.txt' -Destination $folder
-        Compress-Archive -LiteralPath $folder -DestinationPath 'target/RA-Studio-Velocity-1.0.0-beta-Portable.zip' -Force
-        $files = 'RA-Studio-Velocity-1.0.0-beta-Setup.exe','RA-Studio-Velocity-1.0.0-beta-Installer.exe','RA-Studio-Velocity-1.0.0-beta-Portable.zip'
+        Compress-Archive -LiteralPath $folder -DestinationPath "target/RA-Studio-Velocity-$version-Portable.zip" -Force
+        $files = "RA-Studio-Velocity-$version-Setup.exe","RA-Studio-Velocity-$version-Installer.exe","RA-Studio-Velocity-$version-Portable.zip"
         $manifest = foreach ($file in $files) {
             $hash = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path target $file)
             "$($hash.Hash.ToLowerInvariant())  $file"

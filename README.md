@@ -73,7 +73,7 @@ Argon2id protects new profile passwords. AES-256-GCM authenticates stored data, 
 | installer/studio.nsi, installer/package.ps1 | Both Windows install paths, portable archive and checksums |
 | vendor | [Two documented upstream adaptations](vendor/README.md) |
 | studio-ui, go-core, engine | Preserved Alpha client and engine sources |
-| legacy-electron-migration-banner | [Optional announcement](legacy-electron-migration-banner/README.md) with no automatic update |
+| legacy-electron-migration-banner | [Dismissible Alpha announcement](legacy-electron-migration-banner/README.md) after sign-in. Downloads open only on request |
 
 [Security policy](SECURITY.md) · [Contributor guide](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [License](LICENSE) · [Media rights](TRADEMARKS_AND_MEDIA_RIGHTS.md)
 

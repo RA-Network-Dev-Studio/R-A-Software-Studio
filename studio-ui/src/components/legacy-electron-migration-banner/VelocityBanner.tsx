@@ -13,7 +13,7 @@ export function VelocityBanner({ language }: { language: "he" | "en" }) {
   const [failed, fail] = useState(false);
   const he = language === "he";
   const t = (a: string, b: string) => he ? a : b;
-  if (dismissed) return null;
+  if (dismissed || typeof window.velocityDownload !== "function") return null;
   const title = <div className="vel-identity" dir="ltr"><i aria-hidden="true" /><div><strong>R&amp;A Studio Velocity</strong><small>v1.0.0-beta · Windows x64</small></div></div>;
   const download = t("הורדה","Download");
   return <aside className="vel-banner" dir={he ? "rtl" : "ltr"}>
@@ -21,7 +21,7 @@ export function VelocityBanner({ language }: { language: "he" | "en" }) {
     {title}
     <p>{t("בנינו את הסטודיו מחדש ב־Rust. אפשר לנסות את הבטא לצד האלפא.","Rebuilt in Rust. Try the beta alongside your Alpha installation.")}</p>
     <button type="button" onClick={() => dialog.current?.showModal()}>{download}</button>
-    <dialog ref={dialog} aria-labelledby="vel-heading" onClose={() => fail(false)}>
+    <dialog onKeyDown={event => event.stopPropagation()} ref={dialog} aria-labelledby="vel-heading" onClose={() => fail(false)}>
       {title}
       <h2 id="vel-heading">{t("אותו סטודיו, מנוע חדש","The studio, rebuilt")}</h2>
       <p>{t("ממשק GPUI מצייר ישירות בכרטיס הגרפי. אין מנוע דפדפן ברקע. בבדיקת מנוחה נמדדו כ־26 MiB של זיכרון פרטי ופחות מ־0.1% מעבד.","GPUI renders directly on the GPU without a browser engine. Idle tests recorded about 26 MiB private memory and under 0.1% CPU.")}</p>
