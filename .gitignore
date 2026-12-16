@@ -1,4 +1,11 @@
-$gitignore = @"
+/target/
+.env
+.env.*
+/.cargo/credentials*
+/.cargo/*.local.toml
+*.dpapi
+*.webhook
+
 node_modules/
 dist/
 dist-electron/
@@ -7,14 +14,10 @@ release/
 build/
 .studio-snapshots/
 installer/resources/payload.zip
-engine/bin/*.exe
-go-core/bin/*.exe
 *.exe
 *.zip
 *.log
-.env
-.env.*
 .DS_Store
 Thumbs.db
-"@
-[System.IO.File]::WriteAllText("$PWD\.gitignore", $gitignore, [System.Text.UTF8Encoding]::new($false))
+/docs/screenshots/
+/docs/gpui_examples/

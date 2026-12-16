@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="494" height="260" viewBox="0 0 247 130">
+<path fill="#fff" d="M0 0H247V130H0Z"/>
+<path stroke="#b31942" stroke-width="10" d="M0 5H247 M0 25H247 M0 45H247 M0 65H247 M0 85H247 M0 105H247 M0 125H247"/>
+<path fill="#0a3161" d="M0 0H98.8V70H0Z"/>
+<defs><path id="s" fill="white" d="M0-4 2.35 3.24 -3.8-1.24 3.8-1.24 -2.35 3.24Z"/></defs>
+<use href="#s" x="8.23" y="7"/><use href="#s" x="24.70" y="7"/><use href="#s" x="41.17" y="7"/><use href="#s" x="57.63" y="7"/><use href="#s" x="74.10" y="7"/><use href="#s" x="90.57" y="7"/>
+<use href="#s" x="16.47" y="14"/><use href="#s" x="32.93" y="14"/><use href="#s" x="49.40" y="14"/><use href="#s" x="65.87" y="14"/><use href="#s" x="82.33" y="14"/>
+<use href="#s" x="8.23" y="21"/><use href="#s" x="24.70" y="21"/><use href="#s" x="41.17" y="21"/><use href="#s" x="57.63" y="21"/><use href="#s" x="74.10" y="21"/><use href="#s" x="90.57" y="21"/>
+<use href="#s" x="16.47" y="28"/><use href="#s" x="32.93" y="28"/><use href="#s" x="49.40" y="28"/><use href="#s" x="65.87" y="28"/><use href="#s" x="82.33" y="28"/>
+<use href="#s" x="8.23" y="35"/><use href="#s" x="24.70" y="35"/><use href="#s" x="41.17" y="35"/><use href="#s" x="57.63" y="35"/><use href="#s" x="74.10" y="35"/><use href="#s" x="90.57" y="35"/>
+<use href="#s" x="16.47" y="42"/><use href="#s" x="32.93" y="42"/><use href="#s" x="49.40" y="42"/><use href="#s" x="65.87" y="42"/><use href="#s" x="82.33" y="42"/>
+<use href="#s" x="8.23" y="49"/><use href="#s" x="24.70" y="49"/><use href="#s" x="41.17" y="49"/><use href="#s" x="57.63" y="49"/><use href="#s" x="74.10" y="49"/><use href="#s" x="90.57" y="49"/>
+<use href="#s" x="16.47" y="56"/><use href="#s" x="32.93" y="56"/><use href="#s" x="49.40" y="56"/><use href="#s" x="65.87" y="56"/><use href="#s" x="82.33" y="56"/>
+<use href="#s" x="8.23" y="63"/><use href="#s" x="24.70" y="63"/><use href="#s" x="41.17" y="63"/><use href="#s" x="57.63" y="63"/><use href="#s" x="74.10" y="63"/><use href="#s" x="90.57" y="63"/>
+</svg>

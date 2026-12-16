@@ -1,0 +1,478 @@
+use crate::storage::atomic;
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag, aead::AeadInPlace};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+const V3: &str = "RA-STUDIO-VAULT-V3";
+const SESSION: &[u8] = b"RA-Studio/dpapi-session/v2";
+const V2: &str = "RA-STUDIO-VAULT-V2";
+const INVALID: &str = "סיסמה שגויה או קובץ פרופיל פגום";
+type Key = Zeroizing<[u8; 32]>;
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut x = [0; N];
+    getrandom::fill(&mut x).map_err(|_| anyhow::anyhow!("random"))?;
+    Ok(x)
+}
+fn user(name: &str) -> Result<String> {
+    let name = name.trim();
+    ensure!(
+        (2..=32).contains(&name.encode_utf16().count())
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_. -".contains(c)),
+        "שם המשתמש חייב להכיל 2–32 תווים תקינים"
+    );
+    Ok(name.to_owned())
+}
+fn dpapi(input: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
+    crate::sealed::protect(input, SESSION, encrypt).context("Windows DPAPI")
+}
+fn token_key(path: &Path, legacy: bool) -> Result<Key> {
+    let raw = crate::vault::bounded(path, 16384)?;
+    let bytes = dpapi(&raw, false).or_else(|e| {
+        if legacy {
+            crate::sealed::protect(&raw, b"", false).ok_or(e)
+        } else {
+            Err(e)
+        }
+    })?;
+    let mut key = Key::default();
+    hex::decode_to_slice(&bytes, key.as_mut())?;
+    Ok(key)
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    pub username: String,
+    identity_key_hex: String,
+    created_at: u64,
+    pub avatar_data_url: Option<String>,
+    pub banner_data_url: Option<String>,
+}
+impl Drop for Identity {
+    fn drop(&mut self) {
+        self.identity_key_hex.zeroize();
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Envelope {
+    format: String,
+    username: String,
+    kdf: Value,
+    cipher: String,
+    iv_hex: String,
+    auth_tag_hex: String,
+    ciphertext_hex: String,
+    updated_at: u64,
+}
+fn derive(kdf: &Value, password: &str) -> Result<Key> {
+    let mut key = Key::default();
+    let salt = hex::decode(kdf["saltHex"].as_str().context("salt")?)?;
+    ensure!(salt.len() == 32, INVALID);
+    let param = |k: &str| kdf[k].as_u64().context("KDF");
+    match kdf["algorithm"].as_str() {
+        Some("Argon2id") => {
+            ensure!(
+                param("memoryKiB")? == 65536
+                    && param("iterations")? == 3
+                    && param("parallelism")? == 1
+                    && param("version")? == 19,
+                INVALID
+            );
+            let params =
+                argon2::Params::new(65536, 3, 1, Some(32)).map_err(|_| anyhow::anyhow!(INVALID))?;
+            let mut blocks = Zeroizing::new(vec![argon2::Block::default(); params.block_count()]);
+            argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+                .hash_password_into_with_memory(
+                    password.as_bytes(),
+                    &salt,
+                    key.as_mut(),
+                    &mut *blocks,
+                )
+                .map_err(|_| anyhow::anyhow!(INVALID))?;
+        }
+        Some("scrypt") => {
+            let (n, r, p) = (param("N")?, param("r")?, param("p")?);
+            ensure!(
+                matches!(n, 16384 | 32768)
+                    && (1..=16).contains(&r)
+                    && (1..=4).contains(&p)
+                    && 128 * r * (n + p + 2) <= 64 * 1024 * 1024,
+                INVALID
+            );
+            let params = scrypt::Params::new(n.ilog2() as u8, r as u32, p as u32, 32)
+                .map_err(|_| anyhow::anyhow!(INVALID))?;
+            scrypt::scrypt(password.as_bytes(), &salt, &params, key.as_mut())
+                .map_err(|_| anyhow::anyhow!(INVALID))?;
+        }
+        Some("PBKDF2") => {
+            let n = param("iterations")?;
+            ensure!((100000..=1000000).contains(&n), INVALID);
+            pbkdf2::pbkdf2_hmac::<sha2::Sha512>(password.as_bytes(), &salt, n as u32, key.as_mut());
+        }
+        _ => bail!(INVALID),
+    }
+    Ok(key)
+}
+fn fresh(password: &str) -> Result<(Key, Value)> {
+    ensure!(
+        (12..=1024).contains(&password.encode_utf16().count()),
+        "נדרשת סיסמה באורך 12–1024 תווים"
+    );
+    fresh_key(password)
+}
+fn fresh_key(password: &str) -> Result<(Key, Value)> {
+    let kdf = json!({"algorithm":"Argon2id","version":19,"memoryKiB":65536,"iterations":3,"parallelism":1,"saltHex":hex::encode(random::<32>()?)});
+    Ok((derive(&kdf, password)?, kdf))
+}
+impl Envelope {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(fs::metadata(path)?.len() <= 22 * 1024 * 1024, INVALID);
+        let v: Self = serde_json::from_slice(&crate::vault::bounded(path, 22 * 1024 * 1024)?)?;
+        ensure!(
+            matches!(v.format.as_str(), V3 | V2 | "RA-STUDIO-VAULT-V1")
+                && (v.format == V3) == (v.kdf["algorithm"] == "Argon2id")
+                && v.cipher == "AES-256-GCM"
+                && (2..=32).contains(&v.username.encode_utf16().count())
+                && v.iv_hex.len() == 24
+                && v.auth_tag_hex.len() == 32
+                && v.ciphertext_hex.len() <= 20 * 1024 * 1024,
+            INVALID
+        );
+        Ok(v)
+    }
+    fn decrypt(self, key: Key) -> Result<Session> {
+        let aad = if self.format == V3 {
+            format!("{V3}:{}:{}", self.username, self.kdf)
+        } else if self.format == V2 {
+            format!("{V2}:{}", self.username)
+        } else {
+            String::new()
+        };
+        let mut plain = Zeroizing::new(hex::decode(self.ciphertext_hex)?);
+        let cipher =
+            Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| anyhow::anyhow!("invalid key"))?;
+        cipher
+            .decrypt_in_place_detached(
+                Nonce::from_slice(&hex::decode(self.iv_hex)?),
+                aad.as_bytes(),
+                plain.as_mut_slice(),
+                Tag::from_slice(&hex::decode(self.auth_tag_hex)?),
+            )
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let identity: Identity = serde_json::from_slice(&plain)?;
+        ensure!(
+            identity.username == self.username
+                && identity.identity_key_hex.len() == 64
+                && identity
+                    .identity_key_hex
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit()),
+            INVALID
+        );
+        Ok(Session {
+            identity,
+            key,
+            kdf: self.kdf,
+        })
+    }
+    fn unlock(self, password: &str) -> Result<Session> {
+        let key = derive(&self.kdf, password)?;
+        self.decrypt(key)
+    }
+}
+pub struct Session {
+    pub identity: Identity,
+    key: Key,
+    kdf: Value,
+}
+impl Session {
+    pub fn peer_key(&self) -> Result<Key> {
+        let mut seed = Key::default();
+        hex::decode_to_slice(&self.identity.identity_key_hex, seed.as_mut())?;
+        let mut key = Key::default();
+        hkdf::Hkdf::<sha2::Sha256>::new(None, seed.as_ref())
+            .expand(b"RA-STUDIO/p2p-identity/v1", key.as_mut())
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        Ok(key)
+    }
+    fn seal(&self) -> Result<Vec<u8>> {
+        let iv = random::<12>()?;
+        let mut data = Zeroizing::new(serde_json::to_vec(&self.identity)?);
+        let version = if self.kdf["algorithm"] == "Argon2id" {
+            V3
+        } else {
+            V2
+        };
+        let aad = if version == V3 {
+            format!("{V3}:{}:{}", self.identity.username, self.kdf)
+        } else {
+            format!("{V2}:{}", self.identity.username)
+        };
+        let cipher = Aes256Gcm::new_from_slice(self.key.as_ref())
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&iv), aad.as_bytes(), data.as_mut_slice())
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        ensure!(data.len() <= 10 * 1024 * 1024, INVALID);
+        Ok(serde_json::to_vec_pretty(&Envelope {
+            format: version.into(),
+            username: self.identity.username.clone(),
+            cipher: "AES-256-GCM".into(),
+            kdf: self.kdf.clone(),
+            iv_hex: hex::encode(iv),
+            auth_tag_hex: hex::encode(tag),
+            ciphertext_hex: hex::encode(&*data),
+            updated_at: now(),
+        })?)
+    }
+}
+pub enum Action {
+    Register(String),
+    Login,
+    Change(Zeroizing<String>),
+    Delete,
+    Import(PathBuf),
+}
+pub struct Auth {
+    dir: PathBuf,
+    pub session: Option<Session>,
+    pub username: Option<String>,
+    pub remember: bool,
+    failures: u32,
+    until: Instant,
+}
+fn remove(path: &Path) -> Result<()> {
+    if path.try_exists()? {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+impl Auth {
+    pub fn open(root: &Path) -> Result<Self> {
+        crate::vault::secure_dir(&root.join("security"))?;
+        let mut auth = Self {
+            dir: root.join("security"),
+            session: None,
+            username: None,
+            remember: true,
+            failures: 0,
+            until: Instant::now(),
+        };
+        if auth.profile().try_exists()? {
+            let v = Envelope::read(&auth.profile())?;
+            auth.username = Some(v.username.clone());
+            if auth.token().try_exists()? {
+                let resume = || -> Result<Session> {
+                    let key = token_key(&auth.token(), v.format != V3)?;
+                    let legacy = v.format != V3;
+                    let session = v.decrypt(key)?;
+                    if legacy {
+                        auth.save_token(&session)?;
+                    }
+                    Ok(session)
+                };
+                if let Ok(s) = resume() {
+                    auth.session = Some(s)
+                } else {
+                    remove(&auth.token())?;
+                }
+            } else {
+                auth.remember = false
+            }
+        } else {
+            remove(&auth.token())?;
+        }
+        Ok(auth)
+    }
+    // Read-only scan. Unlike opening a session this never changes an invalid token.
+    pub(crate) fn integrity_check(&self) -> Option<impl FnOnce() -> Result<()> + Send + use<>> {
+        let key = self.session.as_ref()?.key.clone();
+        let path = self.profile();
+        let token = self.token();
+        let remember = self.remember;
+        Some(move || {
+            if remember {
+                ensure!(fs::metadata(&token)?.len() < 16384, INVALID);
+                let decoded = token_key(&token, false)?;
+                ensure!(crate::vault::equal(decoded.as_ref(), key.as_ref()), INVALID)
+            } else {
+                ensure!(!token.try_exists()?, INVALID);
+                let probe = Zeroizing::new(random::<32>()?);
+                ensure!(
+                    crate::vault::equal(
+                        &dpapi(&dpapi(probe.as_ref(), true)?, false)?,
+                        probe.as_ref()
+                    ),
+                    INVALID
+                );
+            }
+            Envelope::read(&path)?.decrypt(key)?;
+            Ok(())
+        })
+    }
+    pub(crate) fn modern(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.kdf["algorithm"] == "Argon2id")
+    }
+    pub fn profile(&self) -> PathBuf {
+        self.dir.join("profile.rastudio")
+    }
+    fn token(&self) -> PathBuf {
+        self.dir.join("session.dpapi")
+    }
+    fn save_token(&self, s: &Session) -> Result<()> {
+        let token = Zeroizing::new(hex::encode(s.key.as_slice()));
+        atomic(&self.token(), &dpapi(token.as_bytes(), true)?)
+    }
+    pub fn lock(&mut self) -> Result<()> {
+        remove(&self.token())?;
+        self.session = None;
+        self.remember = false;
+        Ok(())
+    }
+    pub fn remember(&mut self, enabled: bool) -> Result<()> {
+        if enabled {
+            self.save_token(self.session.as_ref().context("locked")?)?;
+        } else {
+            remove(&self.token())?;
+        }
+        self.remember = enabled;
+        Ok(())
+    }
+    pub fn edit(&mut self, name: &str, image: Option<(bool, Option<String>)>) -> Result<()> {
+        let name = user(name)?;
+        let mut s = Envelope::read(&self.profile())?
+            .decrypt(self.session.as_ref().context("locked")?.key.clone())?;
+        s.identity.username = name.clone();
+        if let Some((banner, data)) = image {
+            if banner {
+                s.identity.banner_data_url = data
+            } else {
+                s.identity.avatar_data_url = data
+            }
+        }
+        atomic(&self.profile(), &s.seal()?)?;
+        self.username = Some(name);
+        self.session = Some(s);
+        Ok(())
+    }
+    pub fn run(&mut self, action: Action, password: &str) -> Result<()> {
+        ensure!(
+            !password.is_empty() && password.encode_utf16().count() <= 1024,
+            "יש להזין סיסמה"
+        );
+        let path = self.profile();
+        let mut write = false;
+        let s = match action {
+            Action::Register(name) => {
+                ensure!(!path.try_exists()?, "כבר קיים פרופיל");
+                let username = user(&name)?;
+                let (key, kdf) = fresh(password)?;
+                write = true;
+                Session {
+                    key,
+                    kdf,
+                    identity: Identity {
+                        username,
+                        created_at: now(),
+                        identity_key_hex: hex::encode(Zeroizing::new(random::<32>()?).as_slice()),
+                        avatar_data_url: None,
+                        banner_data_url: None,
+                    },
+                }
+            }
+            Action::Login => {
+                let wait = self.until.saturating_duration_since(Instant::now());
+                ensure!(wait.is_zero(), "נסה שוב בעוד {} שניות", wait.as_secs() + 1);
+                match Envelope::read(&path)?.unlock(password) {
+                    Ok(mut s) => {
+                        if s.kdf["algorithm"] != "Argon2id" {
+                            (s.key, s.kdf) = fresh_key(password)?;
+                            write = true;
+                        }
+                        s
+                    }
+                    Err(_) => {
+                        self.failures += 1;
+                        if self.failures >= 2 {
+                            let secs = (1u64 << (self.failures - 2).min(5)).min(30);
+                            self.until = Instant::now() + Duration::from_secs(secs);
+                            bail!("סיסמה שגויה. נסה שוב בעוד {secs} שניות")
+                        }
+                        bail!(INVALID)
+                    }
+                }
+            }
+            Action::Change(new) => {
+                ensure!(self.session.is_some(), "locked");
+                let old = Envelope::read(&path)?.unlock(password)?;
+                let (key, kdf) = fresh(&new)?;
+                write = true;
+                Session {
+                    key,
+                    kdf,
+                    identity: old.identity,
+                }
+            }
+            Action::Delete => {
+                ensure!(self.session.is_some(), "locked");
+                Envelope::read(&path)?.unlock(password)?;
+                self.lock()?;
+                remove(&path)?;
+                self.username = None;
+                self.failures = 0;
+                self.until = Instant::now();
+                return Ok(());
+            }
+            Action::Import(src) => {
+                let v = Envelope::read(&src)?;
+                let mut s = v.unlock(password)?;
+                if s.kdf["algorithm"] != "Argon2id" {
+                    (s.key, s.kdf) = fresh_key(password)?;
+                }
+                let bytes = s.seal()?;
+                if path.try_exists()? {
+                    atomic(
+                        &self.dir.join(format!("profile.rastudio.backup-{}", now())),
+                        &fs::read(&path)?,
+                    )?;
+                }
+                self.lock()?;
+                atomic(&path, &bytes)?;
+                self.username = Some(s.identity.username.clone());
+                self.failures = 0;
+                self.until = Instant::now();
+                return Ok(());
+            }
+        };
+        if write {
+            atomic(&path, &s.seal()?)?;
+        }
+        self.username = Some(s.identity.username.clone());
+        self.failures = 0;
+        self.until = Instant::now();
+        if self.remember {
+            self.save_token(&s)?
+        } else {
+            remove(&self.token())?
+        }
+        self.session = Some(s);
+        Ok(())
+    }
+}

@@ -1,0 +1,26 @@
+# Changelog
+
+## v1.0.0-beta · Windows x64 staff preview
+
+- Adopted the Velocity brand across the native client, notification windows, executable resources and installers.
+- Added the animated GPUI installer introduction, standard setup and portable archive. Alpha remains separate.
+- Restored taskbar minimize, tray-only close, monitor work-area positioning and a taller tray layout.
+- Added a Direct3D backdrop pass and refined Hebrew feedback layout.
+- Updated DTLS key exchange dependencies. See [vendor changes](vendor/README.md).
+- Prepared an optional Alpha migration banner and publication media slots.
+
+## Native development milestones
+
+| Build | Change |
+| --- | --- |
+| 1.0.0.9 | Argon2id profile migration, encrypted local data, Noise XX, eight security checks |
+| 1.0.0.8 | Welcome screen, password slider, network settings and theme icons |
+| 1.0.0.7 | Security Center, desktop notification stack and sound controls |
+| 1.0.0.6 | Text selection, search transitions, dropdowns and restart shortcut |
+| 1.0.0.5 | On-demand feedback composer with attachments |
+| 1.0.0.4 | Login, chat, localization and navigation polish |
+| 1.0.0.3 | Native capture and sharing picker, portable packaging |
+
+## 1.0.0-alpha.3 · Legacy
+
+The Electron renderer and Go engine remain available independently. Native profiles and the encrypted peer protocol are not backward-compatible.
