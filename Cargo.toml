@@ -1,0 +1,95 @@
+[package]
+name = "ra-studio"
+version = "1.0.0-beta"
+edition = "2024"
+
+[dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Shell_PropertiesSystem","Win32_System_Com_StructuredStorage","Win32_UI_WindowsAndMessaging"] }
+gpui_renderer_d3d11 = "0.3.0"
+memchr="2"
+argon2={version="0.5",features=["zeroize"]}
+hkdf="0.12"
+snow="0.10"
+aes={version="0.8",features=["zeroize"]}
+
+unicode-segmentation = "1"
+unicode-bidi = "0.3"
+reqwest = {version="0.12.28",default-features=false,features=["rustls-tls","http2","multipart","stream"]}
+gpui = { version = "0.3.0", features = ["profiler"] }
+gpui_platform = "0.3.0"
+
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+aes-gcm = "0.10"
+scrypt = { version = "0.11", default-features = false }
+pbkdf2 = "0.12"
+sha2 = "0.10"
+getrandom = "0.3"
+hex = "0.4"
+zeroize = "1"
+windows-sys = { version = "0.61", features = ["Win32_Globalization","Win32_Security_Authorization","Win32_Security_Cryptography", "Win32_Foundation","Win32_System_ProcessStatus","Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell","Win32_UI_Controls", "Win32_Graphics_Dwm","Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_UI_HiDpi","Win32_Storage_Xps"] }
+tempfile = "3"
+rusty-leveldb = "4"
+rfd = "0.15"
+base64 = "0.22"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "process", "sync", "macros", "io-util"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio-tungstenite = "0.29"
+notify = "8"
+walkdir = "3.1.1"
+chrono = "0.4.46"
+async-channel = "2.5.0"
+futures-util = "0.3.34"
+subtle = "2.6.1"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+cpal = "0.16"
+opus = "0.3.1"
+nnnoiseless = {version="0.5",default-features=false}
+webrtc = "0.17.4"
+windows-capture = "2"
+nokhwa = {version="0.10.11",default-features=false,features=["input-msmf","decoding"]}
+openh264 = "0.9"
+bytes = "1"
+hyper = {version="1",features=["client","http1"]}
+hyper-util = {version="0.1",features=["tokio"]}
+http-body-util = "0.1"
+ringbuf = "0.6"
+
+[profile.dev.package.argon2]
+opt-level=3
+[profile.dev.package.blake2]
+opt-level=3
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev]
+debug = 0
+
+
+[profile.release]
+lto = "fat"
+strip = "symbols"
+codegen-units = 1
+opt-level = "s"
+debug = 0
+
+[build-dependencies]
+subtle="2.6"
+aes-gcm="0.10"
+getrandom="0.3"
+zeroize="1"
+base64="0.22"
+windows-sys={version="0.61",features=["Win32_Security_Cryptography","Win32_Foundation"]}
+winresource = "0.1.34"
+
+[patch.crates-io]
+dtls = { path = "vendor/dtls" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }

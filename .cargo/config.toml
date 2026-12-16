@@ -1,0 +1,3 @@
+# build.rs reads the DPAPI-protected user variable. Never store its value here.
+[alias]
+studio-release = "build --release --locked"

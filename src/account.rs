@@ -1,0 +1,1557 @@
+use crate::{
+    auth::{Action, Auth},
+    screens::group,
+    shell::{Page, Studio},
+    storage::*,
+    ui::*,
+};
+use anyhow::{Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gpui::{prelude::*, *};
+use std::{path::PathBuf, sync::Arc};
+use zeroize::Zeroizing;
+
+#[derive(PartialEq, Eq, Hash, Copy, Clone)]
+pub(crate) enum Field {
+    Title,
+    Body,
+    Name,
+    Password,
+    New,
+    Confirm,
+    Removal,
+}
+#[derive(PartialEq, Copy, Clone)]
+pub(crate) enum Mode {
+    Normal,
+    Import,
+    Delete,
+}
+pub struct Account {
+    pub store: Store,
+    pub(crate) auth: Option<Auth>,
+    pub status: String,
+    pub busy: bool,
+    pub(crate) input: Option<Field>,
+    pub draft_title: String,
+    pub draft_column: usize,
+    pub column_menu: bool,
+    volume_drag: Option<u8>,
+    pub draft_body: String,
+    pub code: bool,
+    pub(crate) mode: Mode,
+    username: String,
+    pass: Zeroizing<String>,
+    new_pass: Zeroizing<String>,
+    removal: Zeroizing<String>,
+    confirm: Zeroizing<String>,
+    show: Option<Field>,
+    pub(crate) language_open: bool,
+    import: Option<PathBuf>,
+    avatar: Option<Arc<Image>>,
+    banner: Option<Arc<Image>>,
+    edits: std::collections::HashMap<Field, crate::editor::Editor>,
+}
+fn image(value: Option<&str>) -> Option<Arc<Image>> {
+    let (head, raw) = value?.split_once(',')?;
+    let format = match head {
+        "data:image/png;base64" => ImageFormat::Png,
+        "data:image/jpeg;base64" => ImageFormat::Jpeg,
+        "data:image/webp;base64" => ImageFormat::Webp,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(
+        format,
+        STANDARD.decode(raw).ok()?,
+    )))
+}
+impl Account {
+    pub fn new() -> Self {
+        let store = Store::load().unwrap_or_else(|e| fatal(e));
+        let auth = Auth::open(&store.dir).unwrap_or_else(|e| fatal(e));
+        let mut state = Self {
+            store,
+            auth: Some(auth),
+            status: String::new(),
+            busy: false,
+            input: None,
+            draft_title: String::new(),
+            draft_column: 0,
+            column_menu: false,
+            volume_drag: None,
+            draft_body: String::new(),
+            code: false,
+            mode: Mode::Normal,
+            username: String::new(),
+            pass: Default::default(),
+            new_pass: Default::default(),
+            removal: Default::default(),
+            confirm: Default::default(),
+            show: None,
+            language_open: false,
+            import: None,
+            avatar: None,
+            banner: None,
+            edits: Default::default(),
+        };
+        if state.locked() {
+            state.store.park();
+        }
+        state.reset_fields();
+        state.images();
+        if let Some(msg) = &state.store.warning {
+            state.status = msg.clone()
+        }
+        state
+    }
+    fn images(&mut self) {
+        let id = self
+            .auth
+            .as_ref()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| &s.identity);
+        self.avatar = image(id.and_then(|i| i.avatar_data_url.as_deref()));
+        self.banner = image(id.and_then(|i| i.banner_data_url.as_deref()));
+    }
+    pub fn locked(&self) -> bool {
+        self.auth.as_ref().is_none_or(|a| a.session.is_none())
+    }
+    fn register(&self) -> bool {
+        self.auth.as_ref().is_some_and(|a| a.username.is_none()) && self.mode != Mode::Import
+    }
+    pub fn name(&self) -> String {
+        self.auth
+            .as_ref()
+            .and_then(|a| a.username.clone())
+            .unwrap_or_default()
+    }
+    pub fn reset_fields(&mut self) {
+        self.mode = Mode::Normal;
+        self.username = self.name();
+        self.show = None;
+        self.language_open = false;
+        self.column_menu = false;
+        self.edits.clear();
+        self.volume_drag = None;
+        self.pass = Default::default();
+        self.new_pass = Default::default();
+        self.removal = Default::default();
+        self.confirm = Default::default();
+        self.import = None;
+        self.status.clear();
+        self.input = if self.locked() {
+            Some(if self.register() {
+                Field::Name
+            } else {
+                Field::Password
+            })
+        } else {
+            None
+        };
+    }
+    pub fn lock(&mut self) -> Result<()> {
+        self.auth
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?
+            .lock()?;
+        self.draft_title.clear();
+        self.draft_body.clear();
+        self.code = false;
+        self.images();
+        Ok(())
+    }
+    fn set(&mut self, k: &str, v: &str) -> Result<()> {
+        self.store.put(k, v)?;
+        Ok(())
+    }
+    pub fn clear_card_history(&mut self) {
+        self.edits.remove(&Field::Title);
+        self.edits.remove(&Field::Body);
+    }
+    pub fn with_editor(&mut self, f: Field, op: impl FnOnce(&mut crate::editor::Editor)) {
+        let mut editor = self.edits.remove(&f).unwrap_or_else(|| {
+            let mut e = crate::editor::Editor::default();
+            e.place_end(self.text(f).len());
+            e
+        });
+        editor.external(self.text(f), op);
+        self.edits.insert(f, editor);
+    }
+    fn text(&mut self, f: Field) -> &mut String {
+        match f {
+            Field::Title => &mut self.draft_title,
+            Field::Body => &mut self.draft_body,
+            Field::Name => &mut self.username,
+            Field::Password => &mut self.pass,
+            Field::New => &mut self.new_pass,
+            Field::Confirm => &mut self.confirm,
+            Field::Removal => &mut self.removal,
+        }
+    }
+}
+fn fatal(e: anyhow::Error) -> ! {
+    rfd::MessageDialog::new()
+        .set_title("R&A Studio Velocity")
+        .set_description(format!(
+            "לא ניתן לקרוא את הנתונים המקומיים. הקובץ לא יוחלף.\n{e}"
+        ))
+        .show();
+    std::process::exit(1)
+}
+impl Studio {
+    pub fn avatar(&self, n: f32) -> AnyElement {
+        if let Some(im) = &self.state.avatar {
+            img(im.clone())
+                .size(px(n))
+                .rounded(px(n * 0.21))
+                .flex_shrink_0()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            center()
+                .size(px(n))
+                .rounded(px(8.))
+                .bg(paint(0x203044))
+                .child(bold(
+                    self.state.name().chars().take(2).collect::<String>(),
+                    13.,
+                    BLUE,
+                ))
+                .into_any_element()
+        }
+    }
+    fn button(
+        &self,
+        id: &'static str,
+        content: Div,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Context<Self>) -> Result<()> + 'static,
+    ) -> Stateful<Div> {
+        content
+            .id(id)
+            .cursor_pointer()
+            .hover(move |s| {
+                if matches!(id, "he" | "en") {
+                    s.bg(paint(BORDER))
+                } else {
+                    s.opacity(0.86)
+                }
+            })
+            .active(|s| s.opacity(0.68))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.state.busy {
+                    return;
+                }
+                this.state.status.clear();
+                if let Err(e) = action(this, cx) {
+                    this.state.status = e.to_string();
+                }
+                cx.notify();
+            }))
+    }
+    pub(crate) fn input(&self, f: Field, title: &'static str, cx: &Context<Self>) -> Div {
+        let a = &self.state;
+        let value = match f {
+            Field::Title => &a.draft_title,
+            Field::Body => &a.draft_body,
+            Field::Name => &a.username,
+            Field::Password => &*a.pass,
+            Field::New => &*a.new_pass,
+            Field::Confirm => &*a.confirm,
+            Field::Removal => &*a.removal,
+        };
+        let secret = matches!(
+            f,
+            Field::Password | Field::New | Field::Confirm | Field::Removal
+        );
+        let active = a.input == Some(f);
+        let card = matches!(f, Field::Title | Field::Body);
+        let inline = !a.locked() && self.page == Page::Settings && a.mode == Mode::Normal;
+        let hint = if inline || card || f == Field::Password {
+            crate::locale::translate(title)
+        } else {
+            ""
+        };
+        let input = row()
+            .h(px(match f {
+                Field::Title => 36.,
+                Field::Body => 78.,
+                _ if inline => 36.,
+                _ => 44.,
+            }))
+            .w_full()
+            .px(px(12.))
+            .rounded(px(12.))
+            .bg(paint(if card { FIELD } else { PANEL }))
+            .when(card || inline, |d| d.rounded(px(9.)).bg(paint(FIELD)))
+            .when(f == Field::Removal, |d| d.bg(glass(0x140b10, 0.65)))
+            .border_1()
+            .border_color(paint(if active { BLUE } else { BORDER }))
+            .when(secret && !inline, |s| {
+                s.child(self.button(
+                    match f {
+                        Field::New => "show-new",
+                        Field::Confirm => "show-confirm",
+                        _ => "show-pass",
+                    },
+                    center().size(px(22.)).child(icon(
+                        glyph!("eye"),
+                        15.,
+                        if a.show == Some(f) { BLUE } else { MUTED },
+                    )),
+                    cx,
+                    move |v, _| {
+                        v.state.show = if v.state.show == Some(f) {
+                            None
+                        } else {
+                            Some(f)
+                        };
+                        Ok(())
+                    },
+                ))
+            })
+            .when(f == Field::Body, |r| r.py(px(8.)))
+            .child(crate::editor::Target::Account(f).surface(
+                value,
+                hint,
+                a.edits.get(&f),
+                active,
+                crate::editor::Style {
+                    multi: f == Field::Body,
+                    code: f == Field::Body && a.code,
+                    secret: secret && a.show != Some(f),
+                    right: !crate::locale::english() && !(card && a.code),
+                },
+                cx,
+            ));
+        col()
+            .w_full()
+            .gap(px(4.))
+            .items_end()
+            .when(crate::locale::english(), |s| s.items_start())
+            .when(!card && !inline, |d| d.child(bold(title, 12., TEXT)))
+            .child(input)
+    }
+    pub fn form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &event.keystroke;
+        let editing = self.composer && self.page == Page::Board && !self.state.locked();
+        if !editing && !self.state.locked() && !(self.page == Page::Settings && self.tab == 2) {
+            return false;
+        }
+        if k.modifiers.control && k.key == "k" {
+            return false;
+        }
+        if editing {
+            match k.key.as_str() {
+                "escape" => {
+                    self.composer = false;
+                    self.state.input = None;
+                    return true;
+                }
+                "tab" => {
+                    self.state.input = Some(if self.state.input == Some(Field::Title) {
+                        Field::Body
+                    } else {
+                        Field::Title
+                    });
+
+                    return true;
+                }
+                "enter" if self.state.input == Some(Field::Body) && !k.modifiers.control => {
+                    self.state.with_editor(Field::Body, |e| {
+                        let _ = e.key(k, 10000, true, cx);
+                    });
+                    return true;
+                }
+                "enter" => {
+                    self.save_card();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if k.key == "escape" {
+            self.state.reset_fields();
+            return true;
+        }
+        let f = self.state.input.unwrap_or(Field::Name);
+        if k.key == "enter" {
+            if self.state.register() && f == Field::Name {
+                self.state.input = Some(Field::Password);
+            } else if self.state.locked() || self.state.mode != Mode::Normal {
+                self.submit(cx);
+            } else if f == Field::Removal {
+                self.prepare_removal();
+            } else if f == Field::Name {
+                if let Err(e) = self.edit(None) {
+                    self.state.status = e.to_string();
+                }
+            } else {
+                self.change(cx);
+            }
+            return true;
+        }
+        if k.key == "tab" {
+            let fields: &[Field] = if self.state.register() {
+                &[Field::Name, Field::Password]
+            } else if self.state.locked() || self.state.mode != Mode::Normal {
+                &[Field::Password]
+            } else {
+                &[
+                    Field::Name,
+                    Field::Password,
+                    Field::New,
+                    Field::Confirm,
+                    Field::Removal,
+                ]
+            };
+            let i = fields.iter().position(|x| Some(*x) == self.state.input);
+            self.state.input = Some(
+                fields[i.map_or(0, |p| {
+                    (p + if k.modifiers.shift {
+                        fields.len() - 1
+                    } else {
+                        1
+                    }) % fields.len()
+                })],
+            );
+
+            return true;
+        }
+        if self.state.input.is_none() {
+            return false;
+        }
+        self.state.status.clear();
+        let limit = match f {
+            Field::Name => 32,
+            Field::Title => 128,
+            Field::Body => 10000,
+            _ => 1024,
+        };
+        self.state.with_editor(f, |e| {
+            let _ = e.key(k, limit, f == Field::Body, cx);
+        });
+        true
+    }
+    fn prepare_removal(&mut self) {
+        let password = std::mem::take(&mut self.state.removal);
+        self.state.reset_fields();
+        self.state.pass = password;
+        self.state.mode = Mode::Delete;
+        self.state.input = Some(Field::Password)
+    }
+    fn change(&mut self, cx: &mut Context<Self>) {
+        if !crate::vault::equal(
+            self.state.new_pass.as_bytes(),
+            self.state.confirm.as_bytes(),
+        ) {
+            self.state.status = "הסיסמאות אינן תואמות".into();
+            return;
+        }
+        let pass = std::mem::take(&mut self.state.new_pass);
+        self.run_auth(Action::Change(pass), cx);
+    }
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let a = match self.state.mode {
+            Mode::Import => {
+                if let Some(p) = self.state.import.clone() {
+                    Action::Import(p)
+                } else {
+                    return;
+                }
+            }
+            Mode::Delete => Action::Delete,
+            _ if self.state.register() => Action::Register(self.state.username.clone()),
+            _ => Action::Login,
+        };
+        self.run_auth(a, cx);
+    }
+    fn run_auth(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Some(mut auth) = self.state.auth.take() else {
+            return;
+        };
+        self.state.busy = true;
+        let password = std::mem::take(&mut self.state.pass);
+        let changed = matches!(action, Action::Change(_));
+        let job = cx.background_spawn(async move {
+            let res = auth.run(action, &password);
+            (auth, res)
+        });
+        cx.spawn(async move |this, cx| {
+            let (auth, result) = job.await;
+            let _ = this.update(cx, |v, cx| {
+                v.state.auth = Some(auth);
+                v.state.busy = false;
+                v.state.show = None;
+                if let Err(e) = result {
+                    v.state.status = e.to_string();
+                    v.state.input = Some(Field::Password);
+                    if changed {
+                        v.state.confirm = Default::default();
+                    }
+                } else {
+                    v.state.reset_fields();
+                    v.state.images();
+                    if changed {
+                        v.state.status = "הסיסמה שונתה".into();
+                    } else if v.state.locked() {
+                        v.stop_session();
+                        v.page = Page::Login;
+                    } else {
+                        if let Err(e) = v.state.store.resume() {
+                            let _ = v.state.lock();
+                            v.state.status = e.to_string();
+                            v.page = Page::Login;
+                            cx.notify();
+                            return;
+                        }
+                        v.engine = Self::start_engine(&v.state, cx);
+                        v.navigate(Page::Board);
+                        v.resume_welcome();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn edit(&mut self, image: Option<(bool, Option<String>)>) -> Result<()> {
+        self.state
+            .auth
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?
+            .edit(&self.state.username, image)?;
+        self.state.reset_fields();
+        self.state.images();
+        self.state.status = "השינויים נשמרו".into();
+        Ok(())
+    }
+    fn pick(&mut self, banner: bool) -> Result<()> {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
+            .pick_file()
+        else {
+            return Ok(());
+        };
+        ensure!(path.metadata()?.len() <= 2621440, "התמונה גדולה מדי");
+        let mime = match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => "png",
+            "webp" => "webp",
+            _ => "jpeg",
+        };
+        self.edit(Some((
+            banner,
+            Some(format!(
+                "data:image/{mime};base64,{}",
+                STANDARD.encode(std::fs::read(path)?)
+            )),
+        )))
+    }
+    fn import_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        self.button(
+            "import",
+            chip(glyph!("upload"), "ייבוא פרופיל מוצפן", false)
+                .h(px(36.))
+                .when(self.state.locked(), |d| d.w_full()),
+            cx,
+            |v, _| {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("R&A", &["rastudio"])
+                    .pick_file()
+                {
+                    v.state.reset_fields();
+                    v.state.mode = Mode::Import;
+                    v.state.import = Some(file);
+                    v.state.input = Some(Field::Password);
+                }
+                Ok(())
+            },
+        )
+    }
+    fn confirmation(&self, cx: &Context<Self>) -> Div {
+        let deleting = self.state.mode == Mode::Delete;
+        group()
+            .w_full()
+            .child(bold(
+                if deleting {
+                    "מחיקת פרופיל"
+                } else {
+                    "ייבוא פרופיל מוצפן"
+                },
+                15.,
+                TEXT,
+            ))
+            .child(label(
+                if deleting {
+                    "הפעולה תמחק את הפרופיל המקומי"
+                } else {
+                    "לאחר אימות הסיסמה הפרופיל המקומי יוחלף"
+                },
+                12.,
+                MUTED,
+            ))
+            .child(self.input(Field::Password, "סיסמה", cx))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(self.button(
+                        "cancel-auth",
+                        chip(glyph!("x"), "ביטול", false),
+                        cx,
+                        |v, _| {
+                            v.state.reset_fields();
+                            Ok(())
+                        },
+                    ))
+                    .child(self.button(
+                        "confirm",
+                        chip(
+                            glyph!("check"),
+                            if deleting {
+                                "אישור מחיקה"
+                            } else {
+                                "ייבוא פרופיל מוצפן"
+                            },
+                            true,
+                        ),
+                        cx,
+                        |v, cx| {
+                            v.submit(cx);
+                            Ok(())
+                        },
+                    )),
+            )
+    }
+    fn flag(en: bool) -> Div {
+        static FLAGS: [std::sync::OnceLock<Arc<Image>>; 2] =
+            [const { std::sync::OnceLock::new() }; 2];
+        let data = FLAGS[en as usize].get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                if en { glyph!("us") } else { glyph!("il") }.to_vec(),
+            ))
+        });
+        center().w(px(24.)).h(px(16.)).flex_shrink_0().child(
+            img(data.clone())
+                .w(px(if en { 23. } else { 22. }))
+                .h(px(if en { 12. } else { 16. }))
+                .object_fit(ObjectFit::Contain),
+        )
+    }
+    pub fn language(&self, cx: &Context<Self>) -> Div {
+        let en = crate::locale::english();
+        let compact = self.state.locked();
+        let open = self.state.language_open;
+        let title = if en {
+            "English"
+        } else if compact {
+            "עברית"
+        } else {
+            "עברית (Hebrew)"
+        };
+        let trigger = self.button(
+            "lang",
+            row()
+                .w_full()
+                .h(px(if compact { 36. } else { 40. }))
+                .px(px(12.))
+                .gap(px(8.))
+                .rounded(px(10.))
+                .bg(paint(FIELD))
+                .border_1()
+                .border_color(paint(LINE))
+                .when(compact, |r| r.flex_row_reverse().bg(glass(PANEL, 0.95)))
+                .when(!compact && !en, |r| r.flex_row())
+                .child(icon(
+                    if compact != open {
+                        glyph!("chevron-up")
+                    } else {
+                        glyph!("chevron-down")
+                    },
+                    12.,
+                    MUTED,
+                ))
+                .child(div().flex_1())
+                .child(bold(title, 13., TEXT))
+                .child(Self::flag(en)),
+            cx,
+            |v, _| {
+                v.state.language_open = !v.state.language_open;
+                Ok(())
+            },
+        );
+        col()
+            .relative()
+            .w(px(if compact { 116. } else { 320. }))
+            .child(trigger)
+            .when(open, |s| {
+                let mut menu = popover()
+                    .absolute()
+                    .left_0()
+                    .w(px(if compact { 176. } else { 320. }))
+                    .when(compact, |d| d.bottom(px(42.)))
+                    .when(!compact, |d| d.top(px(46.)));
+                for (id, name) in [("he", "עברית (Hebrew)"), ("en", "English")] {
+                    menu = menu.child(
+                        self.button(
+                            id,
+                            row()
+                                .h(px(36.))
+                                .px(px(10.))
+                                .gap(px(8.))
+                                .rounded(px(8.))
+                                .when(en == (id == "en"), |r| {
+                                    r.bg(paint(0x1d2937)).child(label("✓", 13., BLUE))
+                                })
+                                .child(div().flex_1())
+                                .child(bold(
+                                    if compact && id == "he" {
+                                        "עברית"
+                                    } else {
+                                        name
+                                    },
+                                    13.,
+                                    if en == (id == "en") { BLUE } else { TEXT },
+                                ))
+                                .child(Self::flag(id == "en")),
+                            cx,
+                            move |v, _| {
+                                v.state.language_open = false;
+                                v.state.set(LANGUAGE, id)
+                            },
+                        ),
+                    );
+                }
+                s.child(deferred(menu))
+            })
+    }
+    fn remember(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let checked = self.state.auth.as_ref().is_some_and(|a| a.remember);
+        self.button(
+            "remember",
+            row()
+                .w_full()
+                .h(px(62.))
+                .justify_end()
+                .px(px(14.))
+                .gap(px(12.))
+                .bg(paint(PANEL))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(paint(LINE))
+                .child(stack(
+                    "השאר מחובר במכשיר זה",
+                    "מוגן באמצעות מנהל האישורים של מערכת ההפעלה",
+                ))
+                .child(
+                    center()
+                        .size(px(16.))
+                        .rounded(px(4.))
+                        .bg(paint(if checked { BLUE } else { BORDER }))
+                        .when(checked, |s| s.child(icon(glyph!("check"), 14., CANVAS))),
+                ),
+            cx,
+            move |v, _| {
+                let locked = v.state.locked();
+                let a = v
+                    .state
+                    .auth
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?;
+                if locked {
+                    a.remember = !checked;
+                    Ok(())
+                } else {
+                    a.remember(!checked)
+                }
+            },
+        )
+    }
+    pub fn auth_form(&self, cx: &Context<Self>) -> Div {
+        let reg = self.state.register();
+        let form = col()
+            .w(px(380.))
+            .gap(px(16.))
+            .items_end()
+            .when(crate::locale::english(), |s| s.items_start());
+        if self.state.mode == Mode::Import {
+            return form.child(self.confirmation(cx));
+        }
+        form.child(
+            col()
+                .items_end()
+                .when(crate::locale::english(), |s| s.items_start())
+                .gap(px(4.))
+                .child(bold(
+                    if reg {
+                        "יצירת פרופיל"
+                    } else {
+                        "התחברות ל־R&A Studio Velocity"
+                    },
+                    24.,
+                    TEXT,
+                ))
+                .child(label(
+                    if reg {
+                        "בחר סיסמה באורך 12 תווים לפחות"
+                    } else {
+                        "הזן את הסיסמה שלך כדי לפתוח את סביבת העבודה."
+                    },
+                    13.,
+                    MUTED,
+                )),
+        )
+        .child(if reg {
+            self.input(Field::Name, "שם משתמש", cx)
+        } else {
+            row()
+                .justify_end()
+                .w_full()
+                .h(px(70.))
+                .px(px(14.))
+                .gap(px(12.))
+                .bg(paint(PANEL))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(paint(LINE))
+                .child(stack(&self.state.name(), "פרופיל מקומי מוגן"))
+                .child(self.avatar(40.))
+        })
+        .child(self.input(Field::Password, "סיסמה", cx))
+        .child(self.remember(cx))
+        .child(
+            self.button(
+                "submit",
+                chip(
+                    glyph!("lock-keyhole"),
+                    if reg {
+                        "צור פרופיל"
+                    } else {
+                        "התחבר"
+                    },
+                    true,
+                )
+                .w_full()
+                .h(px(44.))
+                .rounded(px(12.)),
+                cx,
+                |v, cx| {
+                    v.submit(cx);
+                    Ok(())
+                },
+            ),
+        )
+        .child(self.import_button(cx))
+    }
+
+    fn choices(
+        &self,
+        key: &'static str,
+        options: &[(&'static str, &'static str)],
+        cx: &Context<Self>,
+    ) -> Div {
+        let notice = &self.state.store.notice;
+        let current = match key {
+            "position" => &notice.position,
+            "soundPreset" => {
+                if notice.sound_preset == "mute" {
+                    "mute"
+                } else {
+                    "mixkit"
+                }
+            }
+            "accentColor" => &notice.accent_color,
+            _ => self
+                .state
+                .store
+                .get(key, if key == THEME { "dark" } else { "10000" }),
+        };
+        if matches!(key, "position" | "soundPreset" | "accentColor") {
+            let mut stack = col().w_full().gap(px(8.));
+            for chunk in options.chunks(if key == "accentColor" { 4 } else { 2 }) {
+                let mut line = row()
+                    .w_full()
+                    .gap(px(8.))
+                    .when(key == "position", |r| r.flex_row())
+                    .when(key != "position", |r| {
+                        r.flex_row_reverse()
+                            .when(crate::locale::english(), |r| r.flex_row())
+                    });
+                for &(value, title) in chunk {
+                    let active = current == value;
+                    let mut base = center()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .h(px(if key == "position" { 76. } else { 40. }))
+                        .px(px(10.))
+                        .bg(paint(if active { 0x1d2937 } else { FIELD }))
+                        .border_1()
+                        .border_color(paint(if active { BLUE } else { BORDER }))
+                        .rounded(px(10.));
+                    if key == "position" {
+                        base = base.child(
+                            div()
+                                .absolute()
+                                .w(px(28.))
+                                .h(px(10.))
+                                .rounded(px(3.))
+                                .bg(if active {
+                                    paint(BLUE)
+                                } else {
+                                    rgba(0xffffff33)
+                                })
+                                .when(value.starts_with("top"), |d| d.top(px(6.)))
+                                .when(value.starts_with("bottom"), |d| d.bottom(px(6.)))
+                                .when(value.ends_with("left"), |d| d.left(px(6.)))
+                                .when(value.ends_with("right"), |d| d.right(px(6.))),
+                        )
+                    }
+                    base =
+                        base.child(label(title, 12., if active { BLUE } else { MUTED }).truncate());
+                    if key == "accentColor" {
+                        base = base.child(dot(notice_color(value), 10.))
+                    }
+                    if key == "soundPreset" {
+                        base = base.child(label(
+                            if value == "mute" { "×" } else { "♫" },
+                            13.,
+                            if active { BLUE } else { MUTED },
+                        ))
+                    }
+                    line = line.child(self.button(value, base, cx, move |v, _| {
+                        let mut n = serde_json::to_value(&v.state.store.notice)?;
+                        n[key] = value.into();
+                        v.state.set(NOTIFY, &n.to_string())
+                    }));
+                }
+                stack = stack.child(line)
+            }
+            return stack;
+        }
+        let mut controls = row().flex_wrap().gap(px(8.));
+        for &(value, title) in options {
+            let active = current == value;
+            controls = controls.child(
+                self.button(
+                    value,
+                    center()
+                        .h(px(36.))
+                        .min_w(px(if key == THEME { 121. } else { 98. }))
+                        .px(px(10.))
+                        .bg(paint(if active { 0x1d2937 } else { FIELD }))
+                        .border_1()
+                        .border_color(paint(if active { BLUE } else { BORDER }))
+                        .rounded(px(10.))
+                        .child(label(title, 12.5, if active { BLUE } else { MUTED })),
+                    cx,
+                    move |v, _| {
+                        if key == THEME || key == "pollIntervalMs" {
+                            v.state.set(key,value)?;if key=="pollIntervalMs"{v.send(serde_json::json!({"type":"ENGINE_CONFIG","pollIntervalMs":value.parse::<u64>()?}));}return Ok(());
+                        }
+                        let mut n = serde_json::to_value(&v.state.store.notice)?;
+                        n[key] = value.into();
+                        v.state.set(NOTIFY, &n.to_string())
+                    },
+                ),
+            );
+        }
+        controls
+    }
+    fn toggle(&self, k: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        let on = self.state.store.get(k, "1") == "1";
+        self.button(
+            k,
+            row()
+                .w(px(44.))
+                .h(px(24.))
+                .p(px(2.))
+                .rounded_full()
+                .bg(paint(if on { BLUE } else { BORDER }))
+                .when(!on, |s| s.justify_end())
+                .child(dot(0xffffff, 20.)),
+            cx,
+            move |v, _| v.state.set(k, if on { "0" } else { "1" }),
+        )
+    }
+    fn security_settings(&self, body: Div, cx: &Context<Self>) -> Div {
+        body.child(
+            panel()
+                .overflow_hidden()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(112.))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .relative()
+                        .bg(paint(FIELD))
+                        .when_some(self.state.banner.clone(), |r, i| {
+                            r.child(
+                                img(i)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .rounded_t(px(15.)),
+                            )
+                        })
+                        .child(
+                            row()
+                                .absolute()
+                                .top(px(10.))
+                                .when(crate::locale::english(), |d| d.right(px(12.)))
+                                .when(!crate::locale::english(), |d| d.left(px(12.)))
+                                .gap(px(6.))
+                                .when(self.state.banner.is_some(), |r| {
+                                    r.child(self.button(
+                                        "clear-banner",
+                                        chip(glyph!("x"), "הסר", false).bg(glass(CANVAS, 0.85)),
+                                        cx,
+                                        |s, _| s.edit(Some((true, None))),
+                                    ))
+                                })
+                                .child(
+                                    self.button(
+                                        "banner",
+                                        chip(glyph!("upload"), "החלף באנר", false)
+                                            .bg(glass(CANVAS, 0.85)),
+                                        cx,
+                                        |s, _| s.pick(true),
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    col()
+                        .px(px(20.))
+                        .pb(px(20.))
+                        .gap(px(14.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .h(px(64.))
+                                .w_full()
+                                .when(self.state.avatar.is_some(), |r| {
+                                    r.child(self.button(
+                                        "clear-pic",
+                                        chip(glyph!("x"), "הסר", false),
+                                        cx,
+                                        |s, _| s.edit(Some((false, None))),
+                                    ))
+                                })
+                                .child(self.button(
+                                    "pic",
+                                    chip(glyph!("camera"), "החלף תמונה", false),
+                                    cx,
+                                    |s, _| s.pick(false),
+                                ))
+                                .child(div().flex_1())
+                                .child(stack(&self.state.name(), "מוצפן ומאובטח מקומית במכשיר זה"))
+                                .child(
+                                    center()
+                                        .relative()
+                                        .top(px(-32.))
+                                        .flex_shrink_0()
+                                        .size(px(70.))
+                                        .rounded(px(16.))
+                                        .overflow_hidden()
+                                        .border_1()
+                                        .border_color(paint(BORDER))
+                                        .bg(paint(PANEL))
+                                        .child(self.avatar(62.)),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .gap(px(10.))
+                                .child(
+                                    self.button(
+                                        "save",
+                                        center()
+                                            .bg(paint(BLUE))
+                                            .rounded(px(10.))
+                                            .h(px(36.))
+                                            .px(px(16.))
+                                            .child(bold("שמור שם", 12., CANVAS)),
+                                        cx,
+                                        |s, _| s.edit(None),
+                                    ),
+                                )
+                                .child(div().min_w_0().flex_1().child(self.input(
+                                    Field::Name,
+                                    "שם משתמש",
+                                    cx,
+                                ))),
+                        ),
+                ),
+        )
+        .child(
+            group()
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(stack(
+                            "שינוי סיסמה מאובטח",
+                            "יש לאמת את הסיסמה הנוכחית לפני הצפנה מחדש של הפרופיל.",
+                        ))
+                        .child(icon(glyph!("key-round"), 16., BLUE)),
+                )
+                .child(
+                    row().w_full().gap(px(8.)).children(
+                        [
+                            (Field::Confirm, "אימות סיסמה"),
+                            (Field::New, "סיסמה חדשה"),
+                            (Field::Password, "סיסמה נוכחית"),
+                        ]
+                        .map(|(f, t)| div().flex_1().min_w_0().child(self.input(f, t, cx))),
+                    ),
+                )
+                .child(row().w_full().child(self.button(
+                    "rotate",
+                    chip(glyph!("lock-keyhole"), "עדכן סיסמה", false).border_color(paint(ACTIVE)),
+                    cx,
+                    |s, cx| {
+                        s.change(cx);
+                        Ok(())
+                    },
+                ))),
+        )
+        .child(
+            panel().p(px(16.)).child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(self.go(
+                        "lock-settings",
+                        chip(glyph!("lock-keyhole"), "התנתק ונעל", false),
+                        Page::Login,
+                        cx,
+                    ))
+                    .child(div().flex_1())
+                    .child(self.import_button(cx))
+                    .child(self.button(
+                        "export",
+                        chip(glyph!("external-link"), "ייצוא פרופיל מוצפן", false),
+                        cx,
+                        |v, _| {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("R&A", &["rastudio"])
+                                .set_file_name("ra-studio-profile.rastudio")
+                                .save_file()
+                            {
+                                let src = v
+                                    .state
+                                    .auth
+                                    .as_ref()
+                                    .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?
+                                    .profile();
+                                ensure!(p != src, "בחר יעד אחר");
+                                atomic(&p, &std::fs::read(src)?)?;
+                                v.state.status = "הפרופיל יוצא בהצלחה".into()
+                            }
+                            Ok(())
+                        },
+                    )),
+            ),
+        )
+        .child(
+            group()
+                .bg(glass(RED, 0.055))
+                .border_color(glass(RED, 0.32))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(bold("אזור סכנה", 14., RED))
+                        .child(icon(glyph!("triangle-alert"), 16., RED)),
+                )
+                .child(
+                    label(
+                        "מחיקה לצמיתות של הפרופיל המקומי המוצפן וכל נתוני ההתחברות ממחשב זה.",
+                        12.,
+                        MUTED,
+                    )
+                    .whitespace_normal(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(px(10.))
+                        .child(
+                            self.button(
+                                "delete",
+                                center()
+                                    .gap(px(6.))
+                                    .px(px(14.))
+                                    .h(px(36.))
+                                    .rounded(px(10.))
+                                    .bg(glass(RED, 0.13))
+                                    .border_1()
+                                    .border_color(glass(RED, 0.5))
+                                    .child(bold("מחק פרופיל לצמיתות", 12., RED))
+                                    .child(icon(glyph!("trash-2"), 14., RED)),
+                                cx,
+                                |s, _| {
+                                    s.prepare_removal();
+                                    Ok(())
+                                },
+                            ),
+                        )
+                        .child(div().flex_1().min_w_0().child(self.input(
+                            Field::Removal,
+                            "הזן את הסיסמה הנוכחית לאישור המחיקה",
+                            cx,
+                        ))),
+                ),
+        )
+        .child(self.remember(cx))
+    }
+    fn commit_volume(&mut self) {
+        if let Some(volume) = self.state.volume_drag.take() {
+            let mut n = self.state.store.notice.clone();
+            n.volume = volume;
+            if let Err(e) = serde_json::to_string(&n)
+                .map_err(anyhow::Error::from)
+                .and_then(|json| self.state.set(NOTIFY, &json))
+            {
+                self.state.status = e.to_string()
+            }
+        }
+    }
+    fn volume_slider(&self, cx: &Context<Self>) -> Div {
+        let vol = self
+            .state
+            .volume_drag
+            .unwrap_or(self.state.store.notice.volume)
+            .min(100);
+        col()
+            .w_full()
+            .gap(px(5.))
+            .child(
+                row()
+                    .child(mono(format!("{vol}%"), 12., BLUE))
+                    .child(div().flex_1())
+                    .child(bold("עוצמת התראות", 12., TEXT)),
+            )
+            .child(
+                row()
+                    .gap(px(14.))
+                    .child(
+                        self.button(
+                            "preview-volume",
+                            center()
+                                .h(px(30.))
+                                .px(px(10.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(paint(BORDER))
+                                .bg(paint(FIELD))
+                                .child(label("השמעת צליל", 12., BLUE)),
+                            cx,
+                            move |_, _| {
+                                crate::desktop::Desktop::play(vol);
+                                Ok(())
+                            },
+                        ),
+                    )
+                    .child(self.range_slider(false, cx)),
+            )
+    }
+    pub(crate) fn range_slider(&self, length: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let vol = if length {
+            (self
+                .live
+                .field("length")
+                .parse::<u8>()
+                .unwrap_or(24)
+                .clamp(8, 64)
+                - 8) as f32
+                * 100.
+                / 56.
+        } else {
+            self.state
+                .volume_drag
+                .unwrap_or(self.state.store.notice.volume)
+                .min(100) as f32
+        };
+        let bounds = std::rc::Rc::new(std::cell::Cell::new((0f32, 1f32)));
+        let area = bounds.clone();
+        let locate = move |x: Pixels| {
+            let (left, width) = bounds.get();
+            let t = ((f32::from(x) - left) / width).clamp(0., 1.);
+            if length {
+                8 + (56. * t).round() as u8
+            } else {
+                (100. * t).round() as u8
+            }
+        };
+        let start = locate.clone();
+
+        let apply = move |s: &mut Self, n| {
+            if length {
+                s.live.length_drag = true;
+                s.set_length(n)
+            } else {
+                s.state.volume_drag = Some(n)
+            }
+        };
+        let stop = move |s: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if length {
+                s.live.length_drag = false;
+            } else if s.state.volume_drag.is_some() {
+                s.commit_volume();
+                cx.notify();
+            }
+        };
+        div()
+            .id(if length {
+                "secret-length"
+            } else {
+                "notification-volume"
+            })
+            .h(px(30.))
+            .flex_1()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    apply(s, start(e.position.x));
+                    cx.notify()
+                }),
+            )
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if e.dragging()
+                    && (if length {
+                        s.live.length_drag
+                    } else {
+                        s.state.volume_drag.is_some()
+                    })
+                {
+                    apply(s, locate(e.position.x));
+                    cx.notify()
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(stop))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(stop))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, w, _| {
+                        let x = f32::from(b.origin.x) + 7.;
+                        let width = (f32::from(b.size.width) - 14.).max(1.);
+                        let y = b.origin.y + px(15.);
+                        area.set((x, width));
+                        let filled = width * vol / 100.;
+                        for (left, span, h, c) in [
+                            (x, width, 5., BORDER),
+                            (x, filled, 5., BLUE),
+                            (x + filled - 7., 14., 14., BLUE),
+                            (x + filled - 4., 8., 8., 0xffffff),
+                        ] {
+                            if span > 0. {
+                                w.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            point(px(left), y - px(h / 2.)),
+                                            size(px(span), px(h)),
+                                        ),
+                                        paint(c),
+                                    )
+                                    .corner_radii(px(h / 2.)),
+                                )
+                            }
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+    pub fn settings_content(&self, cx: &Context<Self>) -> Div {
+        let body = col().gap(px(20.)).pb(px(36.));
+        let setting = || {
+            row()
+                .justify_between()
+                .min_h(px(76.))
+                .px(px(16.))
+                .bg(paint(PANEL))
+                .border_1()
+                .border_color(paint(LINE))
+                .rounded(px(16.))
+        };
+        match self.tab {
+            0 => body
+                .child(
+                    group()
+                        .child(stack(
+                            "שפת ממשק",
+                            "מחליף שפה וכיוון ממשק בכל התוכנה ובתפריט המגש.",
+                        ))
+                        .child(self.language(cx)),
+                )
+                .child(
+                    group()
+                        .child(stack(
+                            "ערכת נושא",
+                            "התאמה אוטומטית למצב כהה/בהיר של Windows או נעל לפי בחירתך.",
+                        ))
+                        .child(self.choices(
+                            THEME,
+                            &[("dark", "כהה"), ("light", "בהיר"), ("system", "מערכת")],
+                            cx,
+                        )),
+                )
+                .child(setting().child(self.toggle(FLOAT, cx)).child(stack(
+                    "חלונית שיחה צפה",
+                    "הצגת חלונית שיחה גם במעבר בין מסכים.",
+                )))
+                .child(
+                    setting()
+                        .child(self.button(
+                            "welcome",
+                            chip(glyph!("sparkles"), "פתח מסך פתיחה", false),
+                            cx,
+                            |v, _| {
+                                v.navigate(Page::Welcome);
+                                Ok(())
+                            },
+                        ))
+                        .child(stack("פתח מסך פתיחה", "היכרות עם סביבת העבודה")),
+                ),
+            1 => body
+                .child(
+                    group()
+                        .child(bold("מיקום התראות על שולחן העבודה", 14., TEXT))
+                        .child(label(
+                            "בחר באיזו פינה במסך של Windows יופיעו ההתראות הצפות מעל כל חלון.",
+                            12.5,
+                            MUTED,
+                        ))
+                        .child(self.choices(
+                            "position",
+                            &[
+                                ("top-left", "שמאל למעלה"),
+                                ("top-right", "ימין למעלה"),
+                                ("bottom-left", "שמאל למטה"),
+                                ("bottom-right", "ימין למטה"),
+                            ],
+                            cx,
+                        )),
+                )
+                .child(
+                    group()
+                        .child(bold("צליל התראה", 14., TEXT))
+                        .child(self.choices(
+                            "soundPreset",
+                            &[("mixkit", "Mixkit · Positive"), ("mute", "שקט")],
+                            cx,
+                        ))
+                        .child(self.volume_slider(cx)),
+                )
+                .child(
+                    group()
+                        .child(bold("צבע הדגשה להתראות", 14., TEXT))
+                        .child(label(
+                            "קובע את צבע המסגרת והזוהר של חלונית ההתראה החיצונית.",
+                            12.5,
+                            MUTED,
+                        ))
+                        .child(self.choices(
+                            "accentColor",
+                            &[
+                                ("cyan", "ציאן טקטי"),
+                                ("electric", "כחול חשמלי"),
+                                ("emerald", "ירוק אמרלד"),
+                                ("amber", "כתום ענבר"),
+                            ],
+                            cx,
+                        ))
+                        .child(
+                            row().w_full().justify_start().child(
+                                chip(glyph!("bell"), "שלח התראת ניסיון", true)
+                                    .id("demo")
+                                    .h(px(40.))
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(paint(HOVER)))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.preview_notice(cx);
+                                        cx.notify()
+                                    })),
+                            ),
+                        ),
+                ),
+            2 if self.state.mode != Mode::Normal => body.child(self.confirmation(cx)),
+            2 => self.security_settings(body, cx),
+            3 => body.child(self.devices(cx)),
+            4 => body
+                .child(
+                    group()
+                        .child(bold("מרווח סריקה", 14., TEXT))
+                        .child(self.choices(
+                            "pollIntervalMs",
+                            &[("5000", "5 s"), ("10000", "10 s"), ("20000", "20 s")],
+                            cx,
+                        )),
+                )
+                .child(
+                    setting()
+                        .child(self.toggle("lowResourceMode", cx))
+                        .child(bold("שמירה על משאבים", 14., TEXT)),
+                ),
+            _ => body.child(self.about_velocity(cx)),
+        }
+    }
+    fn about_velocity(&self, cx: &Context<Self>) -> Div {
+        let en = crate::locale::english();
+        let description = if en {
+            "Built from scratch in Rust and GPUI for low memory and CPU usage. Native rendering targets 120 FPS on compatible displays."
+        } else {
+            "הסטודיו נבנה ב־\u{2066}Rust\u{2069} עם ממשק \u{2066}GPUI\u{2069} חסכוני בזיכרון ובמעבד."
+        };
+        group()
+            .p(px(24.))
+            .gap(px(18.))
+            .child(
+                row()
+                    .w_full()
+                    .gap(px(14.))
+                    .child(brand_version())
+                    .child(div().flex_1())
+                    .child(stack("R&A Studio Velocity", "אודות R&A Studio Velocity"))
+                    .child(self.logo(56.)),
+            )
+            .child(
+                col().gap(px(5.)).when(!en,|d|d.items_end()).child(label(description,13.,MUTED).whitespace_normal().when(!en, |d| d.text_right())).when(!en,|d|d.child(row().gap(px(4.)).child(label("120 FPS",13.,MUTED)).child(label("יעד התצוגה במסכים תומכים",13.,MUTED)))),
+            )
+            .child(rule())
+            .child(stack(
+                "ארכיטקטורה",
+                if en { "Local workspace · Direct peer connections over Tailscale" } else {"העבודה מתבצעת מקומית. החיבור בין המחשבים עובר דרך \u{2066}Tailscale\u{2069}\u{200f}."},
+            ))
+            .child(self.go(
+                "about-welcome",
+                chip(glyph!("sparkles"), "פתח מסך פתיחה", false),
+                Page::Welcome,
+                cx,
+            ))
+            .child(rule())
+            .child(
+                label(
+                    "© 2026 R&A Network Dev Studio. All rights reserved.",
+                    12.,
+                    MUTED,
+                )
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(glass(FIELD, 0.8)),
+            )
+    }
+}

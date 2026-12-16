@@ -1,23 +1,13 @@
-$ErrorActionPreference = "Stop"
-
-$root = Split-Path -Parent $PSScriptRoot
-Set-Location $root
-$releaseVersion = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version
-Write-Host "Starting R&A Studio v$releaseVersion Windows build..." -ForegroundColor Cyan
-
-if (-not (Test-Path "$root\node_modules")) {
-    npm install
+[CmdletBinding()]
+param([switch]$AllowUnconfigured)
+$ErrorActionPreference = 'Stop'
+Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+try {
+    $env:RA_FEEDBACK_WEBHOOK_URL = [Environment]::GetEnvironmentVariable('RA_FEEDBACK_WEBHOOK_URL','User')
+    if (!$env:RA_FEEDBACK_WEBHOOK_URL -and !$AllowUnconfigured) { throw 'Run .\scripts\set-webhook.ps1 first or use -AllowUnconfigured for offline builds.' }
+    if ($env:RA_FEEDBACK_WEBHOOK_URL -and !$env:RA_FEEDBACK_WEBHOOK_URL.StartsWith('dpapi:')) { throw 'Reconfigure using .\scripts\set-webhook.ps1' }
+    & ./installer/package.ps1
+    if (!$?) { throw 'Packaging failed' }
+} finally {
+    Pop-Location
 }
-if (-not (Test-Path "$root\engine\node_modules")) {
-    npm --prefix engine install
-}
-if (-not (Test-Path "$root\studio-ui\node_modules")) {
-    npm --prefix studio-ui install
-}
-if (-not (Test-Path "$root\installer\node_modules")) {
-    npm --prefix installer install
-}
-
-node "$root\scripts\build-release.mjs"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Host "Done! Artifacts ready in release/v$releaseVersion/" -ForegroundColor Green

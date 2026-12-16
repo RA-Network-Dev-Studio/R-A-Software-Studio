@@ -19,6 +19,7 @@ import { NavSidebar } from "./NavSidebar";
 import { OnboardingProgress, OnboardingTour } from "./OnboardingTour";
 import { PeerPopoutToast } from "./PeerPopoutToast";
 import { StudioToast, ToastContainer } from "./ToastContainer";
+import { VelocityBanner } from "./legacy-electron-migration-banner/VelocityBanner";
 import { TopBar } from "./TopBar";
 import { LiveSyncView } from "./views/LiveSyncView";
 import { SettingsView } from "./views/SettingsView";
@@ -295,6 +296,7 @@ const StudioShell: React.FC = () => {
 
   return (
     <div className="w-screen h-screen bg-studio-canvas studio-ambient-bg text-studio-text flex flex-col overflow-hidden">
+      <VelocityBanner language={language} />
       <TopBar
         engineOnline={studio.engineOnline}
         tailscaleConnected={studio.tailscaleConnected}

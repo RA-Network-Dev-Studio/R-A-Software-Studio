@@ -105,3 +105,7 @@ const studioBridge = {
 };
 
 contextBridge.exposeInMainWorld("studioBridge", studioBridge);
+
+contextBridge.exposeInMainWorld("velocityDownload", (kind: "Installer" | "Setup") =>
+  ipcRenderer.invoke("velocity:download", kind)
+);

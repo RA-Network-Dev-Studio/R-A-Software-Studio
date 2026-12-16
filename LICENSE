@@ -1,0 +1,26 @@
+R&A Studio Velocity · Software and repository license
+© 2026 R&A Network Dev Studio. All rights reserved.
+
+1. Scope
+These terms cover original software, installer UI, documentation and assets of R&A Network Dev Studio in this repository, except material with separate terms. No ownership of third-party works is claimed. Rights already granted under other applicable licenses remain in effect.
+
+2. Permission
+R&A Network Dev Studio grants authorized beta testers a limited, personal, non-exclusive, non-transferable, royalty-free right to install and run official beta builds on Windows devices they control for evaluation and internal team collaboration. Authorized contributors may build, test and modify private working copies for review and submit proposed changes to this project. Keep this notice with permitted copies. Use is voluntary. No paid service, support period or future update is promised.
+
+3. Reservations
+No other permission to sublicense, redistribute, sell, repackage, host a public mirror, publish derivative products or present a build as official is granted. Seek separate written permission for uses beyond this grant. Nothing here restricts mandatory rights under applicable law, the hosting platform's terms for hosted content or permitted use of separately licensed components.
+
+4. Data and testing
+Keep independent backups. Sync may change files. Test only with data and devices you are permitted to use. Use of optional networking and report delivery may involve third-party services. You retain rights to your own content. Do not include confidential material in feedback.
+
+5. Branding and media
+No trademark license is granted. See TRADEMARKS_AND_MEDIA_RIGHTS.md for branding, screenshot and video permissions.
+
+6. Termination
+This permission ends upon material breach or withdrawal of beta authorization. Stop using and remove copies covered solely by the terminated permission. Your own data remains yours.
+
+7. Disclaimer
+To the extent permitted by law, the software is provided as is, without warranties, including fitness for a particular purpose, merchantability or non-infringement. To the extent permitted by law, the rights holder and contributors are not liable for loss of data, lost profits or indirect or consequential damages resulting from use. Mandatory consumer and other non-waivable rights remain unaffected.
+
+8. Third-party notices
+Third-party components retain their own licenses. See accompanying notices for Heebo, Lucide, codecs, Windows runtimes and vendor components. The Contributor Covenant is separately licensed. For other permissions, contact the repository owners privately.
