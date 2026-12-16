@@ -41,13 +41,13 @@ Back up your workspace before testing. Close Alpha before the first launch so Ve
 
 [Capture guide and media slots](docs/media/README.md)
 
-<!-- VELOCITY_MEDIA_START
 ![Workspace](docs/media/workspace.png)
+
 ![Security Center](docs/media/security.png)
-![Installer](docs/media/installer.png)
+
 ![Performance](docs/media/performance.png)
-Place a GitHub-hosted demo attachment URL on its own line here.
-VELOCITY_MEDIA_END -->
+
+![Installer](docs/media/installer.png)
 
 ## Performance reference
 
