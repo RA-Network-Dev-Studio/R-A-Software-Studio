@@ -234,7 +234,9 @@ async function tryLoadSessionKey(): Promise<Buffer | null> {
     const blob = await fsp.readFile(sp);
     const hex = safeStorage.decryptString(blob);
     const key = Buffer.from(hex, "hex");
-    return key.length === KEY_LEN ? key : null;
+    if (key.length === KEY_LEN) return key;
+    key.fill(0);
+    return null;
   } catch {
     return null;
   }
@@ -435,6 +437,7 @@ export class AuthVaultService {
       return { success: false, error: "SESSION_LOCKED" };
     }
     if (updates.username !== undefined) {
+      if (typeof updates.username !== "string") return { success: false, error: "INVALID_USERNAME" };
       const candidate = updates.username.trim();
       if (candidate.length < 2 || candidate.length > 32 || !/^[\p{L}\p{N}_. -]+$/u.test(candidate)) {
         return { success: false, error: "INVALID_USERNAME" };
@@ -612,6 +615,7 @@ export class AuthVaultService {
 
       await clearSessionKey();
       this.activeIdentity = null;
+      this.activeKey?.fill(0);
       this.activeKey = null;
       this.failedAttempts = 0;
       this.lockedUntilMs = 0;
