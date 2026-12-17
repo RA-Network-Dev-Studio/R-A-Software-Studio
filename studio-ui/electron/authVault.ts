@@ -47,6 +47,31 @@ export interface AuthStatus {
   identity: DecryptedIdentity | null;
 }
 
+const MAX_VAULT_FILE_BYTES = 22 * 1024 * 1024;
+const MAX_PROFILE_IMAGE_DATA_URL = 3_600_000;
+
+async function readBoundedRegularFile(filePath: string, maxBytes: number): Promise<string> {
+  const metadata = await fsp.lstat(filePath);
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > maxBytes) {
+    throw new Error("Invalid or oversized protected file.");
+  }
+  const contents = await fsp.readFile(filePath, "utf-8");
+  if (Buffer.byteLength(contents, "utf-8") > maxBytes) {
+    throw new Error("Protected file exceeds its size limit.");
+  }
+  return contents;
+}
+
+function validPasswordInput(password: unknown): password is string {
+  return typeof password === "string" && password.length > 0 && password.length <= 1024;
+}
+
+function validProfileImage(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" &&
+    value.length <= MAX_PROFILE_IMAGE_DATA_URL &&
+    /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]*={0,2}$/.test(value));
+}
+
 function getVaultDir(): string {
   return path.join(app.getPath("userData"), "security");
 }
@@ -152,7 +177,8 @@ function isValidEncryptedVault(value: unknown): value is EncryptedVaultFile {
     if (
       !Number.isInteger(n) || n! < 16384 || n! > 32768 || (n! & (n! - 1)) !== 0 ||
       !Number.isInteger(r) || r! < 1 || r! > 16 ||
-      !Number.isInteger(p) || p! < 1 || p! > 4
+      !Number.isInteger(p) || p! < 1 || p! > 4 ||
+      128 * r! * (n! + p! + 2) > SCRYPT_MAXMEM
     ) return false;
   } else if (vault.kdf.algorithm === "PBKDF2") {
     const iterations = vault.kdf.iterations;
@@ -168,7 +194,7 @@ async function readVaultFile(): Promise<EncryptedVaultFile | null> {
   const vp = getVaultPath();
   if (!fs.existsSync(vp)) return null;
   try {
-    const raw = await fsp.readFile(vp, "utf-8");
+    const raw = await readBoundedRegularFile(vp, MAX_VAULT_FILE_BYTES);
     const parsed: unknown = JSON.parse(raw);
     return isValidEncryptedVault(parsed) ? parsed : null;
   } catch {
@@ -196,6 +222,8 @@ async function tryLoadSessionKey(): Promise<Buffer | null> {
   const sp = getSessionTokenPath();
   if (!fs.existsSync(sp) || !safeStorage.isEncryptionAvailable()) return null;
   try {
+    const metadata = await fsp.lstat(sp);
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 65536) return null;
     const blob = await fsp.readFile(sp);
     const hex = safeStorage.decryptString(blob);
     const key = Buffer.from(hex, "hex");
@@ -216,6 +244,7 @@ export class AuthVaultService {
     vault: EncryptedVaultFile
   ): Promise<{ key: Buffer; identity: DecryptedIdentity } | null> {
     try {
+      if (!validPasswordInput(password)) return null;
       const salt = Buffer.from(vault.kdf.saltHex, "hex");
       const key =
         vault.kdf.algorithm === "scrypt"
@@ -387,6 +416,16 @@ export class AuthVaultService {
     if (!this.activeIdentity || !this.activeKey) {
       return { success: false, error: "SESSION_LOCKED" };
     }
+    if (updates.username !== undefined) {
+      const candidate = updates.username.trim();
+      if (candidate.length < 2 || candidate.length > 32 || !/^[\p{L}\p{N}_. -]+$/u.test(candidate)) {
+        return { success: false, error: "INVALID_USERNAME" };
+      }
+    }
+    if ((updates.avatarDataUrl !== undefined && !validProfileImage(updates.avatarDataUrl)) ||
+        (updates.bannerDataUrl !== undefined && !validProfileImage(updates.bannerDataUrl))) {
+      return { success: false, error: "INVALID_IMAGE" };
+    }
     const vault = await readVaultFile();
     if (!vault) return { success: false, error: "NO_VAULT" };
 
@@ -417,7 +456,12 @@ export class AuthVaultService {
       updatedAt: Date.now(),
     };
 
-    await fsp.writeFile(getVaultPath(), JSON.stringify(updatedVault, null, 2), "utf-8");
+    const vaultPath = getVaultPath();
+    const tempPath = `${vaultPath}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    await fsp.writeFile(tempPath, JSON.stringify(updatedVault, null, 2), {
+      encoding: "utf-8", mode: 0o600, flag: "wx",
+    });
+    await fsp.rename(tempPath, vaultPath);
     this.activeIdentity = nextIdentity;
     return { success: true, identity: nextIdentity };
   }
@@ -484,7 +528,7 @@ export class AuthVaultService {
     password: string
   ): Promise<{ success: boolean; username?: string; backupPath?: string; error?: string }> {
     try {
-      const raw = await fsp.readFile(sourceFilePath, "utf-8");
+      const raw = await readBoundedRegularFile(sourceFilePath, MAX_VAULT_FILE_BYTES);
       const parsed: unknown = JSON.parse(raw);
       if (!isValidEncryptedVault(parsed)) {
         return { success: false, error: "INVALID_PROFILE_FILE" };
