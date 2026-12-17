@@ -36,6 +36,7 @@ const UNINSTALL_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\
 const RUN_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_REG_VALUE = "TailStudio";
 const MAX_ARCHIVE_ENTRIES = 10000;
+const MAX_ARCHIVE_COMPRESSED_BYTES = 512 * 1024 * 1024;
 const MAX_ARCHIVE_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_ARCHIVE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -223,6 +224,11 @@ export async function runWindowsInstallation(
       logLine: `[ARCHIVE] Loading ${path.basename(payloadPath)}...`,
     });
 
+    const payloadMetadata = await fsp.lstat(payloadPath);
+    if (!payloadMetadata.isFile() || payloadMetadata.isSymbolicLink() ||
+        payloadMetadata.size > MAX_ARCHIVE_COMPRESSED_BYTES) {
+      throw new Error("The installation payload is not a regular archive or exceeds the compressed-size limit.");
+    }
     const zip = new AdmZip(payloadPath);
     const entries = zip.getEntries();
     if (entries.length === 0 || entries.length > MAX_ARCHIVE_ENTRIES) {
