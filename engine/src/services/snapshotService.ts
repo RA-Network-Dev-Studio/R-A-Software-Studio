@@ -37,17 +37,20 @@ interface SnapshotEntry {
 async function collectSnapshotEntries(root: string): Promise<SnapshotEntry[]> {
   const entries: SnapshotEntry[] = [];
   let totalBytes = 0;
+  let visitedEntries = 0;
 
-  const walk = async (directory: string): Promise<void> => {
+  const walk = async (directory: string, depth = 0): Promise<void> => {
+    if (depth > 256) throw new Error("Snapshot directory nesting is too deep.");
     const children = await fsp.readdir(directory, { withFileTypes: true });
     for (const child of children) {
       if (IGNORED_DIRECTORY_NAMES.has(child.name) || child.name === ".DS_Store" || child.name === "Thumbs.db") continue;
+      visitedEntries += 1;
+      if (visitedEntries > MAX_SNAPSHOT_ENTRIES) throw new Error("Snapshot contains too many entries.");
       const sourcePath = path.join(directory, child.name);
       const stat = await fsp.lstat(sourcePath);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) {
-        if (entries.length >= MAX_SNAPSHOT_ENTRIES) throw new Error("Snapshot contains too many entries.");
-        await walk(sourcePath);
+        await walk(sourcePath, depth + 1);
       } else if (stat.isFile()) {
         if (!snapshotBudgetAllows(entries.length, totalBytes, stat.size)) {
           throw new Error("Snapshot exceeds the file-count or uncompressed-size limit.");
@@ -66,12 +69,7 @@ async function collectSnapshotEntries(root: string): Promise<SnapshotEntry[]> {
   return entries;
 }
 
-const SNAPSHOT_IGNORES = [
-  ...Array.from(IGNORED_DIRECTORY_NAMES, (directory) => `**/${directory}/**`),
-  "**/.git", // Git worktrees use a file rather than a directory.
-  "**/.DS_Store",
-  "**/Thumbs.db",
-];
+
 
 export interface SnapshotOutput {
   success: boolean;
