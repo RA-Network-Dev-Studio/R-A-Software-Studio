@@ -472,7 +472,7 @@ pub fn snapshot(root: &Path) -> Result<V> {
             file_count += 1;
             total_bytes += size;
             zip.start_file(rel, opts)?;
-            let mut input = fs::File::open(e.path())?;
+            let input = fs::File::open(e.path())?;
             ensure!(
                 input.metadata()?.len() == size,
                 "file changed before snapshot read"
