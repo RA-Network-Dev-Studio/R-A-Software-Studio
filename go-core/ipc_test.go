@@ -96,4 +96,25 @@ func TestWebSocketPongAndConcurrentBroadcastWrites(t *testing.T) {
 	if got := hub.ClientCount(); got != 1 {
 		t.Fatalf("expected client to remain connected, got %d", got)
 	}
+func TestWebSocketRateLimitClosesFloodingClient(t *testing.T) {
+	_, _, conn := newTestIPCHub(t)
+	for i := 0; i < 121; i++ {
+		if err := conn.WriteJSON(InboundCommand{Type: "PING"}); err != nil {
+			break
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		_, _, err := conn.ReadMessage()
+		if err == nil {
+			continue
+		}
+		closeErr, ok := err.(*websocket.CloseError)
+		if !ok || closeErr.Code != websocket.ClosePolicyViolation {
+			t.Fatalf("expected rate-limit policy close, got %v", err)
+		}
+		return
+	}
+}
+
 }
