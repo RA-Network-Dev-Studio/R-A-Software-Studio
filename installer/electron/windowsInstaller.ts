@@ -269,9 +269,11 @@ export async function runWindowsInstallation(
       }
 
       if (entry.isDirectory) {
+        await assertNoReparsePath(targetDir, outPath);
         await fsp.mkdir(outPath, { recursive: true });
         await assertNoReparsePath(targetDir, outPath);
       } else {
+        await assertNoReparsePath(targetDir, path.dirname(outPath));
         await fsp.mkdir(path.dirname(outPath), { recursive: true });
         await assertNoReparsePath(targetDir, outPath);
         const data = entry.getData();
