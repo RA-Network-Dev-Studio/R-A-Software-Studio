@@ -279,7 +279,7 @@ export async function runWindowsInstallation(
       const declaredSize = Number(header.size);
       const attributes = Number(header.attr ?? 0);
       const unixFileType = (attributes >>> 16) & 0xf000;
-      if (unixFileType === 0xa000) {
+      if (unixFileType === 0xa000 || (attributes & 0x400) !== 0) {
         throw new Error(`Blocked symbolic link in installation archive: ${entry.entryName}`);
       }
       if (!Number.isSafeInteger(declaredSize) || declaredSize < 0 ||
