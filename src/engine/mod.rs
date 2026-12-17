@@ -18,6 +18,16 @@ use std::{
 };
 use tokio::{sync::mpsc, task::block_in_place};
 use uuid::Uuid;
+
+fn scan_for_network<'a>(result: &'a Result<V>, previous: &'a V) -> Option<&'a V> {
+    match result {
+        Ok(scan) if scan["connected"] == true && scan["self"]["online"] == true => Some(scan),
+        Err(_) if previous["connected"] == true && previous["self"]["online"] == true => {
+            Some(previous)
+        }
+        _ => None,
+    }
+}
 pub(crate) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -821,11 +831,7 @@ async fn run(
         };
         if let Event::Scan(false, result) = &event {
             let empty = V::Null;
-            let info = match result {
-                Ok(v) if v["connected"] == true && v["self"]["online"] == true => v,
-                Err(_) if h.main.scan["connected"] == true && h.main.scan["self"]["online"] == true => &h.main.scan,
-                _ => &empty,
-            };
+            let info = scan_for_network(result, &h.main.scan).unwrap_or(&empty);
             identity.refresh(info);
             let address = text(&info["self"], "tailscaleIp")
                 .parse::<std::net::Ipv4Addr>()
