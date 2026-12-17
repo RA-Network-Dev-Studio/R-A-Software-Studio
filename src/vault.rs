@@ -1,6 +1,11 @@
 use crate::sealed;
 use anyhow::{Context, Result, ensure};
-use std::{fs, io::Read, os::windows::fs::{MetadataExt, OpenOptionsExt}, path::Path};
+use std::{
+    fs,
+    io::Read,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 use zeroize::Zeroizing;
 pub const WORK: &[u8] = b"RA-Studio/workspace/v1";
 pub const QUEUE: &[u8] = b"RA-Studio/outbox/v1";
