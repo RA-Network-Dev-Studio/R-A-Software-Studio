@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -40,7 +41,6 @@ fn ignored(name: &str, core: bool) -> bool {
 fn link(md: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
         md.file_attributes() & 0x400 != 0
     }
     #[cfg(not(windows))]
@@ -89,9 +89,14 @@ fn target(root: &Path, rel: &str, core: bool) -> Result<PathBuf> {
     Ok(p)
 }
 fn bytes(p: &Path) -> Result<Vec<u8>> {
-    let f = fs::File::open(p)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let f = options.open(p)?;
     let before = f.metadata()?;
-    ensure!(before.is_file() && before.len() <= MAX, "oversized file");
+    ensure!(
+        before.is_file() && before.file_attributes() & 0x400 == 0 && before.len() <= MAX,
+        "oversized or reparse-point file"
+    );
     let mut b = Vec::new();
     (&f).take(MAX + 1).read_to_end(&mut b)?;
     let after = f.metadata()?;
@@ -318,7 +323,11 @@ impl Disk {
                 self.known.insert(rel.into(), h.clone());
                 self.synced.insert(rel.into(), h);
             }
-            "addDir" => fs::create_dir_all(&p)?,
+            "addDir" => {
+                target(root, rel, false)?;
+                fs::create_dir_all(&p)?;
+                target(root, rel, false)?;
+            }
             "unlink" | "unlinkDir" => {
                 if p.try_exists()? {
                     if action == "unlink" {
