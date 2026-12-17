@@ -62,7 +62,8 @@ function secureOn(
 function isInstallOptions(value: unknown): value is InstallOptions {
   if (!value || typeof value !== "object") return false;
   const options = value as Partial<InstallOptions>;
-  if (typeof options.targetDir !== "string" || !path.isAbsolute(options.targetDir)) return false;
+  if (typeof options.targetDir !== "string" || options.targetDir.length > 32768 ||
+      options.targetDir.includes("\0") || !path.isAbsolute(options.targetDir)) return false;
   const target = path.resolve(options.targetDir);
   return target !== path.parse(target).root &&
     typeof options.createDesktopShortcut === "boolean" && typeof options.launchOnStartup === "boolean";
@@ -144,10 +145,12 @@ function createInstallerWindow(): void {
 function registerIpc(): void {
   secureHandle("installer:default-dir", () => getDefaultInstallDir());
 
-  secureHandle("installer:browse-dir", async (_event, currentPath: string) => {
+  secureHandle("installer:browse-dir", async (_event, currentPath: unknown) => {
+    const defaultPath = typeof currentPath === "string" && currentPath.length <= 32768 &&
+      !currentPath.includes("\0") ? currentPath : getDefaultInstallDir();
     const result = await dialog.showOpenDialog({
       title: "Select TailStudio Installation Directory",
-      defaultPath: currentPath || getDefaultInstallDir(),
+      defaultPath: defaultPath || getDefaultInstallDir(),
       properties: ["openDirectory", "createDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
