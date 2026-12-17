@@ -1,4 +1,5 @@
 import AdmZip from "adm-zip";
+import { assertNoReparsePath, assertUniqueArchivePath, safeArchiveEntryPath } from "./archiveSafety";
 import { execFile, spawn } from "child_process";
 import { app } from "electron";
 import fs from "fs";
@@ -38,38 +39,6 @@ const MAX_ARCHIVE_ENTRIES = 10000;
 const MAX_ARCHIVE_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_ARCHIVE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 
-function safeArchiveEntryPath(entryName: string, isDirectory: boolean): string {
-  if (typeof entryName !== "string" || entryName.length === 0 || entryName.includes("\0")) {
-    throw new Error("Blocked invalid archive entry name.");
-  }
-  const slashes = entryName.replace(/\\/g, "/");
-  const normalized = isDirectory && slashes.endsWith("/") ? slashes.slice(0, -1) : slashes;
-  const segments = normalized.split("/");
-  if (!normalized || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized) ||
-      segments.some((part) => !part || part === "." || part === ".." || part.includes(":"))) {
-    throw new Error(`Blocked unsafe archive entry: ${entryName}`);
-  }
-  return segments.join(path.sep);
-}
-
-async function assertNoReparsePath(root: string, target: string): Promise<void> {
-  const relative = path.relative(root, target);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    throw new Error("Archive path escaped the installation directory.");
-  }
-  let cursor = root;
-  for (const segment of relative ? relative.split(path.sep) : []) {
-    cursor = path.join(cursor, segment);
-    try {
-      if ((await fsp.lstat(cursor)).isSymbolicLink()) {
-        throw new Error(`Refusing to write through a reparse point: ${cursor}`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
-      throw error;
-    }
-  }
-}
 const UNINSTALL_SCRIPT = "uninstall-ra-studio.ps1";
 const UNINSTALL_LAUNCHER = "uninstall-ra-studio.cmd";
 
@@ -263,12 +232,14 @@ export async function runWindowsInstallation(
       throw new Error("The installation archive is missing RA-Studio.exe.");
     }
     const installedFiles: string[] = [];
+    const seenArchivePaths = new Set<string>();
     const totalEntries = Math.max(1, entries.length);
     let totalBytes = 0;
 
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       const normalized = safeArchiveEntryPath(entry.entryName, entry.isDirectory);
+      assertUniqueArchivePath(seenArchivePaths, normalized);
       const outPath = path.resolve(targetDir, normalized);
       const relative = path.relative(targetDir, outPath);
       if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
