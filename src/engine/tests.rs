@@ -94,6 +94,16 @@ fn apply_conflict_tamper_and_traversal() -> Result<()> {
     Ok(())
 }
 #[test]
+fn snapshot_budget_rejects_file_and_total_size_exhaustion() {
+    let max = 2 * 1024 * 1024 * 1024;
+    assert!(files::snapshot_budget(0, 0, max));
+    assert!(!files::snapshot_budget(0, 0, max + 1));
+    assert!(!files::snapshot_budget(1, max - 10, 11));
+    assert!(!files::snapshot_budget(100_000, 0, 1));
+    assert!(!files::snapshot_budget(0, u64::MAX, 1));
+}
+
+#[test]
 fn archive_filters_and_metadata() -> Result<()> {
     let (t, _) = folder()?;
     let dir = t.path().join("repo");
