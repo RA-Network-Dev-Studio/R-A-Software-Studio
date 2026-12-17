@@ -36,6 +36,29 @@ function isInstallerSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
     isInstallerUrl(frame.url);
 }
 
+function secureHandle(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: any[]) => any
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isInstallerSender(event)) throw new Error("IPC request rejected: untrusted installer frame.");
+    return handler(event, ...args);
+  });
+}
+
+function secureOn(
+  channel: string,
+  handler: (event: IpcMainEvent, ...args: any[]) => void
+): void {
+  ipcMain.on(channel, (event, ...args) => {
+    if (!isInstallerSender(event)) {
+      event.preventDefault();
+      return;
+    }
+    handler(event, ...args);
+  });
+}
+
 function isInstallOptions(value: unknown): value is InstallOptions {
   if (!value || typeof value !== "object") return false;
   const options = value as Partial<InstallOptions>;
@@ -61,6 +84,9 @@ function createInstallerWindow(): void {
       preload: PRELOAD_PATH,
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
 
@@ -83,9 +109,9 @@ function createInstallerWindow(): void {
 }
 
 function registerIpc(): void {
-  ipcMain.handle("installer:default-dir", () => getDefaultInstallDir());
+  secureHandle("installer:default-dir", () => getDefaultInstallDir());
 
-  ipcMain.handle("installer:browse-dir", async (_event, currentPath: string) => {
+  secureHandle("installer:browse-dir", async (_event, currentPath: string) => {
     const result = await dialog.showOpenDialog({
       title: "Select TailStudio Installation Directory",
       defaultPath: currentPath || getDefaultInstallDir(),
@@ -95,15 +121,15 @@ function registerIpc(): void {
     return result.filePaths[0];
   });
 
-  ipcMain.handle("installer:check-tailscale", async () => {
+  secureHandle("installer:check-tailscale", async () => {
     return checkTailscaleStatus();
   });
 
-  ipcMain.on("installer:open-tailscale-url", () => {
+  secureOn("installer:open-tailscale-url", () => {
     void shell.openExternal("https://tailscale.com/download/windows");
   });
 
-  ipcMain.handle("installer:start", async (event, options: unknown) => {
+  secureHandle("installer:start", async (event, options: unknown) => {
     if (!isInstallerSender(event)) throw new Error("Untrusted installer window.");
     if (!isInstallOptions(options)) {
       return { success: false, targetDir: "", error: "Choose a valid installation folder." };
@@ -124,15 +150,15 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle("installer:launch-and-quit", async (event) => {
-    if (!isInstallerSender(event) || !installedExecutable || installInProgress) return false;
+  secureHandle("installer:launch-and-quit", async (_event) => {
+    if (!installedExecutable || installInProgress) return false;
     if (!(await launchInstalledStudio(installedExecutable))) return false;
     app.quit();
     return true;
   });
 
-  ipcMain.on("installer:minimize", () => installerWindow?.minimize());
-  ipcMain.on("installer:close", () => app.quit());
+  secureOn("installer:minimize", () => installerWindow?.minimize());
+  secureOn("installer:close", () => app.quit());
 }
 
 app.whenReady().then(() => {
