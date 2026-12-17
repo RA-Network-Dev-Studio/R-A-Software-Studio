@@ -41,6 +41,9 @@ pub struct Studio {
     pub compact: bool,
     pub composer: bool,
     pub welcome: Option<Instant>,
+    pub guide_open: bool,
+    pub tour_active: bool,
+    pub tour_step: usize,
     pub tab_motion: Option<(Instant, f32)>,
     pub chat: bool,
     pub state: Account,
@@ -119,6 +122,9 @@ impl Studio {
             composer: false,
             welcome: (!state.locked() && state.store.get(crate::storage::TOUR, "").is_empty())
                 .then(Instant::now),
+            guide_open: false,
+            tour_active: false,
+            tour_step: 0,
             tab_motion: None,
             chat: false,
             state,
@@ -916,5 +922,7 @@ impl Render for Studio {
             })
             .when_some(picker, |s, p| s.child(p))
             .when_some(self.feedback.as_deref(), |s, f| s.child(f.view(window, cx)))
+            .when(!self.state.locked(), |s| s.child(self.page_guide(cx)))
+            .when(self.tour_active && !self.state.locked(), |s| s.child(self.tour_panel(cx)))
     }
 }
