@@ -477,7 +477,8 @@ pub fn snapshot(root: &Path) -> Result<V> {
                 input.metadata()?.len() == size,
                 "file changed before snapshot read"
             );
-            std::io::copy(&mut input, &mut zip)?;
+            let copied = std::io::copy(&mut input.take(size), &mut zip)?;
+            ensure!(copied == size, "file changed during snapshot");
         }
     }
     let archive = zip.finish()?.into_inner().finish()?;
