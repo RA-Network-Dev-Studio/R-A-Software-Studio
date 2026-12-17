@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"encoding/hex"
 	"io"
 	"io/fs"
@@ -61,6 +62,17 @@ func (fw *FolderWatcher) Watch(rootDir string) error {
 	fw.Stop()
 
 	cleanRoot := filepath.Clean(rootDir)
+	rootInfo, err := os.Lstat(cleanRoot)
+	if err != nil {
+		return err
+	}
+	if !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("watch root must be a regular directory")
+	}
+	cleanRoot, err = filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		return err
+	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
@@ -69,6 +81,9 @@ func (fw *FolderWatcher) Watch(rootDir string) error {
 	// Recursively register all non-ignored directories
 	err = filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
@@ -137,7 +152,10 @@ func (fw *FolderWatcher) loop(w *fsnotify.Watcher, root string, stopCh chan stru
 
 func (fw *FolderWatcher) handleRawEvent(w *fsnotify.Watcher, root string, evt fsnotify.Event) {
 	rel, err := filepath.Rel(root, evt.Name)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return
+	}
+	if info, statErr := os.Lstat(evt.Name); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
 	relSlash := filepath.ToSlash(rel)
@@ -151,7 +169,7 @@ func (fw *FolderWatcher) handleRawEvent(w *fsnotify.Watcher, root string, evt fs
 	action := "change"
 	if evt.Has(fsnotify.Create) {
 		action = "add"
-		if info, statErr := os.Stat(evt.Name); statErr == nil && info.IsDir() {
+		if info, statErr := os.Lstat(evt.Name); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			_ = w.Add(evt.Name)
 			action = "addDir"
 		}
@@ -191,6 +209,10 @@ func (fw *FolderWatcher) handleRawEvent(w *fsnotify.Watcher, root string, evt fs
 }
 
 func computeStreamingSHA256(filePath string) (int64, string) {
+	linkInfo, err := os.Lstat(filePath)
+	if err != nil || !linkInfo.Mode().IsRegular() || linkInfo.Mode()&os.ModeSymlink != 0 {
+		return 0, ""
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return 0, ""
