@@ -469,6 +469,47 @@ fn previews_are_local_bounded_and_read_only() -> Result<()> {
 }
 
 #[test]
+fn media_signal_rejects_malformed_sdp_and_ice_payloads() {
+    let base = json!({
+        "type":"WEBRTC_SIGNAL",
+        "mediaKind":"voice",
+        "signalType":"offer",
+        "timestamp":now(),
+        "sdp":{"type":"offer","sdp":"v=0"}
+    });
+    assert!(valid(&base));
+
+    let mut bad_sdp = base.clone();
+    bad_sdp["sdp"]["type"] = json!("pranswer");
+    assert!(!valid(&bad_sdp));
+
+    let mut bad_body = base.clone();
+    bad_body["sdp"]["sdp"] = json!({"nested":"not a string"});
+    assert!(!valid(&bad_body));
+
+    let mut oversized_sdp = base;
+    oversized_sdp["sdp"]["sdp"] = json!("v".repeat(65537));
+    assert!(!valid(&oversized_sdp));
+
+    let valid_ice = json!({
+        "type":"WEBRTC_SIGNAL",
+        "mediaKind":"screen",
+        "signalType":"ice-candidate",
+        "timestamp":now(),
+        "candidate":{"candidate":"candidate:1","sdpMid":"0","sdpMLineIndex":0}
+    });
+    assert!(valid(&valid_ice));
+
+    let mut bad_ice = valid_ice.clone();
+    bad_ice["candidate"]["candidate"] = json!({"nested":"not a string"});
+    assert!(!valid(&bad_ice));
+
+    let mut bad_index = valid_ice;
+    bad_index["candidate"]["sdpMLineIndex"] = json!(70000);
+    assert!(!valid(&bad_index));
+}
+
+#[test]
 fn media_signal_validation() {
     let mut v = json!({"type":"WEBRTC_SIGNAL","mediaKind":"voice","cameraSupported":true,"signalType":"offer","timestamp":now(),"cameraId":Uuid::new_v4().to_string(),"sdp":{"type":"offer","sdp":"v=0"}});
     assert!(valid(&v));
