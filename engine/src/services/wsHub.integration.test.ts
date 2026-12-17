@@ -171,4 +171,19 @@ describe("WsHub local UI authentication integration", () => {
     socket.send(JSON.stringify({ type: "UI_AUTH", token: "wrong-token" }));
     assert.equal(await closeCode, 1008);
   });
+  it("rejects an oversized first-frame UI authentication payload", async () => {
+    const url = await startHub();
+    const socket = new WebSocket(url);
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+
+    const closeCode = new Promise<number>((resolve) => {
+      socket.once("close", (code) => resolve(code));
+    });
+    socket.send(JSON.stringify({ type: "UI_AUTH", token: "x".repeat(2048) }));
+    assert.equal(await closeCode, 1008);
+  });
+
 });
