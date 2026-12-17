@@ -125,7 +125,14 @@ export class SnapshotService {
             if (current.isSymbolicLink() || !current.isFile() || current.size !== entry.sizeBytes) {
               throw new Error(`Snapshot source changed during collection: ${entry.archivePath}`);
             }
-            archive.file(entry.sourcePath, { name: entry.archivePath });
+            if (entry.sizeBytes === 0) {
+              archive.append(Buffer.alloc(0), { name: entry.archivePath });
+            } else {
+              archive.append(
+                fs.createReadStream(entry.sourcePath, { start: 0, end: entry.sizeBytes - 1 }),
+                { name: entry.archivePath }
+              );
+            }
           }
           await Promise.all([writing, archive.finalize()]);
         } catch (error) {
