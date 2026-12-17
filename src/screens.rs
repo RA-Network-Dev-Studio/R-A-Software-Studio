@@ -244,8 +244,7 @@ impl Studio {
                                 .id("voice-needs-peer")
                                 .hover(|d| d.bg(paint(HOVER)))
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    s.state.status = "יש להתחבר למכשיר כדי להתחיל שיחה".into();
-                                    s.send(crate::engine::protocol::msg("PEER_LIST_REQUEST"));
+                                    s.connect_for_call();
                                     cx.notify()
                                 })),
                         )
@@ -295,8 +294,7 @@ impl Studio {
                                     .id("voice-needs-peer-bottom")
                                     .cursor_pointer()
                                     .on_click(cx.listener(|s, _, _, cx| {
-                                        s.state.status = "יש להתחבר למכשיר כדי להתחיל שיחה".into();
-                                        s.send(crate::engine::protocol::msg("PEER_LIST_REQUEST"));
+                                        s.connect_for_call();
                                         cx.notify()
                                     })),
                             )
