@@ -34,6 +34,42 @@ const PUBLISHER = "RA-Studio";
 const UNINSTALL_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RA-Studio";
 const RUN_REG_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_REG_VALUE = "TailStudio";
+const MAX_ARCHIVE_ENTRIES = 10000;
+const MAX_ARCHIVE_FILE_BYTES = 512 * 1024 * 1024;
+const MAX_ARCHIVE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+
+function safeArchiveEntryPath(entryName: string, isDirectory: boolean): string {
+  if (typeof entryName !== "string" || entryName.length === 0 || entryName.includes("\0")) {
+    throw new Error("Blocked invalid archive entry name.");
+  }
+  const slashes = entryName.replace(/\\/g, "/");
+  const normalized = isDirectory && slashes.endsWith("/") ? slashes.slice(0, -1) : slashes;
+  const segments = normalized.split("/");
+  if (!normalized || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized) ||
+      segments.some((part) => !part || part === "." || part === ".." || part.includes(":"))) {
+    throw new Error(`Blocked unsafe archive entry: ${entryName}`);
+  }
+  return segments.join(path.sep);
+}
+
+async function assertNoReparsePath(root: string, target: string): Promise<void> {
+  const relative = path.relative(root, target);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error("Archive path escaped the installation directory.");
+  }
+  let cursor = root;
+  for (const segment of relative ? relative.split(path.sep) : []) {
+    cursor = path.join(cursor, segment);
+    try {
+      if ((await fsp.lstat(cursor)).isSymbolicLink()) {
+        throw new Error(`Refusing to write through a reparse point: ${cursor}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
+      throw error;
+    }
+  }
+}
 const UNINSTALL_SCRIPT = "uninstall-ra-studio.ps1";
 const UNINSTALL_LAUNCHER = "uninstall-ra-studio.cmd";
 
@@ -204,6 +240,7 @@ export async function runWindowsInstallation(
     });
 
     await fsp.mkdir(targetDir, { recursive: true });
+    await assertNoReparsePath(path.parse(targetDir).root, targetDir);
 
     if (!fs.existsSync(payloadPath)) {
       throw new Error(
@@ -219,6 +256,9 @@ export async function runWindowsInstallation(
 
     const zip = new AdmZip(payloadPath);
     const entries = zip.getEntries();
+    if (entries.length === 0 || entries.length > MAX_ARCHIVE_ENTRIES) {
+      throw new Error("The installation archive contains an invalid number of entries.");
+    }
     if (!entries.some((entry) => !entry.isDirectory && entry.entryName === "RA-Studio.exe")) {
       throw new Error("The installation archive is missing RA-Studio.exe.");
     }
@@ -228,22 +268,41 @@ export async function runWindowsInstallation(
 
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
-      const normalized = entry.entryName.replace(/^[/\\]+/, "");
+      const normalized = safeArchiveEntryPath(entry.entryName, entry.isDirectory);
       const outPath = path.resolve(targetDir, normalized);
-
-      // Guard against Zip Slip path traversal
-      if (outPath !== targetDir && !outPath.startsWith(`${targetDir}${path.sep}`)) {
+      const relative = path.relative(targetDir, outPath);
+      if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
         throw new Error(`Blocked unsafe archive entry: ${entry.entryName}`);
+      }
+
+      const header = entry.header as unknown as { size?: number; attr?: number };
+      const declaredSize = Number(header.size);
+      const attributes = Number(header.attr ?? 0);
+      const unixFileType = (attributes >>> 16) & 0xf000;
+      if (unixFileType === 0xa000) {
+        throw new Error(`Blocked symbolic link in installation archive: ${entry.entryName}`);
+      }
+      if (!Number.isSafeInteger(declaredSize) || declaredSize < 0 ||
+          (!entry.isDirectory && declaredSize > MAX_ARCHIVE_FILE_BYTES)) {
+        throw new Error(`Blocked oversized or malformed archive entry: ${entry.entryName}`);
+      }
+      totalBytes += declaredSize;
+      if (totalBytes > MAX_ARCHIVE_TOTAL_BYTES) {
+        throw new Error("The installation archive exceeds the uncompressed size limit.");
       }
 
       if (entry.isDirectory) {
         await fsp.mkdir(outPath, { recursive: true });
+        await assertNoReparsePath(targetDir, outPath);
       } else {
         await fsp.mkdir(path.dirname(outPath), { recursive: true });
+        await assertNoReparsePath(targetDir, outPath);
         const data = entry.getData();
-        totalBytes += data.length;
+        if (data.length !== declaredSize || data.length > MAX_ARCHIVE_FILE_BYTES) {
+          throw new Error(`Archive entry size mismatch: ${entry.entryName}`);
+        }
         await fsp.writeFile(outPath, data);
-        installedFiles.push(path.relative(targetDir, outPath));
+        installedFiles.push(relative);
       }
 
       // Report smooth progress between 12% and 78%
