@@ -376,6 +376,7 @@ export class AuthVaultService {
     this.failedAttempts = 0;
     this.lockedUntilMs = 0;
     this.activeIdentity = identity;
+    this.activeKey?.fill(0);
     this.activeKey = key;
     return { success: true, identity };
   }
@@ -407,6 +408,7 @@ export class AuthVaultService {
       else await clearSessionKey();
 
       this.activeIdentity = verified.identity;
+      this.activeKey?.fill(0);
       this.activeKey = verified.key;
       return { success: true, identity: verified.identity };
     }
@@ -526,6 +528,7 @@ export class AuthVaultService {
     }
 
     this.activeIdentity = null;
+    this.activeKey?.fill(0);
     this.activeKey = null;
     this.failedAttempts = 0;
     this.lockedUntilMs = 0;
@@ -563,8 +566,10 @@ export class AuthVaultService {
           typeof verifiedImport.identity.identityKeyHex !== "string" ||
           !/^[a-f0-9]{64}$/i.test(verifiedImport.identity.identityKeyHex) ||
           !Number.isFinite(verifiedImport.identity.createdAt)) {
+        verifiedImport?.key.fill(0);
         return { success: false, error: "PROFILE_DECRYPTION_FAILED" };
       }
+      verifiedImport.key.fill(0);
 
       await fsp.mkdir(getVaultDir(), { recursive: true, mode: 0o700 });
 
