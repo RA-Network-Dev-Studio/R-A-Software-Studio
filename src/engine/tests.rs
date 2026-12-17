@@ -118,8 +118,8 @@ fn archive_filters_and_metadata() -> Result<()> {
 #[test]
 fn validation_and_rate() {
     let mut r = Limit::default();
-    assert!((0..120).all(|_| r.accept()));
-    assert!(!r.accept());
+    assert!((0..120).all(|_| r.accept(1)));
+    assert!(!r.accept(1));
     let mut v = msg("CHAT_MESSAGE");
     assert!(!valid(&v));
     v["id"] = json!("a");
