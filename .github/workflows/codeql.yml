@@ -2,9 +2,9 @@ name: CodeQL
 
 on:
   push:
-    branches: [main, Roy]
+    branches: [main, Roy_New_GPUI]
   pull_request:
-    branches: [main]
+    branches: [main, Roy_New_GPUI]
   schedule:
     - cron: "23 4 * * 1"
 
