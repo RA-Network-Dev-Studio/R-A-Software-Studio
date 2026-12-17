@@ -10,10 +10,16 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 const PURPOSE: &[u8] = b"RA-Studio/snapshot/v1";
 const CHUNK: usize = 256 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn archive_size_allowed(total: u64, next: usize) -> bool {
+    total.checked_add(next as u64).is_some_and(|size| size <= MAX_ARCHIVE_BYTES)
+}
 pub struct Writer {
     file: File,
     cipher: Aes256Gcm,
     index: u64,
+    total: u64,
     block: Zeroizing<Vec<u8>>,
 }
 fn nonce(i: u64) -> [u8; 12] {
@@ -32,6 +38,7 @@ impl Writer {
             file,
             cipher: Aes256Gcm::new((&*k).into()),
             index: 0,
+            total: 0,
             block: Zeroizing::new(Vec::with_capacity(CHUNK + 16)),
         })
     }
@@ -59,6 +66,10 @@ impl Writer {
 impl Write for Writer {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         let n = b.len().min(CHUNK - self.block.len());
+        if !archive_size_allowed(self.total, n) {
+            return Err(std::io::Error::other("archive size limit"));
+        }
+        self.total += n as u64;
         self.block.extend_from_slice(&b[..n]);
         if self.block.len() == CHUNK {
             self.commit()?
@@ -87,6 +98,7 @@ pub fn export(src: &Path, dst: &Path) -> Result<()> {
     let cipher = Aes256Gcm::new_from_slice(&k).map_err(|_| anyhow::anyhow!("key"))?;
     let mut t = tempfile::NamedTempFile::new_in(dst.parent().context("folder")?)?;
     crate::vault::private(t.path())?;
+    let mut total = 0u64;
     for i in 0..u64::MAX {
         let mut b = record(&mut f, CHUNK + 16)?;
         cipher
@@ -98,6 +110,8 @@ pub fn export(src: &Path, dst: &Path) -> Result<()> {
             t.persist_noclobber(dst)?;
             return Ok(());
         }
+        ensure!(archive_size_allowed(total, b.len()), "archive size limit");
+        total += b.len() as u64;
         t.write_all(&b)?;
     }
     anyhow::bail!("archive limit")
@@ -105,6 +119,13 @@ pub fn export(src: &Path, dst: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archive_size_budget_is_bounded() {
+        assert!(archive_size_allowed(0, CHUNK));
+        assert!(!archive_size_allowed(MAX_ARCHIVE_BYTES, 1));
+        assert!(!archive_size_allowed(u64::MAX, 1));
+    }
+
     #[test]
     fn authenticated_end() -> Result<()> {
         let d = tempfile::tempdir()?;
