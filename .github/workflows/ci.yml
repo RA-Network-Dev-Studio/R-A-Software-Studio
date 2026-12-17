@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, "beta/**", "Roy_New_GPUI"]
   push:
-    branches: [main, "beta/**"]
+    branches: [main, "beta/**", "Roy_New_GPUI"]
   workflow_dispatch:
 
 permissions:
