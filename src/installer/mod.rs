@@ -1,5 +1,5 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod payload;
+pub(crate) mod payload;
+mod uninstall;
 
 use gpui::{prelude::*, *};
 use payload::Options;
@@ -11,17 +11,19 @@ use std::{
 };
 
 const PANEL: u32 = 0x14171c;
-const BLUE: u32 = 0x5b9bd5;
+const BLUE: u32 = 0x58a6ff;
 const TEXT: u32 = 0xecf0f6;
 const MUTED: u32 = 0x96a2b2;
 const BORDER: u32 = 0x303844;
 const MARK: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/branding/ra-velocity-dark.png"
+    "/assets/velocity-dark.png"
 ));
 
 struct Wizard {
     step: usize,
+    backwards: bool,
+    grid: Entity<crate::ui::Grid>,
     en: bool,
     language_menu: bool,
     accepted: bool,
@@ -81,9 +83,17 @@ fn glass() -> Div {
         .gap(px(12.))
         .p(px(16.))
         .rounded(px(14.))
-        .bg(rgba(0x14171cf4))
+        .relative()
+        .bg(rgba(0x14171ca8))
         .border_1()
         .border_color(rgb(BORDER))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(14.))
+                .bg(crate::ui::frost()),
+        )
 }
 impl Wizard {
     fn tr<'a>(&self, he: &'a str, en: &'a str) -> &'a str {
@@ -100,16 +110,71 @@ impl Wizard {
         event: impl Fn(&mut Self) + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        button(
-            id,
-            format!("{}  {title}", if enabled { "☑" } else { "☐" }),
-            false,
-        )
-        .justify_start()
-        .on_click(cx.listener(move |s, _, _, cx| {
-            event(s);
-            cx.notify()
-        }))
+        let subtitle = match id {
+            "desktop" => self.tr(
+                "גישה ישירה מהשולחן לאחר ההתקנה.",
+                "Open Velocity directly from your desktop.",
+            ),
+            "menu" => self.tr(
+                "מוסיף את היישום לחיפוש ולתפריט התחלה.",
+                "Find Velocity through Start and Windows search.",
+            ),
+            "registration" => self.tr(
+                "מאפשר הסרה מאפליקציות מותקנות ומזהה את קיצורי הדרך.",
+                "Enables removal from Installed Apps and uses the Velocity AppUserModelID.",
+            ),
+            _ => "",
+        };
+        crate::ui::row()
+            .id(id)
+            .w_full()
+            .p(px(10.))
+            .gap(px(10.))
+            .rounded(px(9.))
+            .when(!self.en, |d| d.flex_row_reverse())
+            .border_1()
+            .border_color(rgb(if enabled { 0x365472 } else { BORDER }))
+            .bg(rgb(0x191e26))
+            .hover(|d| d.bg(rgb(0x212e3d)).border_color(rgb(BLUE)))
+            .cursor_pointer()
+            .child(
+                crate::ui::center()
+                    .size(px(19.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgb(if enabled { BLUE } else { BORDER }))
+                    .bg(rgb(if enabled { BLUE } else { 0x0d0f12 }))
+                    .when(enabled, |d| {
+                        d.child(crate::ui::icon(crate::ui::glyph!("check"), 13., 0x091523))
+                    }),
+            )
+            .child(
+                crate::ui::col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(if id == "registration" && !self.en {
+                        crate::ui::row()
+                            .justify_end()
+                            .gap(px(5.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(div().text_left().child("Windows"))
+                            .child("רישום ברשימת האפליקציות המותקנות של")
+                    } else {
+                        div().font_weight(FontWeight::SEMIBOLD).child(title)
+                    })
+                    .when(!subtitle.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(self.prose(subtitle)),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                event(s);
+                cx.notify()
+            }))
     }
     fn next(&mut self, cx: &mut Context<Self>) {
         if self.running {
@@ -133,6 +198,7 @@ impl Wizard {
         if self.step == 3 && !self.accepted {
             return;
         }
+        self.backwards = false;
         self.step += 1;
         self.started = Instant::now();
         if self.step == 4 {
@@ -190,6 +256,47 @@ impl Wizard {
         })
         .detach();
     }
+    fn stepper(&self, t: f32) -> Div {
+        crate::ui::row()
+            .gap(px(10.))
+            .rounded_full()
+            .px(px(12.))
+            .py(px(5.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT))
+                    .child(format!("{} / 6", self.step + 1)),
+            )
+            .child(crate::ui::row().gap(px(4.)).children((0..6).map(|i| {
+                div()
+                    .h(px(5.))
+                    .w(px(if i == self.step { 6. + 14. * t } else { 6. }))
+                    .bg(rgb(if i <= self.step { BLUE } else { BORDER }))
+                    .rounded_full()
+            })))
+    }
+    fn prose(&self, text: &str) -> SharedString {
+        if self.en {
+            text.to_owned().into()
+        } else {
+            format!("\u{202b}{text}\u{202c}").into()
+        }
+    }
+    fn detail(&self, text: &'static str, delay: f32) -> Div {
+        let t = crate::ui::ease_out((self.started.elapsed().as_secs_f32() - delay) / 0.18);
+        div()
+            .relative()
+            .top(px(4. * (1. - t)))
+            .opacity(t)
+            .text_size(px(13.))
+            .text_color(rgb(MUTED))
+            .whitespace_normal()
+            .child(self.prose(text))
+    }
     fn page(&self, cx: &Context<Self>) -> Div {
         match self.step {
             0 => {
@@ -211,7 +318,9 @@ impl Wizard {
                     .w(px(350.))
                     .mx_auto()
                     .mt(px(48.))
-                    .child(self.tr("בחרו את שפת ההתקנה", "Choose your installation language"))
+                    .child(div().font_weight(FontWeight::BOLD).child(self.tr("בחרו את שפת ההתקנה", "Choose your installation language")))
+                    .child(self.detail(self.tr("השפה תוחל על כל שלבי ההתקנה.", "Your selection applies to every setup step."), 0.05))
+                    .child(div().text_size(px(12.)).text_color(rgb(BLUE)).child(self.tr("Welcome to Velocity", "ברוכים הבאים")),)
                     .child(
                         lang(self.en, "language")
                             .w_full()
@@ -254,79 +363,64 @@ impl Wizard {
                 .child(
                     div()
                         .text_size(px(28.))
-                        .font_weight(FontWeight::BOLD)
-                        .child("R&A Studio Velocity"),
+                        .font_weight(FontWeight::BOLD).child("R&A Studio Velocity"),
                 )
-                .child(self.tr(
-                    "תודה שהורדתם את R&A Studio Velocity",
-                    "Thank you for downloading R&A Studio Velocity",
-                )),
-            2 => glass()
-                .children(
-                    [
-                        (
-                            self.tr("זיכרון במנוחה", "Idle RAM"),
-                            "25–35 MB",
-                            "250+ MB",
-                            0.12,
-                        ),
-                        (
-                            self.tr("מסך שיחה", "Voice screen"),
-                            "≈28 MB",
-                            "320+ MB",
-                            0.09,
-                        ),
-                        (self.tr("מעבד במנוחה", "Idle CPU"), "≈0.03%", "—", 0.22),
-                        (
-                            self.tr("זמן עלייה", "Startup"),
-                            self.tr("יעד של פחות משנייה", "Sub-second target"),
-                            self.tr("מספר שניות", "Several seconds"),
-                            0.28,
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(name, native, alpha, bar)| {
-                        let t = (self.started.elapsed().as_secs_f32() / 0.42).clamp(0., 1.);
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .child(name)
-                                    .child(format!("Velocity   {native}    /    Alpha   {alpha}")),
-                            )
-                            .child(
-                                div().h(px(6.)).bg(rgb(0x26313d)).rounded_full().child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(bar * (1. - (1. - t).powi(3))))
-                                        .bg(rgb(BLUE))
-                                        .rounded_full(),
-                                ),
-                            )
-                    }),
-                )
-                .child(div().text_color(rgb(MUTED)).child(self.tr(
-                    "אומדני Alpha. מדידת מסך שיחה בוצעה ללא שיחה פעילה.",
-                    "Alpha estimates. Voice-screen measurements were taken without an active call.",
+                .child(crate::ui::row().gap(px(5.)).when(!self.en, |d|d.flex_row_reverse())
+                    .child(self.tr("תודה שהורדתם את", "Thank you for downloading"))
+                    .child(div().text_left().child("R&A Studio Velocity")))
+                .child(self.detail(self.tr("סביבת עבודה מהירה, עם הצפנת נתונים מקומית וגישה ישירה לכלים ולקול.", "A responsive native workspace with encrypted local data and integrated collaboration."), 0.08))
+                .child(crate::ui::row().gap(px(8.)).children(["Rust + GPUI","25–35 MB", "AES-256-GCM"].map(|t|
+                    div().px(px(10.)).py(px(5.)).rounded_full().bg(rgba(0x58a6ff1c)).text_color(rgb(BLUE)).child(t)
                 ))),
+            2 => {
+                let labels = [
+                    self.tr("זיכרון במנוחה","Idle memory"), self.tr("מסך שיחה","Voice screen"),
+                    self.tr("מעבד במנוחה","Idle CPU"),self.tr("עלייה קרה","Cold start"),
+                ];
+                let native = ["25–35 MB", "≈28 MB", "< 0.05%", self.tr("יעד של פחות משנייה","Sub-second target")];
+                let alpha = ["250+ MB", "320+ MB", "—",self.tr("מספר שניות","Several seconds")];
+                let elapsed = self.started.elapsed().as_secs_f32();
+                let card = |name: &'static str, values: [&'static str;4], velocity| {
+                    let color = rgb(if velocity {BLUE} else {MUTED});
+                    glass().flex_1().min_w_0()
+                        .border_color(rgb(if velocity {0x365472} else {BORDER}))
+                        .child(div().font_weight(FontWeight::BOLD).text_color(color).text_left().child(name))
+                        .children(labels.into_iter().zip(values).enumerate().map(|(i,(label,value))| {
+                            let t = crate::ui::ease_out((elapsed - 0.04 * i as f32) / 0.26);
+                            let ratio = if velocity { [0.14,0.09,0.0,0.0][i] } else if i<2 {1.} else {0.};
+                            crate::ui::col().gap(px(5.)).opacity(t).relative().top(px(5.*(1.-t)))
+                                .child(crate::ui::row().justify_between().when(!self.en, |d|d.flex_row_reverse())
+                                    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+                                    .child(div().text_left().font_weight(FontWeight::SEMIBOLD).child(value)))
+                                .when(i<2, |d| d.child(div().h(px(5.)).rounded_full().bg(rgb(0x26313d))
+                                    .child(div().h_full().w(relative(ratio*t)).rounded_full().bg(color))))
+                        }))
+                };
+                crate::ui::col().gap(px(16.))
+                  .child(crate::ui::row().items_start().gap(px(12.)).when(!self.en, |d|d.flex_row_reverse())
+                    .child(card("Velocity · Rust + GPUI",native,true))
+                    .child(card("Electron Alpha",alpha,false)))
+                  .child(self.detail(self.tr("נתוני האלפא משוערים. זיכרון מסך השיחה נמדד ללא שיחה פעילה. זמן האתחול ועומס המעבד הם יעדים.", "Alpha figures are estimates. Voice memory was sampled with the call view open. Startup time and idle CPU are targets."),0.16))
+            }
             3 => {
                 glass()
+                    .child(self.detail(self.tr("קראו את הרישיון ואת זכויות המותג לפני המשך ההתקנה.", "Review the software license and brand rights before continuing."), 0.06))
+                    .child(div().text_left().child("© 2026 R&A Network Dev Studio"))
                     .child(
                         div()
                             .id("terms")
-                            .h(px(246.))
+                            .h(px(198.))
                             .overflow_y_scroll()
+                            .text_left()
                             .p(px(10.))
                             .bg(rgb(0x0d0f12))
+                            .child(div().font_weight(FontWeight::BOLD).child("Software license"))
                             .child(div().whitespace_normal().child(include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/LICENSE"
                             ))))
-                            .child(div().whitespace_normal().mt(px(16.)).child(include_str!(
+                            .child(div().mt(px(16.)).font_weight(FontWeight::BOLD).child("Brand and media rights"))
+                            .child(div().whitespace_normal().child(include_str!(
                                 concat!(
                                     env!("CARGO_MANIFEST_DIR"),
                                     "/TRADEMARKS_AND_MEDIA_RIGHTS.md"
@@ -359,6 +453,8 @@ impl Wizard {
                                 .border_1()
                                 .border_color(rgb(if self.path_focused { BLUE } else { BORDER }))
                                 .cursor_text()
+                                .text_left()
+                                .font_family("Consolas")
                                 .truncate()
                                 .child(self.destination.clone())
                                 .on_click(cx.listener(|s, _, w, cx| {
@@ -384,14 +480,11 @@ impl Wizard {
                             }),
                         )),
                 )
-                .child(format!(
-                    "{}  {}",
-                    self.tr("שטח פנוי", "Available space"),
-                    self.free_bytes.map_or("—".into(), |n| format!(
-                        "{:.1} GiB",
-                        n as f64 / (1u64 << 30) as f64
-                    ))
-                ))
+                .child(crate::ui::row().gap(px(9.)).when(!self.en, |d|d.flex_row_reverse())
+                    .child(self.prose(self.tr("שטח פנוי בדיסק:", "Available disk space:")))
+                    .child(div().text_left().text_color(rgb(BLUE)).child(self.free_bytes.map_or("—".into(), |n| format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64))))
+                    .child(self.tr("נדרשים", "Required"))
+                    .child(div().text_left().text_color(rgb(MUTED)).child("100 MiB")))
                 .child(self.check(
                     "desktop",
                     self.tr("קיצור דרך בשולחן העבודה", "Desktop shortcut"),
@@ -409,7 +502,7 @@ impl Wizard {
                 .child(self.check(
                     "registration",
                     self.tr(
-                        "רישום ברשימת האפליקציות של Windows",
+                        "רישום ברשימת האפליקציות המותקנות של \u{2066}Windows\u{2069}",
                         "Register in Windows Apps & Features",
                     ),
                     self.registration,
@@ -417,17 +510,22 @@ impl Wizard {
                     cx,
                 )),
             _ => glass()
-                .child(format!(
-                    "{}  {}%",
+                .child(self.detail(self.tr("הקבצים נכתבים לנתיב שבחרתם ומאומתים לפני השלמת ההתקנה.", "Files are written to your selected folder and checked before setup finishes."), 0.06))
+                .child(self.prose(&format!(
+                    "{}  \u{2066}{}%\u{2069}",
                     if self.done.is_some() {
                         self.tr("ההתקנה הושלמה", "Installation complete")
                     } else if self.running {
-                        self.tr("מחלץ ומאמת קבצים", "Extracting and verifying files")
+                        match self.percent {
+                            0..=84 => self.tr("מחלץ קובצי מערכת…", "Extracting application files…"),
+                            85..=93 => self.tr("מאמת שלמות באמצעות \u{2066}SHA-256\u{2069}…", "Verifying SHA-256 integrity…"),
+                            _ => self.tr("מגדיר קיצורי דרך ורישום…", "Creating shortcuts and registration…"),
+                        }
                     } else {
                         self.tr("מוכן להתקנה", "Ready to install")
                     },
                     self.percent
-                ))
+                )))
                 .child(
                     div().h(px(10.)).rounded_full().bg(rgb(0x253142)).child(
                         div()
@@ -441,7 +539,7 @@ impl Wizard {
                     d.child(self.check(
                         "launch",
                         self.tr(
-                            "הפעל את R&A Studio Velocity כעת",
+                            "הפעל את \u{2066}R&A Studio Velocity\u{2069} כעת",
                             "Launch R&A Studio Velocity now",
                         ),
                         self.launch,
@@ -454,9 +552,8 @@ impl Wizard {
 }
 impl Render for Wizard {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let progress = (self.started.elapsed().as_secs_f32() / 0.24).min(1.);
-        if progress < 1. || (self.step == 2 && self.started.elapsed() < Duration::from_millis(420))
-        {
+        let progress = crate::ui::ease_out(self.started.elapsed().as_secs_f32() / 0.18);
+        if progress < 1. || self.started.elapsed() < Duration::from_millis(420) {
             w.request_animation_frame()
         }
         let heading = [
@@ -474,6 +571,10 @@ impl Render for Wizard {
             .bg(rgb(0x0d0f12))
             .text_color(rgb(TEXT))
             .font_family("Heebo")
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(14.))
+            .relative()
+            .child(self.grid.clone().cached(StyleRefinement::default().absolute().inset_0().size_full()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
                 if !s.path_focused || s.step != 4 {
@@ -542,13 +643,16 @@ impl Render for Wizard {
                             .window_control_area(WindowControlArea::Drag)
                             .child("R&A Studio Velocity"),
                     )
-                    .child(button("close", "×", false).h(px(28.)).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            if !s.running {
-                                cx.quit()
+                    .child(crate::ui::row().gap(px(6.))
+                        .child(button("minimize", "−", false).h(px(28.)).on_click(|_,w,_| {
+                            if let Some(hwnd) = crate::audit::handle(w) {
+                                // SAFETY: HWND is borrowed from this live installer window.
+                                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_MINIMIZE); }
                             }
-                        },
-                    ))),
+                        }))
+                        .child(button("close", "×", false).h(px(28.)).on_click(cx.listener(|s,_,_,cx| {
+                            if !s.running { cx.quit(); }
+                        }))))
             )
             .child(
                 div()
@@ -565,16 +669,17 @@ impl Render for Wizard {
                             .justify_between()
                             .when(!self.en, |d| d.flex_row_reverse())
                             .text_size(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(heading)
-                            .child(format!("{} / 6", self.step + 1)),
+                            .child(self.stepper(progress)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .relative()
-                            .top(px(7. * (1. - progress)))
-                            .opacity(1. - (1. - progress).powi(3))
+                            .left(px(16. * (1. - progress) * if self.en == self.backwards { -1. } else { 1. }))
+                            .opacity(progress)
                             .child(self.page(cx)),
                     )
                     .when_some(self.error.as_ref(), |d, e| {
@@ -604,6 +709,7 @@ impl Render for Wizard {
                                         if s.step == 0 {
                                             cx.quit()
                                         } else {
+                                            s.backwards = true;
                                             s.step -= 1;
                                             s.started = Instant::now();
                                             cx.notify()
@@ -632,33 +738,7 @@ impl Render for Wizard {
             )
     }
 }
-fn main() {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref().is_some_and(|s| s == "--pack") {
-        let status = args.next().zip(args.next()).is_some_and(|(input, output)| {
-            payload::pack(
-                PathBuf::from(input).as_path(),
-                PathBuf::from(output).as_path(),
-            )
-            .is_ok()
-        });
-        std::process::exit(i32::from(!status));
-    }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--verify-payload")
-    {
-        std::process::exit(i32::from(payload::verify().is_err()));
-    }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--uninstall")
-    {
-        if payload::uninstall().is_err() {
-            std::process::exit(1);
-        }
-        return;
-    }
+pub fn run() {
     use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
     let destination = payload::known(&FOLDERID_LocalAppData)
         .unwrap_or_default()
@@ -685,8 +765,11 @@ fn main() {
             move |w, cx| {
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
+                let grid = cx.new(|_| crate::ui::Grid);
                 cx.new(|_| Wizard {
                     step: 0,
+                    backwards: false,
+                    grid,
                     en: false,
                     language_menu: false,
                     accepted: false,

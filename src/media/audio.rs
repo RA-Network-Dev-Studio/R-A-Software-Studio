@@ -145,7 +145,7 @@ fn output<T: SizedSample + FromSample<f32>>(
 }
 pub struct Session {
     pub mic: Option<String>,
-    pub speakers: String,
+    pub speakers: Option<String>,
     pub controls: Arc<Controls>,
     pub incoming: Receiver<Packet>,
     pub outgoing: Sender<bytes::Bytes>,
@@ -169,14 +169,18 @@ impl Session {
         let events = self.events;
         let (itx, mut irx) = HeapRb::<f32>::new(N * 5).split();
         let (mut otx, orx) = HeapRb::<f32>::new(N * 5).split();
-        let speaker = device(false, &self.speakers)?;
-        let cfg = speaker.default_output_config()?;
-        let c = low_latency(&cfg);
-        let out = match cfg.sample_format() {
-            SampleFormat::F32 => output::<f32>(&speaker, &c, orx, ctl.clone(), events.clone())?,
-            SampleFormat::I16 => output::<i16>(&speaker, &c, orx, ctl.clone(), events.clone())?,
-            SampleFormat::U16 => output::<u16>(&speaker, &c, orx, ctl.clone(), events.clone())?,
-            _ => bail!("פורמט הפלט אינו נתמך"),
+        let out = if let Some(speakers) = self.speakers {
+            let speaker = device(false, &speakers)?;
+            let cfg = speaker.default_output_config()?;
+            let c = low_latency(&cfg);
+            Some(match cfg.sample_format() {
+                SampleFormat::F32 => output::<f32>(&speaker, &c, orx, ctl.clone(), events.clone())?,
+                SampleFormat::I16 => output::<i16>(&speaker, &c, orx, ctl.clone(), events.clone())?,
+                SampleFormat::U16 => output::<u16>(&speaker, &c, orx, ctl.clone(), events.clone())?,
+                _ => bail!("פורמט הפלט אינו נתמך"),
+            })
+        } else {
+            None
         };
         let mic = if let Some(name) = self.mic {
             let d = device(true, &name)?;
@@ -192,9 +196,11 @@ impl Session {
             None
         };
         let mut jitter = Jitter::new()?;
-        let mut encoder = encoder()?;
+        let mut encoder = out.is_some().then(encoder).transpose()?;
         let mut dsp = Processor::new();
-        out.play()?;
+        if let Some(out) = &out {
+            out.play()?;
+        }
         if let Some(m) = &mic {
             m.play()?
         }
@@ -209,7 +215,7 @@ impl Session {
             while let Ok(p) = self.incoming.try_recv() {
                 jitter.push(p)
             }
-            if otx.occupied_len() < N {
+            if out.is_some() && otx.occupied_len() < N {
                 render = jitter.pull();
                 if ctl.deaf.load(Relaxed) {
                     render.fill(0.)
@@ -230,11 +236,13 @@ impl Session {
                 }
                 was_muted = muted;
                 level = rms(&capture);
-                let mut bytes = [0; 1275];
-                let n = encoder.encode_float(&capture, &mut bytes)?;
-                let _ = self
-                    .outgoing
-                    .try_send(bytes::Bytes::copy_from_slice(&bytes[..n]));
+                if let Some(encoder) = &mut encoder {
+                    let mut bytes = [0; 1275];
+                    let n = encoder.encode_float(&capture, &mut bytes)?;
+                    let _ = self
+                        .outgoing
+                        .try_send(bytes::Bytes::copy_from_slice(&bytes[..n]));
+                }
             }
             if last.elapsed() >= Duration::from_millis(50) {
                 last = Instant::now();
@@ -257,7 +265,7 @@ fn wasapi_receive_only_does_not_activate_mic() -> Result<()> {
     let (outgoing, packets) = async_channel::bounded(2);
     let handle = Session {
         mic: None,
-        speakers: String::new(),
+        speakers: Some(String::new()),
         controls: Default::default(),
         incoming,
         outgoing,

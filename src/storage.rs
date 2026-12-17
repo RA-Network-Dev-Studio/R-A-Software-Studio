@@ -265,8 +265,12 @@ impl Store {
             warning,
         })
     }
+    fn drain_writer(&mut self) {
+        // Writer::drop closes its queue and joins after consuming its last snapshot.
+        drop(self.writer.take());
+    }
     pub fn park(&mut self) {
-        self.writer = None;
+        self.drain_writer();
         self.data_key = None;
         use zeroize::Zeroize;
         for card in &mut self.cards {
@@ -292,6 +296,7 @@ impl Store {
     }
     pub fn resume(&mut self) -> Result<()> {
         if self.parked {
+            self.drain_writer();
             let path = self.dir.join("localStorage.json");
             if path.try_exists()? {
                 let mut full: Preferences = serde_json::from_slice(&crate::vault::read_with(
@@ -316,7 +321,7 @@ impl Store {
         Ok(())
     }
     pub fn enable_password(&mut self, key: crate::sealed::DataKey) -> Result<()> {
-        self.writer = None;
+        self.drain_writer();
         self.data_key = Some(key);
         self.parked = true;
         self.resume()

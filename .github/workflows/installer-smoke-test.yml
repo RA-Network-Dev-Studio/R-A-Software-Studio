@@ -1,0 +1,51 @@
+name: Windows installer smoke test
+on:
+  pull_request:
+    branches: [main, "beta/**"]
+  push:
+    branches: [main, "beta/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/velocity
+      - name: Build and verify native installer
+        run: ./installer/package.ps1
+      - name: Install and remove standard Setup on the runner
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($LASTEXITCODE) { throw 'Cannot read package version' }
+          $target = Join-Path $env:LOCALAPPDATA ('VelocitySmoke-' + [guid]::NewGuid().ToString('N'))
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RA-Studio-Velocity'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'RA-Studio-Velocity\R&A Studio Velocity.lnk'
+          $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'R&A Studio Velocity.lnk'
+          if ((Test-Path $key) -or (Test-Path $menu) -or (Test-Path $desktop)) { throw 'Runner already has a Velocity installation' }
+          $setup = (Resolve-Path "target/RA-Studio-Velocity-$version-Setup.exe").Path
+          $installed = Join-Path $target 'RA-Studio.exe'
+          $uninstaller = Join-Path $target 'Uninstall.exe'
+          $shell = New-Object -ComObject WScript.Shell
+          try {
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$target" -Wait -PassThru
+            if ($process.ExitCode -or !(Test-Path $installed)) { throw 'Setup failed' }
+            $expected = (Get-Content "$installed.sha256" -Raw).Trim()
+            if ((Get-FileHash $installed).Hash -ine $expected) { throw 'Installed checksum does not match' }
+            if ((Get-ItemProperty $key).InstallLocation -ne $target) { throw 'Missing uninstall entry' }
+            foreach ($link in @($menu, $desktop)) {
+              if (!(Test-Path $link) -or $shell.CreateShortcut($link).TargetPath -ne $installed) { throw 'Missing or incorrect shortcut' }
+            }
+          } finally {
+            if (Test-Path $uninstaller) {
+              $process = Start-Process -FilePath $uninstaller -ArgumentList /S -Wait -PassThru
+              if ($process.ExitCode) { throw 'Uninstaller failed' }
+            }
+          }
+          if ((Test-Path $installed) -or (Test-Path $key) -or (Test-Path $menu) -or (Test-Path $desktop)) {
+            throw 'Files, shortcuts or registration remain after uninstall'
+          }

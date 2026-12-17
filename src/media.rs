@@ -22,6 +22,7 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as St
 #[derive(Clone, Default)]
 struct Controls {
     mic: bool,
+    link: bool,
     muted: bool,
     deaf: bool,
     input: String,
@@ -52,6 +53,9 @@ pub struct Media {
     pub muted: bool,
     pub playing: bool,
     pub started: i64,
+    joined: bool,
+    announced: bool,
+    watching: bool,
     ctl: Controls,
     tx: Option<async_channel::Sender<Command>>,
     pending: VecDeque<Command>,
@@ -81,6 +85,24 @@ impl Media {
             ..Default::default()
         };
     }
+    pub fn room(&self) -> bool {
+        self.joined
+    }
+    pub fn rebind(&mut self) {
+        let ctl = self.ctl.clone();
+        let announced = self.announced;
+        let watching = self.watching;
+        let joined = self.joined;
+        self.reset();
+        self.ctl = Controls { link: false, ..ctl };
+        self.muted = self.ctl.muted;
+        self.announced = announced;
+        self.watching = watching;
+        self.joined = joined;
+        if self.ctl.mic {
+            self.queue(Command::Set(self.ctl.clone()));
+        }
+    }
     fn queue(&mut self, c: Command) {
         if self.pending.len() < 96 {
             self.pending.push_back(c)
@@ -96,10 +118,12 @@ impl Media {
     pub fn command(&mut self, key: &str) {
         match key {
             "call" => {
+                self.joined = true;
                 self.ctl.mic = true;
                 self.status = "מתחבר…".into()
             }
             "end" => {
+                self.joined = false;
                 self.ctl.mic = false;
                 self.queue(Command::End);
                 return;
@@ -127,6 +151,9 @@ impl Media {
             0 => self.ctl.input = name,
             1 => self.ctl.output = name,
             _ => return,
+        }
+        if self.joined && index == 0 {
+            self.ctl.mic = true;
         }
         if self.playing || self.ctl.mic {
             self.queue(Command::Set(self.ctl.clone()));
@@ -190,7 +217,6 @@ impl Studio {
                 if id == "voice" {
                     m.playing = false;
                     m.voice = false;
-                    m.ctl.mic = false;
                     m.meters = Default::default();
                 }
                 if id == "screen" {
@@ -221,10 +247,29 @@ impl Studio {
         for frame in self.media.retired.drain(..) {
             let _ = w.drop_image(frame);
         }
-        if self.state.locked() || !self.live.connected() {
+        if self.state.locked() {
             return;
         }
+        let linked = self.live.connected() && self.live.voice_peer;
+        let watch = self.page == Page::Voice || self.media.room();
         let m = &mut self.media;
+        if (m.announced != m.joined || m.watching != watch)
+            && self
+                .engine
+                .send(
+                    serde_json::json!({"type":"LOCAL_VOICE_ROOM","joined":m.joined,"watch":watch}),
+                )
+                .is_ok()
+        {
+            m.announced = m.joined;
+            m.watching = watch;
+        }
+        if m.ctl.link != linked {
+            m.ctl.link = linked;
+            if m.ctl.mic || m.tx.is_some() {
+                m.queue(Command::Set(m.ctl.clone()));
+            }
+        }
         if self.page == Page::Voice && m.devices.is_none() && !m.loading {
             m.loading = true;
             let generation = m.generation;
@@ -261,6 +306,8 @@ impl Studio {
                 return;
             }
             m.tx = Some(tx);
+            m.generation = m.generation.wrapping_add(1);
+            m.loading = false;
             let generation = m.generation;
             cx.spawn(async move |this, cx| {
                 while let Ok(event) = rx.recv().await {
@@ -281,11 +328,20 @@ impl Studio {
             .detach();
         }
         if let Some(tx) = &m.tx {
+            let mut release = false;
             while let Some(cmd) = m.pending.pop_front() {
+                release = matches!(&cmd, Command::End) && !m.joined;
                 if tx.try_send(cmd).is_err() {
                     m.status = "שירות המדיה אינו זמין".into();
                     break;
                 }
+                if release {
+                    break;
+                }
+            }
+            if release {
+                m.pending.clear();
+                m.tx = None;
             }
         }
     }
@@ -365,12 +421,48 @@ impl Studio {
                 col()
                     .gap(px(12.))
                     .items_center()
-                    .child(icon(
-                        glyph!("headphones"),
-                        40.,
-                        if m.meters.2 { GREEN } else { BLUE },
+                    .child(
+                        center()
+                            .size(px(74.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(glass(
+                                if m.meters.2 { GREEN } else { BLUE },
+                                (0.25 + m.meters.0 * 2.).min(1.),
+                            ))
+                            .bg(glass(BLUE, 0.08))
+                            .child(icon(
+                                glyph!("headphones"),
+                                34.,
+                                if m.meters.2 { GREEN } else { BLUE },
+                            )),
+                    )
+                    .child(bold(
+                        if self.live.voice_peer {
+                            self.live.display()
+                        } else {
+                            self.state.name()
+                        },
+                        18.,
+                        TEXT,
                     ))
-                    .child(bold(self.live.display(), 18., TEXT)),
+                    .when(m.joined && !self.live.voice_peer, |d| {
+                        d.child(
+                            label(
+                                if crate::locale::english() {
+                                    "Waiting for peers to join…"
+                                } else {
+                                    "ממתין לעמיתים להצטרף…"
+                                },
+                                13.,
+                                BLUE,
+                            )
+                            .bg(glass(BLUE, 0.12))
+                            .rounded_full()
+                            .px(px(12.))
+                            .py(px(5.)),
+                        )
+                    }),
             )
         }
         area = area.child(main);
@@ -392,7 +484,7 @@ impl Studio {
             .border_color(paint(BORDER))
             .bg(paint(0x0b111a));
         for (key, title, on) in [
-            ("call", "התחל שיחת קול", !m.ctl.mic),
+            ("call", "התחל שיחת קול", !m.joined),
             (
                 "mute",
                 if m.muted {
@@ -418,7 +510,7 @@ impl Studio {
                 } else {
                     "מצלמה"
                 },
-                m.playing,
+                m.playing && self.live.connected(),
             ),
             (
                 "screen",
@@ -427,12 +519,12 @@ impl Studio {
                 } else {
                     "שתף מסך"
                 },
-                true,
+                self.live.connected(),
             ),
             (
                 "end",
                 "סיום",
-                m.playing || m.ctl.mic || m.sharing || !m.frames.is_empty(),
+                m.playing || m.joined || m.sharing || !m.frames.is_empty(),
             ),
         ] {
             if on {

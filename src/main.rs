@@ -9,6 +9,7 @@ mod diagnostics;
 mod editor;
 mod engine;
 mod feedback;
+mod installer;
 mod live;
 mod locale;
 mod measure;
@@ -31,6 +32,25 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     match command.as_ref().and_then(|s| s.to_str()) {
+        Some("--installer") => {
+            installer::run();
+            return;
+        }
+        Some("--pack-installer") => {
+            let result = args
+                .next()
+                .zip(args.next())
+                .is_some_and(|(a, b)| installer::payload::pack(a.as_ref(), b.as_ref()).is_ok());
+            std::process::exit(i32::from(!result));
+        }
+        Some("--verify-install") => {
+            if let Err(error) = installer::payload::verify() {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+
         Some("--start-tailscale-service") => {
             std::process::exit(i32::from(!security::repair_tailnet(true)))
         }

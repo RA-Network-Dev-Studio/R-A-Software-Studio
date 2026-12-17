@@ -83,7 +83,7 @@ impl Studio {
         if !desktop.installed() {
             state.status = "מגש המערכת אינו זמין. סגירת החלון תסיים את התוכנית.".into()
         }
-        Self {
+        let mut studio = Self {
             grid: cx.new(|_| Grid),
             settings_scroll: Default::default(),
             search_start: None,
@@ -126,7 +126,11 @@ impl Studio {
                 include_bytes!("../assets/velocity-light.png").as_slice(),
             ]
             .map(|data| Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec()))),
+        };
+        if !studio.state.locked() {
+            studio.start_storage_writer(cx);
         }
+        studio
     }
     pub(crate) fn start_storage_writer(&mut self, cx: &mut Context<Self>) {
         match self.state.store.background() {

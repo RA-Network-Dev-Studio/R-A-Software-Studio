@@ -147,6 +147,8 @@ fn discovery_filters_offline_and_duplicates() {
 }
 fn hub(tx: Tx, ui: async_channel::Sender<V>) -> Hub {
     Hub {
+        voice_watch: false,
+        voice_jobs: HashMap::new(),
         pairing: None,
         identity: None,
         tx,
@@ -561,5 +563,93 @@ async fn peer_approval_only_accepts_local_decisions() -> Result<()> {
     assert!(h.pairing.is_some());
     h.frame(Uuid::nil(), decision).await?;
     assert!(pending.await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn presence_updates_over_pinned_noise_without_joining_the_peer_link() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let params = "Noise_XX_25519_ChaChaPoly_SHA256".parse()?;
+    let a = snow::Builder::new(params).generate_keypair()?;
+    let b = snow::Builder::new("Noise_XX_25519_ChaChaPoly_SHA256".parse()?).generate_keypair()?;
+    let left = tempfile::tempdir()?;
+    let right = tempfile::tempdir()?;
+    let identity = |pair: snow::Keypair, pin: &[u8], dir: &std::path::Path| -> Result<_> {
+        let security = dir.join("security");
+        std::fs::create_dir_all(&security)?;
+        crate::vault::save(
+            &security.join("peer-pins.enc"),
+            b"RA-Studio/peer-pins/v1",
+            serde_json::to_vec(&json!({"peer":hex::encode(Sha256::digest(pin))}))?,
+        )?;
+        let key: [u8; 32] = pair.private.as_slice().try_into()?;
+        let identity = Arc::new(channel::Identity::new(
+            zeroize::Zeroizing::new(key),
+            dir.into(),
+            None,
+        )?);
+        identity.refresh(&json!({"peers":[{"id":"peer","tailscaleIp":"127.0.0.1","online":true}]}));
+        Ok(identity)
+    };
+    let a_pub = a.public.clone();
+    let left = identity(a, &b.public, left.path())?;
+    let right = identity(b, &a_pub, right.path())?;
+    let (tx, mut rx) = mpsc::channel(8);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(network::serve_listener(
+        network::Server {
+            tx: tx.clone(),
+            port,
+            token: Arc::new(zeroize::Zeroizing::new(String::new())),
+            identity: Some(right.clone()),
+            core: false,
+        },
+        listener,
+    ));
+    let watch =
+        tokio::spawn(async move { network::observe_presence(&tx, "127.0.0.1", port, &left).await });
+    for expected in [false, true, false] {
+        right.voice.send_replace(expected);
+        assert!(
+            matches!(timeout(ms(2000),rx.recv()).await?,Some(Event::VoiceSeen(ip,value)) if ip=="127.0.0.1" && value==expected)
+        );
+    }
+    watch.abort();
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn immediate_edit_after_remote_write_and_baseline_after_reopen() -> Result<()> {
+    let (sender, mut from) = folder()?;
+    let (receiver, mut to) = folder()?;
+    let root = receiver.path().join("repo");
+    let source = sender.path().join("repo/a");
+    let destination = root.join("a");
+    to.bind("first-peer")?;
+    fs::write(&source, "remote")?;
+    let first = from.local("a", "add", "host")?.context("first event")?;
+    assert!(to.apply(&first)?.is_none());
+    assert!(to.local("a", "change", "receiver")?.is_none());
+    fs::write(&destination, "immediate local edit")?;
+    assert!(to.local("a", "change", "receiver")?.is_some());
+    fs::write(&destination, "remote")?;
+    let mut reopened = Disk::default();
+    reopened.queue = Queue::load(receiver.path().join("queue"), None)?;
+    reopened.set(Some(root.clone()));
+    reopened.bind("second-peer")?;
+    assert!(
+        reopened
+            .apply(&json!({"relativePath":"a","action":"unlink"}))
+            .is_err()
+    );
+    reopened.bind("first-peer")?;
+    reopened.apply(&json!({"relativePath":"a","action":"unlink"}))?;
+    assert!(!destination.exists());
+    assert!(reopened.local("a", "unlink", "receiver")?.is_none());
+    fs::write(&destination, "recreated locally")?;
+    assert!(reopened.local("a", "add", "receiver")?.is_some());
     Ok(())
 }

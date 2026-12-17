@@ -111,7 +111,7 @@ pub struct Disk {
     pub root: Option<PathBuf>,
     known: HashMap<String, String>,
     synced: HashMap<String, String>,
-    suppressed: HashMap<String, Instant>,
+    suppressed: HashMap<String, (Instant, bool)>,
     pub queue: Queue,
 }
 #[derive(Default)]
@@ -120,6 +120,7 @@ pub struct Queue {
     path: Option<PathBuf>,
     bindings: HashMap<PathBuf, String>,
     events: Vec<V>,
+    baselines: HashMap<PathBuf, HashMap<String, HashMap<String, String>>>,
 }
 impl Queue {
     pub fn load(path: PathBuf, key: Option<crate::sealed::DataKey>) -> Result<Self> {
@@ -160,6 +161,9 @@ impl Queue {
                 q.events.push(e.clone())
             }
         }
+        if let Some(baselines) = v.get("baselines") {
+            q.baselines = serde_json::from_value(baselines.clone())?;
+        }
         if q.key.is_some() {
             q.save()?;
         }
@@ -172,6 +176,7 @@ impl Queue {
         struct Out<'a> {
             workspaces: Vec<(&'a PathBuf, &'a String)>,
             events: &'a [V],
+            baselines: &'a HashMap<PathBuf, HashMap<String, HashMap<String, String>>>,
         }
         crate::vault::save_with(
             path,
@@ -179,6 +184,7 @@ impl Queue {
             serde_json::to_vec(&Out {
                 workspaces: bindings,
                 events: &self.events,
+                baselines: &self.baselines,
             })?,
             self.key.as_ref(),
         )
@@ -188,8 +194,31 @@ impl Disk {
     pub fn set(&mut self, root: Option<PathBuf>) {
         self.root = root;
         self.known.clear();
-        self.synced.clear();
+        self.restore_baseline();
         self.suppressed.clear()
+    }
+    fn restore_baseline(&mut self) {
+        self.synced = self
+            .root
+            .as_ref()
+            .and_then(|root| {
+                let peer = self.queue.bindings.get(root)?;
+                self.queue.baselines.get(root)?.get(peer).cloned()
+            })
+            .unwrap_or_default();
+    }
+    fn save_baseline(&mut self) -> Result<()> {
+        if let Some(root) = &self.root
+            && let Some(peer) = self.queue.bindings.get(root)
+        {
+            self.queue
+                .baselines
+                .entry(root.clone())
+                .or_default()
+                .insert(peer.clone(), self.synced.clone());
+            self.queue.save()?;
+        }
+        Ok(())
     }
     pub fn bind(&mut self, id: &str) -> Result<()> {
         if let Some(root) = &self.root
@@ -197,6 +226,7 @@ impl Disk {
             && self.queue.bindings.get(root).is_none_or(|b| b != id)
         {
             self.queue.bindings.insert(root.clone(), id.into());
+            self.restore_baseline();
             self.queue.save()?
         }
         Ok(())
@@ -219,29 +249,38 @@ impl Disk {
             let e = self.queue.events.remove(i);
             let m = &e["message"];
             let rel = text(m, "relativePath");
-            if let Some(h) = self.known.get(rel) {
-                if crate::vault::equal(text(m, "hash").as_bytes(), h.as_bytes()) {
-                    self.synced.insert(rel.into(), h.clone());
+            match text(m, "action") {
+                "add" | "change" => {
+                    self.synced.insert(rel.into(), text(m, "hash").into());
                 }
-            } else if m["action"] == "unlink" {
-                self.synced.remove(rel);
+                "unlink" | "unlinkDir" => {
+                    self.synced.retain(|k, _| !Path::new(k).starts_with(rel));
+                }
+                _ => {}
             }
-            self.queue.save()?
+            self.save_baseline()?
         }
         Ok(())
     }
     pub fn local(&mut self, rel: &str, action: &str, host: &str) -> Result<Option<V>> {
         let root = self.root.as_deref().context("no folder")?;
         self.suppressed
-            .retain(|_, at| at.elapsed() < Duration::from_millis(2500));
+            .retain(|_, (at, _)| at.elapsed() < Duration::from_millis(2500));
+        let p = target(root, rel, false)?;
+        // Suppress only watcher echoes that still match the state of the remote operation.
+        // A file written after a remote write or delete always reaches the hash check below.
         if self
             .suppressed
-            .keys()
-            .any(|p| Path::new(rel).starts_with(p))
+            .get(rel)
+            .is_some_and(|(_, directory)| *directory && p.is_dir())
+            || (!p.try_exists()?
+                && self
+                    .suppressed
+                    .iter()
+                    .any(|(path, (_, directory))| !directory && Path::new(rel).starts_with(path)))
         {
             return Ok(None);
         }
-        let p = target(root, rel, false)?;
         let mut m = json!({"type":"FILE_SYNC_EVENT","timestamp":now(),"syncId":Uuid::new_v4().to_string(),"originHost":host,"relativePath":rel,"action":action,"direction":"outbound"});
         if p.is_dir() {
             m["action"] = json!("addDir")
@@ -340,7 +379,14 @@ impl Disk {
             }
             _ => bail!("action"),
         }
-        self.suppressed.insert(rel.into(), Instant::now());
+        match action {
+            "addDir" | "unlink" | "unlinkDir" => {
+                self.suppressed
+                    .insert(rel.into(), (Instant::now(), action == "addDir"));
+            }
+            _ => {}
+        }
+        self.save_baseline()?;
         Ok(None)
     }
 }

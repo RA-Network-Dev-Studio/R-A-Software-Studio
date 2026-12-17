@@ -4,7 +4,7 @@ Use [private vulnerability reporting](https://github.com/RA-Network-Dev-Studio/R
 
 | Line | Support |
 | --- | --- |
-| Velocity v1.0.0-beta | Current staff test build. Report regressions here |
+| Velocity v1.0.0-beta.1 | Current staff test build. Report regressions here |
 | Native 1.0.0.9 and earlier | Historical builds. Upgrade on a backed-up copy |
 | Electron Alpha | Separate legacy line, best effort only |
 
@@ -21,7 +21,7 @@ Use [private vulnerability reporting](https://github.com/RA-Network-Dev-Studio/R
 Get the chosen file and SHA256SUMS.txt from the same trusted release. In PowerShell run the following from the download folder, changing the file name as needed.
 
 ```powershell
-$file = 'RA-Studio-Velocity-1.0.0-beta-Setup.exe'
+$file = 'RA-Studio-Velocity-1.0.0-beta.1-Setup.exe'
 $entry = @(Get-Content SHA256SUMS.txt | Where-Object { $_ -match ('^[a-f0-9]{64}  ' + [regex]::Escape($file) + '$') })
 if ($entry.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $entry[0].Substring(0,64)) { throw 'Missing or mismatched checksum' }
 ```

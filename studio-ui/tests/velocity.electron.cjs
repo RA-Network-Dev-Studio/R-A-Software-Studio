@@ -8,7 +8,7 @@ const { velocityDownloadUrl } = require("../dist-electron/velocityDownload");
 async function verify() {
   for (const kind of ["Setup", "Installer"]) {
     assert.equal(velocityDownloadUrl(kind),
-      "https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.0-beta/RA-Studio-Velocity-1.0.0-beta-" + kind + ".exe");
+      "https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.0-beta.1/RA-Studio-Velocity-1.0.0-beta.1-" + kind + ".exe");
   }
   for (const invalid of [null, {}, "../Setup", "https://example.org", "setup"]) {
     assert.throws(() => velocityDownloadUrl(invalid));

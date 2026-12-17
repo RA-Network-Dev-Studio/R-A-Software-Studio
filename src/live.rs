@@ -47,6 +47,8 @@ pub struct Live {
     pub alerts: Vec<crate::desktop::Notice>,
     pub suggested: Option<V>,
     pub pairing: Option<V>,
+    pub voice_peers: HashSet<String>,
+    pub voice_peer: bool,
     pub pulse: Option<std::time::Instant>,
 }
 struct RefreshTip;
@@ -380,7 +382,19 @@ impl Studio {
                 l.peers = v["peers"].as_array().cloned().unwrap_or_default();
                 l.issue = text(&v, "error").into();
             }
+            "LOCAL_VOICE_SEEN" => {
+                let ip = text(&v, "ip");
+                if v["joined"] == true {
+                    l.voice_peers.insert(ip.to_owned());
+                } else {
+                    l.voice_peers.remove(ip);
+                }
+            }
+            "LOCAL_VOICE_PEER" => l.voice_peer = v["joined"] == true,
             "WEBRTC_SIGNAL" if !self.state.locked() => {
+                if v["mediaKind"] == "voice" && v.get("cameraId").is_none() && !self.media.room() {
+                    return Ok(());
+                }
                 let peer = text(&l.peer, "tailscaleIp");
                 if v["signalType"] == "offer" && v.get("cameraId").is_none() {
                     alert = Some(format!("{} · שיחה נכנסת", l.display()))
@@ -390,7 +404,8 @@ impl Studio {
             "PEER_STATUS" => {
                 if l.peer != v["peer"] {
                     l.peer_latency = None;
-                    self.media.reset()
+                    l.voice_peer = false;
+                    self.media.rebind()
                 }
                 l.peer = v["peer"].clone();
                 if l.connected() {

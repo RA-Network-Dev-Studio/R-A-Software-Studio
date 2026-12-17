@@ -67,6 +67,7 @@ pub fn valid(v: &V) -> bool {
                 && opt("codeSnippet", 20000)
                 && opt("language", 64)
         }
+        "VOICE_PRESENCE" => v["joined"].is_boolean(),
         "WEBRTC_SIGNAL" => {
             host && matches!(
                 text(v, "signalType"),

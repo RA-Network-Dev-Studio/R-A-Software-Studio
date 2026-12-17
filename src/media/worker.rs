@@ -13,7 +13,7 @@ use uuid::Uuid;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 struct Worker {
     local: IpAddr,
-    remote: IpAddr,
+    remote: Option<IpAddr>,
     events: Sender<Event>,
     links: HashMap<String, rtc::Link>,
     capture: HashMap<String, video::Capture>,
@@ -30,8 +30,10 @@ pub fn spawn(
     rx: Receiver<Command>,
 ) -> Result<()> {
     let mut worker = Worker {
-        local: own.parse().context("כתובת Tailscale מקומית חסרה")?,
-        remote: remote.parse()?,
+        local: own
+            .parse()
+            .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into()),
+        remote: remote.parse().ok(),
         events: events.clone(),
         links: Default::default(),
         capture: Default::default(),
@@ -97,25 +99,33 @@ impl Worker {
         self.audio = None;
         self.capture.clear();
         self.early.clear();
+        let voice_link = self.links.contains_key("voice");
+        self.settings.mic = false;
         for id in self.links.keys().cloned().collect::<Vec<_>>() {
             self.stop(&id, notify).await
+        }
+        if !voice_link {
+            self.emit(Event::Stopped("voice".into())).await;
         }
     }
     fn update_audio(&mut self) -> Result<()> {
         self.audio = None;
-        let Some(link) = self.links.get("voice") else {
+        let link = self.links.get("voice");
+        if link.is_none() && !self.settings.mic {
             return Ok(());
-        };
+        }
         let ctl = Arc::new(audio::Controls::default());
         ctl.mute.store(self.settings.muted, Relaxed);
         ctl.deaf.store(self.settings.deaf, Relaxed);
         self.audio = Some(
             audio::Session {
                 mic: self.settings.mic.then(|| self.settings.input.clone()),
-                speakers: self.settings.output.clone(),
+                speakers: link.map(|_| self.settings.output.clone()),
                 controls: ctl,
-                incoming: link.output.clone(),
-                outgoing: link.input.clone(),
+                incoming: link
+                    .map_or_else(|| async_channel::bounded(1).1, |link| link.output.clone()),
+                outgoing: link
+                    .map_or_else(|| async_channel::bounded(1).0, |link| link.input.clone()),
                 events: self.events.clone(),
             }
             .start()?,
@@ -181,7 +191,7 @@ impl Worker {
         match text(&v, "signalType") {
             "hangup" => {
                 if id == "voice" {
-                    self.end(false).await
+                    self.solo().await?
                 } else {
                     self.stop(id, false).await
                 }
@@ -209,7 +219,9 @@ impl Worker {
                 );
                 if kind == "offer" {
                     if let Some(old) = self.links.get(id) {
-                        if !cam.is_empty() || old.offerer && self.local < self.remote {
+                        if !cam.is_empty()
+                            || old.offerer && self.remote.is_some_and(|remote| self.local < remote)
+                        {
                             return Ok(());
                         }
                         let mic = self.settings.mic;
@@ -244,6 +256,12 @@ impl Worker {
         }
         Ok(())
     }
+    async fn solo(&mut self) -> Result<()> {
+        let joined = self.settings.mic;
+        self.end(false).await;
+        self.settings.mic = joined;
+        self.update_audio()
+    }
     async fn handle(&mut self, cmd: Command) -> Result<()> {
         match cmd {
             Command::Signal(v) => self.signal(v).await?,
@@ -253,10 +271,15 @@ impl Worker {
                     || self.settings.mic != settings.mic
                     || self.audio.is_none();
                 self.settings = settings;
-                if self.settings.mic && !self.links.contains_key("voice") {
+                if !self.settings.link && self.links.contains_key("voice") {
+                    self.solo().await?;
+                } else if self.settings.mic
+                    && self.settings.link
+                    && self.remote.is_some()
+                    && !self.links.contains_key("voice")
+                {
                     if let Err(e) = self.create("voice", None).await {
-                        self.settings.mic = false;
-                        self.stop("voice", true).await;
+                        self.solo().await?;
                         return Err(e);
                     }
                 } else if restart {
@@ -316,7 +339,7 @@ impl Worker {
                     .is_some_and(|l| generation.is_none_or(|g| g == l.generation))
                 {
                     if id == "voice" {
-                        self.end(true).await
+                        self.solo().await?;
                     } else {
                         self.stop(&id, true).await
                     }
