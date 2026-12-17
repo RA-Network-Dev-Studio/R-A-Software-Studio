@@ -1,6 +1,6 @@
 use crate::sealed;
 use anyhow::{Context, Result, ensure};
-use std::{fs, io::Read, os::windows::fs::MetadataExt, path::Path};
+use std::{fs, io::Read, os::windows::fs::{MetadataExt, OpenOptionsExt}, path::Path};
 use zeroize::Zeroizing;
 pub const WORK: &[u8] = b"RA-Studio/workspace/v1";
 pub const QUEUE: &[u8] = b"RA-Studio/outbox/v1";
@@ -9,13 +9,20 @@ pub fn equal(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
 }
 pub fn bounded(path: &Path, max: u64) -> Result<sealed::Secret> {
-    let m = fs::symlink_metadata(path)?;
+    // Open the reparse point itself so a link swap between metadata and open
+    // cannot redirect a protected read to an arbitrary file.
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
     ensure!(
-        m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() <= max,
+        metadata.is_file()
+            && metadata.file_attributes() & 0x400 == 0
+            && metadata.len() <= max,
         "invalid protected file"
     );
-    let mut data = Zeroizing::new(Vec::with_capacity(m.len() as usize));
-    fs::File::open(path)?.take(max + 1).read_to_end(&mut data)?;
+    let mut data = Zeroizing::new(Vec::with_capacity(metadata.len() as usize));
+    file.take(max.saturating_add(1)).read_to_end(&mut data)?;
     ensure!(data.len() as u64 <= max, "size limit");
     Ok(data)
 }
@@ -134,6 +141,21 @@ mod tests {
         assert_eq!(fs::read(p)?, data);
         Ok(())
     }
+    #[test]
+    fn bounded_rejects_reparse_point_reads() -> Result<()> {
+        use std::os::windows::fs::symlink_file;
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.bin");
+        let link = dir.path().join("linked.bin");
+        fs::write(&source, b"outside")?;
+        if symlink_file(&source, &link).is_err() {
+            // Developer Mode or symlink privileges may be unavailable on CI.
+            return Ok(());
+        }
+        assert!(bounded(&link, 1024).is_err());
+        Ok(())
+    }
+
     #[test]
     fn distinct_nonces_and_wiping() -> Result<()> {
         let mut seen = std::collections::HashSet::new();
