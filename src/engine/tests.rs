@@ -94,6 +94,20 @@ fn apply_conflict_tamper_and_traversal() -> Result<()> {
     Ok(())
 }
 #[test]
+fn synced_file_reader_rejects_reparse_points() -> Result<()> {
+    use std::os::windows::fs::symlink_file;
+    let dir = tempfile::tempdir()?;
+    let outside = dir.path().join("outside.txt");
+    let link = dir.path().join("link.txt");
+    fs::write(&outside, b"not inside the sync root")?;
+    if symlink_file(&outside, &link).is_err() {
+        return Ok(());
+    }
+    assert!(files::bytes(&link).is_err());
+    Ok(())
+}
+
+#[test]
 fn snapshot_budget_rejects_file_and_total_size_exhaustion() {
     let max = 2 * 1024 * 1024 * 1024;
     assert!(files::snapshot_budget(0, 0, max));
