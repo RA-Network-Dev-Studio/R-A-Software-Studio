@@ -249,6 +249,25 @@ pub struct Hit {
     tab: usize,
 }
 impl Studio {
+    pub fn connect_for_call(&mut self) {
+        if self.live.own["online"] != true || !self.live.issue.is_empty() {
+            self.state.status = "יש להפעיל את Tailscale לפני התחברות למחשב אחר".into();
+            self.send(msg("PEER_LIST_REQUEST"));
+            return;
+        }
+        if let Some(peer) = self.live.peers.first().cloned() {
+            if self.live.peers.len() > 1 {
+                self.state.status = "נמצאו כמה מחשבים. בחר את המחשב הרצוי ברשימה ולחץ חיבור.".into();
+                return;
+            }
+            let ip = text(&peer, "tailscaleIp").to_owned();
+            self.media.call_on_connect = true;
+            self.send(json!({"type":"CONNECT_PEER","peerIp":ip,"localDisplayName":self.state.name()}));
+        } else {
+            self.state.status = "מחפש מחשבים זמינים ברשת…".into();
+            self.send(msg("PEER_LIST_REQUEST"));
+        }
+    }
     pub fn stop_session(&mut self) {
         self.state.store.park();
         self.engine = Engine::stopped();
@@ -376,15 +395,23 @@ impl Studio {
                 self.media.signal(peer, v)
             }
             "PEER_STATUS" => {
+                let call_on_connect = self.media.call_on_connect;
                 if l.peer != v["peer"] {
                     l.peer_latency = None;
-                    self.media.reset()
+                    self.media.reset();
+                    self.media.call_on_connect = call_on_connect;
                 }
                 l.peer = v["peer"].clone();
                 if l.connected() {
                     l.suggested = None;
                 }
                 l.status = text(&v, "status").into();
+                if l.status == "connected" && self.media.call_on_connect {
+                    self.media.call_on_connect = false;
+                    self.media.command("call");
+                } else if matches!(l.status.as_str(), "error" | "disconnected") {
+                    self.media.call_on_connect = false;
+                }
                 alert = Some(format!("{}  {}", l.display(), detail))
             }
             "PEER_ONLINE_EVENT" => {
