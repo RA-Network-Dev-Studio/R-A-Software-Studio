@@ -43,7 +43,9 @@ async function collectSnapshotEntries(root: string): Promise<SnapshotEntry[]> {
     if (depth > 256) throw new Error("Snapshot directory nesting is too deep.");
     const children = await fsp.readdir(directory, { withFileTypes: true });
     for (const child of children) {
-      if (IGNORED_DIRECTORY_NAMES.has(child.name) || child.name === ".DS_Store" || child.name === "Thumbs.db") continue;
+      const normalizedName = child.name.toLowerCase();
+      if (IGNORED_DIRECTORY_NAMES.has(normalizedName) ||
+          normalizedName === ".ds_store" || normalizedName === "thumbs.db") continue;
       visitedEntries += 1;
       if (visitedEntries > MAX_SNAPSHOT_ENTRIES) throw new Error("Snapshot contains too many entries.");
       const sourcePath = path.join(directory, child.name);
