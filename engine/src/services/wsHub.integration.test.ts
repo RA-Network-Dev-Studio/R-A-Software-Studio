@@ -152,6 +152,20 @@ describe("WsHub local UI authentication integration", () => {
     assert.equal(response.type, "ENGINE_ERROR");
     assert.match(response.message, /Invalid or rate-limited message/);
 
+    const invalidSignal = new Promise<string>((resolve, reject) => {
+      socket.once("message", (data) => resolve(data.toString()));
+      socket.once("error", reject);
+    });
+    socket.send(JSON.stringify({
+      type: "WEBRTC_SIGNAL",
+      signalType: "offer",
+      mediaKind: "voice",
+      sdp: { type: "offer", sdp: { nested: "not SDP text" } },
+      timestamp: Date.now(),
+    }));
+    const signalResponse = JSON.parse(await invalidSignal);
+    assert.equal(signalResponse.type, "ENGINE_ERROR");
+
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     socket.close();
     await closed;
