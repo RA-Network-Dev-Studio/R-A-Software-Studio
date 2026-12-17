@@ -60,7 +60,7 @@ impl Link {
                 clock_rate: 48000,
                 channels: 2,
                 sdp_fmtp_line:
-                    "minptime=10;useinbandfec=1;usedtx=1;stereo=0;maxaveragebitrate=80000".into(),
+                    "minptime=10;useinbandfec=1;usedtx=1;stereo=0;maxaveragebitrate=96000".into(),
                 ..Default::default()
             }
         } else {
