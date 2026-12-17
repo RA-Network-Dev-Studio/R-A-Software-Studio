@@ -121,14 +121,17 @@ function encryptPayload(
   cipher.setAAD(buildAad(VAULT_FORMAT_V2, payload.username));
 
   const plaintext = Buffer.from(JSON.stringify(payload), "utf-8");
-  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-
-  return {
-    ivHex: iv.toString("hex"),
-    authTagHex: authTag.toString("hex"),
-    ciphertextHex: encrypted.toString("hex"),
-  };
+  try {
+    const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return {
+      ivHex: iv.toString("hex"),
+      authTagHex: authTag.toString("hex"),
+      ciphertextHex: encrypted.toString("hex"),
+    };
+  } finally {
+    plaintext.fill(0);
+  }
 }
 
 function decryptPayload(key: Buffer, vault: EncryptedVaultFile): DecryptedIdentity {
@@ -143,7 +146,11 @@ function decryptPayload(key: Buffer, vault: EncryptedVaultFile): DecryptedIdenti
   decipher.setAuthTag(authTag);
 
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return JSON.parse(decrypted.toString("utf-8")) as DecryptedIdentity;
+  try {
+    return JSON.parse(decrypted.toString("utf-8")) as DecryptedIdentity;
+  } finally {
+    decrypted.fill(0);
+  }
 }
 
 function isValidEncryptedVault(value: unknown): value is EncryptedVaultFile {
@@ -243,17 +250,18 @@ export class AuthVaultService {
     password: string,
     vault: EncryptedVaultFile
   ): Promise<{ key: Buffer; identity: DecryptedIdentity } | null> {
+    let derivedKey: Buffer | null = null;
     try {
       if (!validPasswordInput(password)) return null;
       const salt = Buffer.from(vault.kdf.saltHex, "hex");
-      const key =
-        vault.kdf.algorithm === "scrypt"
-          ? await deriveKeyScrypt(password, salt, vault.kdf.N, vault.kdf.r, vault.kdf.p)
-          : await deriveKeyPbkdf2(password, salt, vault.kdf.iterations || 310000);
+      derivedKey = vault.kdf.algorithm === "scrypt"
+        ? await deriveKeyScrypt(password, salt, vault.kdf.N, vault.kdf.r, vault.kdf.p)
+        : await deriveKeyPbkdf2(password, salt, vault.kdf.iterations || 310000);
 
-      const identity = decryptPayload(key, vault);
-      return { key, identity };
+      const identity = decryptPayload(derivedKey, vault);
+      return { key: derivedKey, identity };
     } catch {
+      derivedKey?.fill(0);
       return null;
     }
   }
@@ -320,6 +328,7 @@ export class AuthVaultService {
           identity,
         };
       } catch {
+        savedKey.fill(0);
         await clearSessionKey();
       }
     }
@@ -338,6 +347,10 @@ export class AuthVaultService {
     password: string,
     keepSignedIn: boolean
   ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
+    if (typeof username !== "string" || !validPasswordInput(password) ||
+        typeof keepSignedIn !== "boolean") {
+      return { success: false, error: "INVALID_INPUT" };
+    }
     const cleanUser = username.trim();
     if (cleanUser.length < 2 || cleanUser.length > 32 || !/^[\p{L}\p{N}_. -]+$/u.test(cleanUser)) {
       return { success: false, error: "INVALID_USERNAME" };
@@ -371,6 +384,9 @@ export class AuthVaultService {
     password: string,
     keepSignedIn: boolean
   ): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string; retryAfterSec?: number }> {
+    if (!validPasswordInput(password) || typeof keepSignedIn !== "boolean") {
+      return { success: false, error: "INVALID_INPUT" };
+    }
     const now = Date.now();
     if (now < this.lockedUntilMs) {
       return {
@@ -413,7 +429,7 @@ export class AuthVaultService {
     avatarDataUrl?: string | null;
     bannerDataUrl?: string | null;
   }): Promise<{ success: boolean; identity?: DecryptedIdentity; error?: string }> {
-    if (!this.activeIdentity || !this.activeKey) {
+    if (!updates || typeof updates !== "object" || !this.activeIdentity || !this.activeKey) {
       return { success: false, error: "SESSION_LOCKED" };
     }
     if (updates.username !== undefined) {
@@ -470,7 +486,10 @@ export class AuthVaultService {
     currentPassword: string,
     newPassword: string
   ): Promise<{ success: boolean; error?: string }> {
-    if (newPassword.length < 12 || newPassword.length > 1024) return { success: false, error: "PASSWORD_TOO_SHORT" };
+    if (!validPasswordInput(currentPassword) || typeof newPassword !== "string" ||
+        newPassword.length < 12 || newPassword.length > 1024) {
+      return { success: false, error: "PASSWORD_TOO_SHORT" };
+    }
     const vault = await readVaultFile();
     if (!vault) return { success: false, error: "NO_VAULT" };
 
@@ -480,6 +499,8 @@ export class AuthVaultService {
     const newSalt = crypto.randomBytes(32);
     const newKey = await deriveKeyScrypt(newPassword, newSalt);
     await this.writeVaultV2(newKey, newSalt.toString("hex"), verified.identity);
+    verified.key.fill(0);
+    this.activeKey?.fill(0);
 
     if (fs.existsSync(getSessionTokenPath())) {
       await persistSessionKey(newKey);
@@ -496,6 +517,7 @@ export class AuthVaultService {
 
     const verified = await this.verifyPasswordAgainstVault(currentPassword, vault);
     if (!verified) return { success: false, error: "INVALID_PASSWORD" };
+    verified.key.fill(0);
 
     await clearSessionKey();
     const vp = getVaultPath();
@@ -512,6 +534,7 @@ export class AuthVaultService {
 
   public async lockAndSignOut(): Promise<void> {
     this.activeIdentity = null;
+    this.activeKey?.fill(0);
     this.activeKey = null;
     await clearSessionKey();
   }
