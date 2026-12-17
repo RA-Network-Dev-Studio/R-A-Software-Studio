@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "bundle": "esbuild src/index.ts --bundle --platform=node --target=node20 --format=cjs --outfile=dist/engine.cjs",
     "build:exe": "npm run build && npm run bundle && pkg dist/engine.cjs --targets node20-win-x64 --output bin/ra-studio-engine.exe",
-    "test": "tsx --test src/services/syncEngine.test.ts src/services/wsHub.integration.test.ts"
+    "test": "tsx --test src/services/syncEngine.test.ts src/services/wsHub.integration.test.ts src/services/snapshotService.test.ts"
   },
   "dependencies": {
     "archiver": "^7.0.1",
