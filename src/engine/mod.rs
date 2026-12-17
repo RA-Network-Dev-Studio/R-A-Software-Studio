@@ -394,8 +394,14 @@ impl Hub {
                 self.main.scan = v;
             }
             Err(e) => {
-                self.main.scan = V::Null;
-                out["error"] = json!(e.to_string())
+                if self.main.scan["connected"] == true && self.main.scan["self"]["online"] == true {
+                    // A transient local API timeout must not revoke an already
+                    // authenticated peer or tear down the Tailscale listener.
+                    self.publish(error(format!("Tailscale status check failed; keeping last known good state: {e}")));
+                } else {
+                    self.main.scan = V::Null;
+                    out["error"] = json!(e.to_string());
+                }
             }
         }
         out["self"] = self.main.scan["self"].clone();
@@ -814,11 +820,12 @@ async fn run(
         item=rx.recv()=>match item{None=>break,Some(e)=>e}
         };
         if let Event::Scan(false, result) = &event {
-            let info = result
-                .as_ref()
-                .ok()
-                .filter(|v| v["connected"] == true && v["self"]["online"] == true)
-                .unwrap_or(&V::Null);
+            let empty = V::Null;
+            let info = match result {
+                Ok(v) if v["connected"] == true && v["self"]["online"] == true => v,
+                Err(_) if h.main.scan["connected"] == true && h.main.scan["self"]["online"] == true => &h.main.scan,
+                _ => &empty,
+            };
             identity.refresh(info);
             let address = text(&info["self"], "tailscaleIp")
                 .parse::<std::net::Ipv4Addr>()
