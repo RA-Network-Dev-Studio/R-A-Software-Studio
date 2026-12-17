@@ -64,6 +64,49 @@ function isAllowedRendererUrl(value: string, allowAuxiliaryPages: boolean): bool
   }
 }
 
+function installContentSecurityPolicy(): void {
+  const devSocket = DEV_SERVER_URL ? new URL(DEV_SERVER_URL).origin.replace(/^http/, "ws") : "";
+  const scriptPolicy = DEV_SERVER_URL ? "'self' 'unsafe-eval'" : "'self'";
+  const connectSources = [
+    "'self'",
+    "http://127.0.0.1:8765",
+    "ws://127.0.0.1:8765",
+    "http://localhost:8765",
+    "ws://localhost:8765",
+    "https://fonts.googleapis.com",
+    "https://fonts.gstatic.com",
+    ...(devSocket ? [devSocket] : []),
+  ];
+  const policy = [
+    "default-src 'self'",
+    `script-src ${scriptPolicy}`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "worker-src 'self' blob:",
+    `connect-src ${connectSources.join(" ")}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-src 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join("; ");
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.resourceType !== "mainFrame" || !isAllowedRendererUrl(details.url, true)) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
+    callback({
+      responseHeaders: {
+        ...(details.responseHeaders ?? {}),
+        "Content-Security-Policy": [policy],
+      },
+    });
+  });
+}
+
 function isTrustedIpcSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
   return !!frame && frame === event.sender.mainFrame && isAllowedRendererUrl(frame.url, true);
@@ -365,6 +408,7 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(() => {
+  installContentSecurityPolicy();
   const studioRoot = path.resolve(__dirname, "..");
   sidecar.start(studioRoot, engineLocalToken);
 
