@@ -9,6 +9,7 @@ import { AuthVaultService } from "./authVault";
 import { DesktopNotificationPayload, DesktopNotificationWindow } from "./notificationWindow";
 import { EngineSidecar } from "./sidecar";
 import { CustomStudioTray } from "./trayWindow";
+import type { TraySyncPayload } from "./preload";
 
 const APP_DISPLAY_VERSION = "1.0.0-alpha.3";
 if (process.platform === "win32") {
