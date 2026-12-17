@@ -1,5 +1,7 @@
 name: Security audit
 on:
+  push:
+    branches: [Roy_New_GPUI]
   pull_request:
   schedule:
     - cron: "27 4 * * 1"
