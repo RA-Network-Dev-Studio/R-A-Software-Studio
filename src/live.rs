@@ -250,6 +250,11 @@ pub struct Hit {
 }
 impl Studio {
     pub fn connect_for_call(&mut self) {
+        if self.live.connected() {
+            self.media.call_on_connect = false;
+            self.media.command("call");
+            return;
+        }
         if self.live.own["online"] != true || !self.live.issue.is_empty() {
             self.state.status = "יש להפעיל את Tailscale לפני התחברות למחשב אחר".into();
             self.send(msg("PEER_LIST_REQUEST"));
