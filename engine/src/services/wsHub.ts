@@ -255,7 +255,10 @@ export class WsHub {
     }, 5000);
     socket.once("message", (raw) => {
       clearTimeout(authTimeout);
-      if (raw.byteLength > 1024) {
+      const authBytes = Array.isArray(raw)
+        ? raw.reduce((total, chunk) => total + chunk.byteLength, 0)
+        : raw.byteLength;
+      if (authBytes > 1024) {
         this.rejectSocket(socket, "oversized UI authentication frame");
         return;
       }
