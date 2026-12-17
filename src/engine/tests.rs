@@ -536,3 +536,22 @@ fn suspended_engine_rejects_commands() {
     assert!(suspended.send(msg("PEER_LIST_REQUEST")).is_err());
     assert!(suspended.send(msg("SNAPSHOT_CREATE")).is_err());
 }
+
+#[test]
+fn transient_tailscale_scan_error_keeps_the_last_online_snapshot() {
+    let previous = json!({
+        "connected": true,
+        "self": { "online": true, "tailscaleIp": "100.100.100.1" },
+        "peers": []
+    });
+    let failed: Result<serde_json::Value> = Err(anyhow::anyhow!("temporary timeout"));
+    let retained = super::scan_for_network(&failed, &previous).expect("keep known-good scan");
+    assert!(std::ptr::eq(retained, &previous));
+
+    let disconnected: Result<serde_json::Value> = Ok(json!({
+        "connected": false,
+        "self": { "online": false },
+        "peers": []
+    }));
+    assert!(super::scan_for_network(&disconnected, &previous).is_none());
+}
