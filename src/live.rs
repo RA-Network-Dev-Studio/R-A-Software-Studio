@@ -391,11 +391,14 @@ impl Studio {
                     match l.peers.as_slice() {
                         [peer] => {
                             let ip = text(peer, "tailscaleIp").to_owned();
-                            self.send(json!({
+                            let name = self.state.name();
+                            if let Err(error) = self.engine.send(json!({
                                 "type": "CONNECT_PEER",
                                 "peerIp": ip,
-                                "localDisplayName": self.state.name()
-                            }));
+                                "localDisplayName": name
+                            })) {
+                                self.state.status = error.to_string();
+                            }
                         }
                         [] => {
                             self.media.call_on_connect = false;
