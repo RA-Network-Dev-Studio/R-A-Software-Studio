@@ -9,7 +9,7 @@ fn folder() -> Result<(tempfile::TempDir, Disk)> {
     fs::create_dir(&root)?;
     let mut d = Disk::default();
     d.set(Some(root));
-    d.queue = Queue::load(tmp.path().join("queue"))?;
+    d.queue = Queue::load(tmp.path().join("queue"), None)?;
     Ok((tmp, d))
 }
 #[test]
@@ -24,7 +24,7 @@ fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     let m = d.local("a", "change", "host")?.context("event")?;
     assert!(d.local("a", "change", "host")?.is_none());
     let id = text(&m, "syncId");
-    d.queue = Queue::load(tmp.path().join("queue"))?;
+    d.queue = Queue::load(tmp.path().join("queue"), None)?;
     assert_eq!(d.replay("peer").next(), Some(&m));
     d.ack("other", id)?;
     d.set(Some(tmp.path().into()));
@@ -33,7 +33,7 @@ fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     d.set(Some(root));
     assert_eq!(d.replay("peer").count(), 1);
     d.ack("peer", id)?;
-    d.queue = Queue::load(tmp.path().join("queue"))?;
+    d.queue = Queue::load(tmp.path().join("queue"), None)?;
     assert_eq!(d.replay("peer").count(), 0);
     Ok(())
 }
@@ -105,7 +105,7 @@ fn archive_filters_and_metadata() -> Result<()> {
         m["sha256"],
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let r = files::snapshot(&dir)?;
+    let r = files::snapshot(&dir, None)?;
     let dest = dir.join("export.zip");
     crate::archive::export(std::path::Path::new(text(&r, "filePath")), &dest)?;
     let zip = zip::ZipArchive::new(fs::File::open(dest)?)?;
@@ -142,11 +142,12 @@ fn discovery_filters_offline_and_duplicates() {
     let v = json!({"BackendState":"Running","Self":p("me","100.64.0.1",true),"Peer":{"a":p("PC","100.64.0.2",true),"b":p("pc","100.64.0.3",true),"c":p("off","100.64.0.4",false),"d":p("self","100.64.0.1",true)}});
     let d = network::discovery(&v, false);
     assert_eq!(d["connected"], true);
-    assert_eq!(d["peers"].as_array().map(Vec::len), Some(1));
+    assert_eq!(d["peers"].as_array().map(Vec::len), Some(2));
     assert_eq!(d["self"]["tailscaleIp"], "100.64.0.1");
 }
 fn hub(tx: Tx, ui: async_channel::Sender<V>) -> Hub {
     Hub {
+        pairing: None,
         identity: None,
         tx,
         ui,
@@ -386,14 +387,15 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
         let (b, target) = folder()?;
         let (tx1, mut rx1) = mpsc::channel(32);
         let (tx2, mut rx2) = mpsc::channel(32);
-        let (ui1, _) = async_channel::bounded(32);
-        let (ui2, _) = async_channel::bounded(32);
+        let (ui1, messages_left) = async_channel::bounded(32);
+        let (ui2, messages_right) = async_channel::bounded(32);
         let mut left = hub(tx1, ui1);
         let mut right = hub(tx2.clone(), ui2);
         let secure = |dir: &std::path::Path, key: u8| -> Result<_> {
             let i = Arc::new(channel::Identity::new(
                 zeroize::Zeroizing::new([key; 32]),
                 dir.into(),
+                None,
             )?);
             i.refresh(&json!({"peers":[{"id":"other","tailscaleIp":"127.0.0.1","online":true}]}));
             Ok(i)
@@ -430,6 +432,8 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
             tokio::select! {
                 Some(e)=rx1.recv()=>left.handle(e).await?,
                 Some(e)=rx2.recv()=>right.handle(e).await?,
+                Ok(v)=messages_left.recv()=>if v["type"] == "LOCAL_PAIR_REQUEST" { left.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?; },
+                Ok(v)=messages_right.recv()=>if v["type"] == "LOCAL_PAIR_REQUEST" { right.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?; },
                 _=tick.tick()=>left.tick(),
             }
             if !sent && left.peer.is_some() && right.peer.is_some() {
@@ -446,7 +450,7 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
                 .as_str()
                 .is_some_and(|fp| fp.len() == 64)
         }));
-        left.disk.queue = Queue::load(a.path().join("queue"))?;
+        left.disk.queue = Queue::load(a.path().join("queue"), None)?;
         assert_eq!(left.disk.replay("other").count(), 0);
         task.abort();
         Ok::<_, anyhow::Error>(())
@@ -535,4 +539,27 @@ fn suspended_engine_rejects_commands() {
     let suspended = Engine::stopped();
     assert!(suspended.send(msg("PEER_LIST_REQUEST")).is_err());
     assert!(suspended.send(msg("SNAPSHOT_CREATE")).is_err());
+}
+
+#[tokio::test]
+async fn peer_approval_only_accepts_local_decisions() -> Result<()> {
+    let (tx, _) = mpsc::channel(8);
+    let (ui, rx) = async_channel::bounded(8);
+    let mut h = hub(tx, ui);
+    let (approve, pending) = tokio::sync::oneshot::channel();
+    h.handle(Event::Pair(
+        json!({"type":"LOCAL_PAIR_REQUEST","ip":"100.64.0.1"}),
+        approve,
+    ))
+    .await?;
+    let request = rx.recv().await?;
+    let decision =
+        json!({"type":"LOCAL_PAIR_DECISION","request":request["request"],"approve":true});
+    let peer = Uuid::new_v4();
+    h.clients.insert(peer, (Role::Peer, mpsc::channel(1).0));
+    h.frame(peer, decision.clone()).await?;
+    assert!(h.pairing.is_some());
+    h.frame(Uuid::nil(), decision).await?;
+    assert!(pending.await?);
+    Ok(())
 }

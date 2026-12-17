@@ -68,7 +68,10 @@ fn image(value: Option<&str>) -> Option<Arc<Image>> {
 impl Account {
     pub fn new() -> Self {
         let store = Store::load().unwrap_or_else(|e| fatal(e));
-        let auth = Auth::open(&store.dir).unwrap_or_else(|e| fatal(e));
+        let mut auth = Auth::open(&store.dir).unwrap_or_else(|e| fatal(e));
+        if auth.session.is_some() {
+            auth.lock().unwrap_or_else(|e| fatal(e));
+        }
         let mut state = Self {
             store,
             auth: Some(auth),
@@ -342,6 +345,15 @@ impl Studio {
             return false;
         }
         if editing {
+            if self.state.input == Some(Field::Body)
+                && !self.state.code
+                && let Some(index) = crate::editor::markup_shortcut(k)
+            {
+                self.state.with_editor(Field::Body, |e| {
+                    let _ = e.wrap(crate::editor::MARKS[index]);
+                });
+                return true;
+            }
             match k.key.as_str() {
                 "escape" => {
                     self.composer = false;
@@ -473,8 +485,15 @@ impl Studio {
         self.state.busy = true;
         let password = std::mem::take(&mut self.state.pass);
         let changed = matches!(action, Action::Change(_));
+        let unlock = matches!(action, Action::Login | Action::Register(_));
         let job = cx.background_spawn(async move {
-            let res = auth.run(action, &password);
+            auth.remember = false;
+            let res = auth.run(action, &password).and_then(|()| {
+                if unlock {
+                    auth.protect_workspace(&password)?;
+                }
+                Ok(())
+            });
             (auth, res)
         });
         cx.spawn(async move |this, cx| {
@@ -498,13 +517,23 @@ impl Studio {
                         v.stop_session();
                         v.page = Page::Login;
                     } else {
-                        if let Err(e) = v.state.store.resume() {
+                        let key = v
+                            .state
+                            .auth
+                            .as_ref()
+                            .and_then(|a| a.session.as_ref())
+                            .and_then(crate::auth::Session::data_key);
+                        if let Err(e) = key
+                            .ok_or_else(|| anyhow::anyhow!("missing workspace key"))
+                            .and_then(|key| v.state.store.enable_password(key))
+                        {
                             let _ = v.state.lock();
                             v.state.status = e.to_string();
                             v.page = Page::Login;
                             cx.notify();
                             return;
                         }
+                        v.start_storage_writer(cx);
                         v.engine = Self::start_engine(&v.state, cx);
                         v.navigate(Page::Board);
                         v.resume_welcome();
@@ -731,47 +760,31 @@ impl Studio {
                 s.child(deferred(menu))
             })
     }
-    fn remember(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let checked = self.state.auth.as_ref().is_some_and(|a| a.remember);
-        self.button(
-            "remember",
-            row()
-                .w_full()
-                .h(px(62.))
-                .justify_end()
-                .px(px(14.))
-                .gap(px(12.))
-                .bg(paint(PANEL))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(paint(LINE))
-                .child(stack(
-                    "השאר מחובר במכשיר זה",
-                    "מוגן באמצעות מנהל האישורים של מערכת ההפעלה",
-                ))
-                .child(
-                    center()
-                        .size(px(16.))
-                        .rounded(px(4.))
-                        .bg(paint(if checked { BLUE } else { BORDER }))
-                        .when(checked, |s| s.child(icon(glyph!("check"), 14., CANVAS))),
-                ),
-            cx,
-            move |v, _| {
-                let locked = v.state.locked();
-                let a = v
-                    .state
-                    .auth
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?;
-                if locked {
-                    a.remember = !checked;
-                    Ok(())
+    fn password_notice() -> Div {
+        let en = crate::locale::english();
+        row()
+            .w_full()
+            .min_h(px(55.))
+            .justify_end()
+            .px(px(14.))
+            .gap(px(10.))
+            .bg(paint(PANEL))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(paint(LINE))
+            .child(stack(
+                if en {
+                    "Password protected"
                 } else {
-                    a.remember(!checked)
-                }
-            },
-        )
+                    "מוגן בסיסמה"
+                },
+                if en {
+                    "Unlocks with your password each time"
+                } else {
+                    "נדרשת הסיסמה בכל פתיחה"
+                },
+            ))
+            .child(icon(glyph!("lock-keyhole"), 16., MUTED))
     }
     pub fn auth_form(&self, cx: &Context<Self>) -> Div {
         let reg = self.state.register();
@@ -824,7 +837,7 @@ impl Studio {
                 .child(self.avatar(40.))
         })
         .child(self.input(Field::Password, "סיסמה", cx))
-        .child(self.remember(cx))
+        .child(Self::password_notice())
         .child(
             self.button(
                 "submit",
@@ -1212,7 +1225,7 @@ impl Studio {
                         ))),
                 ),
         )
-        .child(self.remember(cx))
+        .child(Self::password_notice())
     }
     fn commit_volume(&mut self) {
         if let Some(volume) = self.state.volume_drag.take() {
@@ -1450,7 +1463,7 @@ impl Studio {
                         .child(bold("צליל התראה", 14., TEXT))
                         .child(self.choices(
                             "soundPreset",
-                            &[("mixkit", "Mixkit · Positive"), ("mute", "שקט")],
+                            &[("mixkit", "Velocity Chime"), ("mute", "שקט")],
                             cx,
                         ))
                         .child(self.volume_slider(cx)),

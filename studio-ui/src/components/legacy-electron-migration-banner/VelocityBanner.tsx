@@ -1,6 +1,9 @@
 import React, { useRef, useState } from "react";
 import "./velocity.css";
 
+const DISMISS_KEY = "ra_velocity_beta_dismissed";
+const SESSION_KEY = "ra_velocity_beta_remind_next_session";
+
 type Flavor = "Installer" | "Setup";
 declare global {
   interface Window { velocityDownload: (kind: Flavor) => Promise<void> }
@@ -8,7 +11,7 @@ declare global {
 
 export function VelocityBanner({ language }: { language: "he" | "en" }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [dismissed, dismiss] = useState(false);
+  const [dismissed, dismiss] = useState(() => sessionStorage.getItem(SESSION_KEY) === "1" || localStorage.getItem(DISMISS_KEY) === "1");
   const [flavor, select] = useState<Flavor>("Installer");
   const [failed, fail] = useState(false);
   const he = language === "he";
@@ -17,10 +20,15 @@ export function VelocityBanner({ language }: { language: "he" | "en" }) {
   const title = <div className="vel-identity" dir="ltr"><i aria-hidden="true" /><div><strong>R&amp;A Studio Velocity</strong><small>v1.0.0-beta · Windows x64</small></div></div>;
   const download = t("הורדה","Download");
   return <aside className="vel-banner" dir={he ? "rtl" : "ltr"}>
-    <button type="button" className="vel-x" aria-label={t("סגירה","Dismiss")} onClick={() => dismiss(true)}>×</button>
+    <button type="button" className="vel-x" aria-label={t("סגירה","Dismiss")} onClick={() => { localStorage.setItem(DISMISS_KEY, "1"); dismiss(true); }}>×</button>
     {title}
     <p>{t("בנינו את הסטודיו מחדש ב־Rust. אפשר לנסות את הבטא לצד האלפא.","Rebuilt in Rust. Try the beta alongside your Alpha installation.")}</p>
-    <button type="button" onClick={() => dialog.current?.showModal()}>{download}</button>
+    <footer>
+      <button type="button" onClick={() => dialog.current?.showModal()}>{download}</button>
+      <button type="button" className="vel-back" onClick={() => { sessionStorage.setItem(SESSION_KEY, "1"); dismiss(true); }}>
+        {t("הישאר בגרסה הנוכחית", "Stay on Current Version")}
+      </button>
+    </footer>
     <dialog onKeyDown={event => event.stopPropagation()} ref={dialog} aria-labelledby="vel-heading" onClose={() => fail(false)}>
       {title}
       <h2 id="vel-heading">{t("אותו סטודיו, מנוע חדש","The studio, rebuilt")}</h2>

@@ -1,4 +1,4 @@
-mod preview;
+pub(crate) mod preview;
 use crate::editor;
 mod secret;
 pub(crate) mod transport;
@@ -333,15 +333,7 @@ impl Studio {
             f.preview = false
         } else if k.modifiers.control && k.key == "enter" {
             f.error = f.submit().err()
-        } else if k.modifiers.control
-            && let Some(i) = match k.key.as_str() {
-                "b" => Some(0),
-                "i" => Some(1),
-                "u" => Some(2),
-                "e" => Some(if k.modifiers.shift { 4 } else { 3 }),
-                _ => None,
-            }
-        {
+        } else if let Some(i) = crate::editor::markup_shortcut(k) {
             f.format(i)
         } else if !(f.preview && f.field == Field::Body) {
             let limit = if f.field == Field::Title { 150 } else { 4096 };

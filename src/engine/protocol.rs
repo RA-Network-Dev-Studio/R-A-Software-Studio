@@ -59,7 +59,11 @@ pub fn valid(v: &V) -> bool {
         "CHAT_MESSAGE" => {
             s("id", 128)
                 && s("sender", 80)
-                && s("text", 10000)
+                && match v.get("action") {
+                    None => s("text", 10000),
+                    Some(action) if action == "edit" => s("text", 10000),
+                    Some(action) => action == "delete",
+                }
                 && opt("codeSnippet", 20000)
                 && opt("language", 64)
         }

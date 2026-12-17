@@ -172,7 +172,18 @@ impl Drop for Writer {
         }
     }
 }
+pub fn password_protected(dir: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut file = match fs::File::open(dir.join("localStorage.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut header = [0; 8];
+    Ok(file.read(&mut header)? == 8 && &header == crate::sealed::KEYED)
+}
 pub struct Store {
+    pub(crate) data_key: Option<crate::sealed::DataKey>,
     parked: bool,
     writer: Option<Writer>,
     pub dir: PathBuf,
@@ -207,7 +218,10 @@ impl Store {
         let path = dir.join("localStorage.json");
         let marker = dir.join("security/workspace-v1.required");
         let mut warning = None;
-        let prefs = if path.try_exists()? {
+        let protected = password_protected(&dir)?;
+        let prefs = if protected {
+            Map::new()
+        } else if path.try_exists()? {
             serde_json::from_slice(&crate::vault::read(
                 &path,
                 crate::vault::WORK,
@@ -239,7 +253,8 @@ impl Store {
             atomic(&marker, b"1")?;
         }
         Ok(Self {
-            parked: false,
+            data_key: None,
+            parked: protected,
             writer: None,
             dir,
             cards: parse(&prefs, BOARD),
@@ -251,6 +266,8 @@ impl Store {
         })
     }
     pub fn park(&mut self) {
+        self.writer = None;
+        self.data_key = None;
         use zeroize::Zeroize;
         for card in &mut self.cards {
             card.body.zeroize();
@@ -277,9 +294,13 @@ impl Store {
         if self.parked {
             let path = self.dir.join("localStorage.json");
             if path.try_exists()? {
-                let mut full: Preferences =
-                    serde_json::from_slice(&crate::vault::read(&path, crate::vault::WORK, false)?)?;
-                for key in [BOARD, VAULT, TIMELINE] {
+                let mut full: Preferences = serde_json::from_slice(&crate::vault::read_with(
+                    &path,
+                    crate::vault::WORK,
+                    false,
+                    self.data_key.as_ref(),
+                )?)?;
+                for key in KEYS {
                     if let Some(v) = full.remove(key) {
                         self.prefs.insert(key.into(), v);
                     }
@@ -287,11 +308,18 @@ impl Store {
                 self.cards = parse(&self.prefs, BOARD);
                 self.snippets = parse(&self.prefs, VAULT);
                 self.snapshots = parse(&self.prefs, TIMELINE);
+                self.notice = parse(&self.prefs, NOTIFY);
             }
             self.parked = false;
             self.persist()?;
         }
         Ok(())
+    }
+    pub fn enable_password(&mut self, key: crate::sealed::DataKey) -> Result<()> {
+        self.writer = None;
+        self.data_key = Some(key);
+        self.parked = true;
+        self.resume()
     }
     pub fn get<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.prefs
@@ -304,6 +332,7 @@ impl Store {
     pub fn background(&mut self) -> Result<async_channel::Receiver<String>> {
         ensure!(self.writer.is_none(), "writer already running");
         let path = self.dir.join("localStorage.json");
+        let key = self.data_key.clone();
         let (send, rx) = async_channel::bounded::<Preferences>(1);
         let (errors, events) = async_channel::bounded(4);
         let task = std::thread::Builder::new()
@@ -312,7 +341,9 @@ impl Store {
                 while let Ok(prefs) = rx.recv_blocking() {
                     let result = serde_json::to_vec_pretty(&prefs)
                         .map_err(anyhow::Error::from)
-                        .and_then(|data| crate::vault::save(&path, crate::vault::WORK, data));
+                        .and_then(|data| {
+                            crate::vault::save_with(&path, crate::vault::WORK, data, key.as_ref())
+                        });
                     if let Err(e) = result {
                         let _ = errors.try_send(format!("שמירה נכשלה · {e}"));
                     }
@@ -334,10 +365,11 @@ impl Store {
                 .map_err(|_| anyhow::anyhow!("storage stopped"))?;
             Ok(())
         } else {
-            crate::vault::save(
+            crate::vault::save_with(
                 &self.dir.join("localStorage.json"),
                 crate::vault::WORK,
                 serde_json::to_vec(&self.prefs)?,
+                self.data_key.as_ref(),
             )
         }
     }

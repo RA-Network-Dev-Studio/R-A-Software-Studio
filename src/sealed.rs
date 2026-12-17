@@ -87,3 +87,33 @@ pub fn open(purpose: &[u8], record: &[u8]) -> Option<Secret> {
         .ok()?;
     Some(data)
 }
+
+pub type DataKey = Zeroizing<[u8; 32]>;
+pub const KEYED: &[u8; 8] = b"RAKEYG1\0";
+
+pub fn seal_keyed(key: &DataKey, purpose: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+    let mut iv = [0; 12];
+    getrandom::fill(&mut iv).ok()?;
+    let mut data = Secret::new(Vec::with_capacity(plain.len() + 16));
+    data.extend_from_slice(plain);
+    Aes256Gcm::new_from_slice(key.as_ref())
+        .ok()?
+        .encrypt_in_place(Nonce::from_slice(&iv), purpose, &mut *data)
+        .ok()?;
+    let mut record = Vec::with_capacity(20 + data.len());
+    record.extend_from_slice(KEYED);
+    record.extend_from_slice(&iv);
+    record.extend_from_slice(&data);
+    Some(record)
+}
+
+pub fn open_keyed(key: &DataKey, purpose: &[u8], record: &[u8]) -> Option<Secret> {
+    let record = record.strip_prefix(KEYED)?;
+    let (iv, data) = record.split_at_checked(12)?;
+    let mut data = Secret::new(data.to_vec());
+    Aes256Gcm::new_from_slice(key.as_ref())
+        .ok()?
+        .decrypt_in_place(Nonce::from_slice(iv), purpose, &mut *data)
+        .ok()?;
+    Some(data)
+}

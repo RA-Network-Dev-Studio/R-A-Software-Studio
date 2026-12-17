@@ -27,19 +27,14 @@ pub fn discovery(v: &V, core: bool) -> V {
             .find(|ip| core || ip.parse::<Ipv4Addr>().is_ok())?;
         let dns = text(p, "DNSName");
         let dns = if core { dns } else { dns.trim_end_matches('.') };
-        let mut host = text(p, "HostName").trim();
-        if !core && host.is_empty() {
-            host = dns.split('.').next()?
-        }
-        let lower = host.to_lowercase();
-        if !core
-            && (matches!(
-                lower.as_str(),
-                "" | "unknown" | "localhost" | "device" | "unnamed"
-            ) || lower.starts_with("device-of-shared"))
-        {
-            return None;
-        }
+        let host = [
+            text(p, "HostName").trim(),
+            dns.split('.').next().unwrap_or(""),
+            ip,
+        ]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or(ip);
         let mut peer = json!({"id":text(p,"ID"),"hostName":host,"dnsName":dns,"tailscaleIp":ip,"os":text(p,"OS"),"online":p["Online"]==true,"active":own||p["Active"]==true});
         if !core && text(p, "ID").is_empty() {
             peer["id"] = json!(format!("peer-{ip}"))
@@ -50,7 +45,6 @@ pub fn discovery(v: &V, core: bool) -> V {
         Some(peer)
     };
     let own = convert(&v["Self"], true).unwrap_or_default();
-    let mut hosts = HashSet::new();
     let mut ips = HashSet::new();
     let mut peers: Vec<_> = v["Peer"]
         .as_object()
@@ -61,8 +55,7 @@ pub fn discovery(v: &V, core: bool) -> V {
             p["online"] == true
                 && (core
                     || (p["tailscaleIp"] != own["tailscaleIp"]
-                        && ips.insert(p["tailscaleIp"].clone())
-                        && hosts.insert(text(p, "hostName").to_lowercase())))
+                        && ips.insert(p["tailscaleIp"].clone())))
         })
         .collect();
     if !core {
@@ -181,6 +174,9 @@ async fn health(State(s): State<Server>, headers: HeaderMap) -> Response {
     }
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
+fn tailnet_ip(ip: std::net::IpAddr) -> bool {
+    matches!(ip.to_canonical(), std::net::IpAddr::V4(v4) if u32::from(v4) & 0xffc00000 == 0x64400000)
+}
 async fn endpoint(
     State(s): State<Server>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -217,19 +213,14 @@ async fn endpoint(
     } else if local && q.get("role").is_some_and(|r| r == "ui") {
         Role::Ui
     } else if q.get("role").is_some_and(|r| r == "peer")
-        && q.get("ip")
-            .is_none_or(|p| p.is_empty() || p == &ip.to_string())
+        && (tailnet_ip(ip) || (cfg!(test) && local))
     {
         Role::Peer
     } else {
         return StatusCode::FORBIDDEN.into_response();
     };
     if role == Role::Peer
-        && (headers.contains_key("origin")
-            || s.identity
-                .as_ref()
-                .is_some_and(|k| k.node(&ip.to_string()).is_err())
-            || (!cfg!(test) && s.identity.is_none()))
+        && (headers.contains_key("origin") || (!cfg!(test) && s.identity.is_none()))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -277,7 +268,22 @@ async fn session(
     let mut secure = if role == Role::Peer
         && let Some(keys) = &s.identity
     {
-        match timeout(ms(6000), keys.handshake(&mut sock, &ip, false, "")).await {
+        let Ok(_slot) = keys.handshakes.try_acquire() else {
+            return;
+        };
+        if keys.node(&ip).is_err() {
+            let Ok(devices) = scan(false).await else {
+                return;
+            };
+            keys.refresh(&devices);
+            if keys.node(&ip).is_err() {
+                return;
+            }
+            if s.tx.send(Event::Scan(false, Ok(devices))).await.is_err() {
+                return;
+            }
+        }
+        match timeout(ms(70000), keys.handshake(&mut sock, &ip, false, "", &s.tx)).await {
             Ok(Ok((t, name))) => {
                 display_name = name;
                 Some(t)
@@ -399,7 +405,7 @@ pub async fn dial(
     .await??;
     let mut secure = if let Some(keys) = &identity {
         Some(
-            timeout(ms(6000), keys.handshake(&mut sock, &ip, true, &name))
+            timeout(ms(70000), keys.handshake(&mut sock, &ip, true, &name, &tx))
                 .await??
                 .0,
         )

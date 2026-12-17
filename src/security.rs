@@ -100,14 +100,85 @@ fn network(info: &serde_json::Value, peer: Option<&str>) -> Status {
     }
     Status::Ok
 }
+pub(crate) fn repair_tailnet(service: bool) -> bool {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{
+            FOLDERID_ProgramFiles, FOLDERID_System, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        },
+    };
+
+    // Resolve system-owned executable paths without a PATH or environment lookup.
+    let folder = unsafe {
+        let id = if service {
+            &FOLDERID_System
+        } else {
+            &FOLDERID_ProgramFiles
+        };
+        let Ok(folder) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) else {
+            return false;
+        };
+        let path = folder.to_string().ok().map(std::path::PathBuf::from);
+        CoTaskMemFree(Some(folder.0.cast()));
+        path
+    };
+    let Some(path) = folder.filter(|p| p.is_absolute()) else {
+        return false;
+    };
+    let (exe, args): (_, &[_]) = if service {
+        (path.join("sc.exe"), &["start", "Tailscale"])
+    } else {
+        (path.join(r"Tailscale\tailscale.exe"), &["up"])
+    };
+    std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(0x08000000)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn start_tailscale(service: bool) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE};
+
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let file: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let mode = if service {
+        "--start-tailscale-service"
+    } else {
+        "--connect-tailscale"
+    };
+    // Only this short-lived helper is elevated. No caller input is passed to the command.
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("runas").as_ptr(),
+            file.as_ptr(),
+            wide(mode).as_ptr(),
+            std::ptr::null(),
+            SW_HIDE,
+        ) as isize
+            > 32
+    }
+}
+
 fn tr(he: &'static str, en: &'static str) -> &'static str {
     if english() { en } else { he }
 }
 impl Studio {
     pub(crate) fn start_scan(&mut self, cx: &mut Context<Self>) {
-        self.scan_with_repair(false, cx)
+        self.scan_with_repair(false, false, cx)
     }
-    pub(crate) fn scan_with_repair(&mut self, repair: bool, cx: &mut Context<Self>) {
+    pub(crate) fn scan_with_repair(
+        &mut self,
+        repair: bool,
+        allow_elevation: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.locked() || self.scan.as_ref().is_some_and(|s| s.animating()) {
             return;
         }
@@ -121,6 +192,7 @@ impl Studio {
         if repair {
             self.clear_preview_cache();
         }
+        let mut workspace_key = self.state.store.data_key.clone();
         let mut auth = self.state.auth.as_ref().and_then(|a| a.integrity_check());
         let mut runtime = Some(self.engine.runtime());
         let dir = self.state.store.dir.clone();
@@ -196,8 +268,37 @@ impl Studio {
                     2 => {
                         let Some(handle) = runtime.take() else { return };
                         if let Ok(rt) = handle.await
-                            && let Ok(Ok(data)) =
-                                rt.spawn(crate::engine::inspect_tailnet(false)).await
+                            && let Ok(Ok(data)) = rt
+                                .spawn(async move {
+                                    let mut data = crate::engine::inspect_tailnet(false).await;
+                                    if allow_elevation
+                                        && data
+                                            .as_ref()
+                                            .map_or(true, |d| network(d, None) != Status::Ok)
+                                    {
+                                        let service = data.is_err();
+                                        if tokio::task::spawn_blocking(move || {
+                                            start_tailscale(service)
+                                        })
+                                        .await
+                                        .unwrap_or(false)
+                                        {
+                                            for _ in 0..4 {
+                                                tokio::time::sleep(Duration::from_millis(650))
+                                                    .await;
+                                                data = crate::engine::inspect_tailnet(false).await;
+                                                if data
+                                                    .as_ref()
+                                                    .is_ok_and(|d| network(d, None) == Status::Ok)
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    data
+                                })
+                                .await
                         {
                             if secure_peer {
                                 network(&data, peer.as_deref())
@@ -211,9 +312,17 @@ impl Studio {
                     3 => memory(),
                     4 => {
                         let path = dir.join("localStorage.json");
+                        let key = workspace_key.take();
                         cx.background_executor()
                             .spawn(async move {
-                                if crate::vault::read(&path, crate::vault::WORK, false).is_ok() {
+                                if crate::vault::read_with(
+                                    &path,
+                                    crate::vault::WORK,
+                                    false,
+                                    key.as_ref(),
+                                )
+                                .is_ok()
+                                {
                                     Status::Ok
                                 } else {
                                     Status::Failed
@@ -288,6 +397,10 @@ impl Studio {
         let running = scan.is_some_and(Scan::animating);
         let checks = scan.map_or(&[][..], |s| s.checks.as_slice());
         let fix = scan.and_then(|s| s.repair);
+        let verified = !running
+            && checks.len() == COUNT
+            && checks.iter().all(|c| *c == Status::Ok)
+            && fix != Some(false);
         let (title, color) = if running {
             (tr("סריקה בתהליך", "Scanning"), BLUE)
         } else if checks.len() != COUNT {
@@ -317,8 +430,8 @@ impl Studio {
             (
                 tr("הצפנת הפרופיל", "Profile encryption"),
                 tr(
-                    "אימות פרופיל AES-256-GCM והגנת DPAPI בחשבון Windows",
-                    "Authenticate the AES-256-GCM profile and check Windows DPAPI",
+                    "אימות פרופיל AES-256-GCM ומפתח כספת העטוף באמצעות Argon2id",
+                    "Verify the AES-256-GCM profile and its Argon2id-wrapped vault key",
                 ),
             ),
             (
@@ -498,18 +611,24 @@ impl Studio {
                     .child(
                         row()
                             .gap(px(9.))
-                            .child(
-                                chip(
-                                    glyph!("shield-check"),
-                                    tr("תיקון בעיות אבטחה", "Fix Security Issues"),
-                                    true,
+                            .when(!running && !checks.is_empty() && !verified, |row| {
+                                row.child(
+                                    chip(
+                                        glyph!("shield-check"),
+                                        tr("תיקון בעיות אבטחה", "Fix Security Issues"),
+                                        true,
+                                    )
+                                    .id("fix-security")
+                                    .when(running, |d| d.opacity(0.55))
+                                    .cursor_pointer()
+                                    .hover(|d| d.opacity(0.86))
+                                    .on_click(
+                                        cx.listener(|s, _, _, cx| {
+                                            s.scan_with_repair(true, true, cx)
+                                        }),
+                                    ),
                                 )
-                                .id("fix-security")
-                                .when(running, |d| d.opacity(0.55))
-                                .cursor_pointer()
-                                .hover(|d| d.opacity(0.86))
-                                .on_click(cx.listener(|s, _, _, cx| s.scan_with_repair(true, cx))),
-                            )
+                            })
                             .child(
                                 chip(
                                     glyph!("refresh-cw"),
@@ -548,6 +667,21 @@ impl Studio {
             )
             .when(!running && (fix.is_some() || !steps.is_empty()), |s| {
                 s.child(card)
+            })
+            .when(verified, |d| {
+                d.child(
+                    panel()
+                        .p(px(12.))
+                        .border_color(glass(GREEN, 0.35))
+                        .child(align().child(label(
+                            tr(
+                                "המערכת מאובטחת ותקינה — לא זוהו ליקויים הדורשים טיפול.",
+                                "System verified and secure — no issues require remediation.",
+                            ),
+                            13.,
+                            GREEN,
+                        ))),
+                )
             })
             .child(list.flex_shrink_0())
             .child(align().child(label(

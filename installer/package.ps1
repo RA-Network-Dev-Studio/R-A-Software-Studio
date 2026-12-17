@@ -58,9 +58,6 @@ try {
     if ($LASTEXITCODE) { throw "NSIS" }
     if (!$VerifyOnly) {
         Set-StudioSignature "target/RA-Studio-Velocity-$version-Setup.exe"
-        & $Compiler @options '/DANIMATED' 'installer/studio.nsi'
-        if ($LASTEXITCODE) { throw "Animated installer" }
-        Set-StudioSignature "target/RA-Studio-Velocity-$version-Installer.exe"
         $staging = Join-Path 'target' ('portable-' + [guid]::NewGuid().ToString('N'))
         $folder = Join-Path $staging "RA-Studio-Velocity-$version-Portable"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -68,6 +65,29 @@ try {
         Copy-Item -LiteralPath 'target/release/ra-studio.exe.sha256' -Destination (Join-Path $folder 'RA-Studio.exe.sha256')
         Copy-Item -LiteralPath 'target/runtime/vcruntime140.dll','target/runtime/vcruntime140_1.dll','assets/Heebo-LICENSE.txt','assets/Media-LICENSE.txt','assets/Lucide-LICENSE.txt','assets/LICENSE.txt' -Destination $folder
         Compress-Archive -LiteralPath $folder -DestinationPath "target/RA-Studio-Velocity-$version-Portable.zip" -Force
+        $installer = "target/RA-Studio-Velocity-$version-Installer.exe"
+        $payloadDir = Join-Path $staging 'native'
+        New-Item -ItemType Directory $payloadDir | Out-Null
+        foreach ($f in Get-ChildItem -LiteralPath $folder -File) {
+            Copy-Item -LiteralPath $f.FullName -Destination $payloadDir
+        }
+        $payload = Join-Path $staging 'payload.zip'
+        $packer = Start-Process -WindowStyle Hidden -FilePath 'target/release/velocity-installer.exe' -ArgumentList ('--pack "'+(Join-Path $root $payloadDir)+'" "'+(Join-Path $root $payload)+'"') -Wait -PassThru
+        if ($packer.ExitCode) { throw 'Native installer compression failed' }
+        $piece = [IO.File]::OpenRead((Resolve-Path $payload))
+        $file = [IO.File]::Create((Join-Path $root $installer))
+        try {
+            $stub = [IO.File]::OpenRead((Resolve-Path target/release/velocity-installer.exe))
+            try { $stub.CopyTo($file) } finally { $stub.Dispose() }
+            $piece.CopyTo($file)
+            $len = [BitConverter]::GetBytes([long]$piece.Length)
+            $file.Write($len, 0, $len.Length)
+            $magic = [Text.Encoding]::ASCII.GetBytes('RAVZIP1!')
+            $file.Write($magic, 0, $magic.Length)
+        } finally { $file.Dispose(); $piece.Dispose() }
+        Set-StudioSignature $installer
+        $probe = Start-Process -WindowStyle Hidden -FilePath $installer -ArgumentList '--verify-payload' -Wait -PassThru
+        if ($probe.ExitCode) { throw 'Native installer failed extraction verification' }
         $files = "RA-Studio-Velocity-$version-Setup.exe","RA-Studio-Velocity-$version-Installer.exe","RA-Studio-Velocity-$version-Portable.zip"
         $manifest = foreach ($file in $files) {
             $hash = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path target $file)

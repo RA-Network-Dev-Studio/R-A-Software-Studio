@@ -58,6 +58,8 @@ fn token_key(path: &Path, legacy: bool) -> Result<Key> {
 pub struct Identity {
     pub username: String,
     identity_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_key_hex: Option<String>,
     created_at: u64,
     pub avatar_data_url: Option<String>,
     pub banner_data_url: Option<String>,
@@ -65,6 +67,7 @@ pub struct Identity {
 impl Drop for Identity {
     fn drop(&mut self) {
         self.identity_key_hex.zeroize();
+        self.data_key_hex.zeroize();
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -210,6 +213,11 @@ impl Session {
             .map_err(|_| anyhow::anyhow!(INVALID))?;
         Ok(key)
     }
+    pub fn data_key(&self) -> Option<Key> {
+        let mut key = Key::default();
+        hex::decode_to_slice(self.identity.data_key_hex.as_ref()?, key.as_mut()).ok()?;
+        Some(key)
+    }
     fn seal(&self) -> Result<Vec<u8>> {
         let iv = random::<12>()?;
         let mut data = Zeroizing::new(serde_json::to_vec(&self.identity)?);
@@ -281,6 +289,7 @@ impl Auth {
                     let key = token_key(&auth.token(), v.format != V3)?;
                     let legacy = v.format != V3;
                     let session = v.decrypt(key)?;
+                    ensure!(session.identity.data_key_hex.is_none(), "password required");
                     if legacy {
                         auth.save_token(&session)?;
                     }
@@ -305,6 +314,7 @@ impl Auth {
         let path = self.profile();
         let token = self.token();
         let remember = self.remember;
+        let keyed = self.session.as_ref()?.identity.data_key_hex.is_some();
         Some(move || {
             if remember {
                 ensure!(fs::metadata(&token)?.len() < 16384, INVALID);
@@ -312,6 +322,11 @@ impl Auth {
                 ensure!(crate::vault::equal(decoded.as_ref(), key.as_ref()), INVALID)
             } else {
                 ensure!(!token.try_exists()?, INVALID);
+                if keyed {
+                    let profile = Envelope::read(&path)?.decrypt(key)?;
+                    ensure!(profile.data_key().is_some(), INVALID);
+                    return Ok(());
+                }
                 let probe = Zeroizing::new(random::<32>()?);
                 ensure!(
                     crate::vault::equal(
@@ -337,6 +352,10 @@ impl Auth {
         self.dir.join("session.dpapi")
     }
     fn save_token(&self, s: &Session) -> Result<()> {
+        ensure!(
+            s.identity.data_key_hex.is_none(),
+            "יש להזין סיסמה בכל פתיחה של כספת מוגנת"
+        );
         let token = Zeroizing::new(hex::encode(s.key.as_slice()));
         atomic(&self.token(), &dpapi(token.as_bytes(), true)?)
     }
@@ -346,6 +365,31 @@ impl Auth {
         self.remember = false;
         Ok(())
     }
+    pub(crate) fn archive_key(profile: &Path, password: &str) -> Result<Key> {
+        Envelope::read(profile)?
+            .unlock(password)?
+            .data_key()
+            .context("password vault required")
+    }
+    pub(crate) fn protect_workspace(&mut self, password: &str) -> Result<()> {
+        let path = self.profile();
+        let mut session = self
+            .session
+            .take()
+            .context("password authentication required")?;
+        if session.identity.data_key_hex.is_none() {
+            // Rotate the KEK before storing the DEK so a saved legacy session cannot unwrap it.
+            (session.key, session.kdf) = fresh_key(password)?;
+            session.identity.data_key_hex =
+                Some(hex::encode(Zeroizing::new(random::<32>()?).as_slice()));
+            remove(&self.token())?;
+            atomic(&path, &session.seal()?)?;
+        }
+        self.remember = false;
+        self.session = Some(session);
+        Ok(())
+    }
+    #[cfg(test)]
     pub fn remember(&mut self, enabled: bool) -> Result<()> {
         if enabled {
             self.save_token(self.session.as_ref().context("locked")?)?;
@@ -392,6 +436,7 @@ impl Auth {
                         username,
                         created_at: now(),
                         identity_key_hex: hex::encode(Zeroizing::new(random::<32>()?).as_slice()),
+                        data_key_hex: None,
                         avatar_data_url: None,
                         banner_data_url: None,
                     },
@@ -432,7 +477,13 @@ impl Auth {
             }
             Action::Delete => {
                 ensure!(self.session.is_some(), "locked");
-                Envelope::read(&path)?.unlock(password)?;
+                let verified = Envelope::read(&path)?.unlock(password)?;
+                if verified.identity.data_key_hex.is_some() {
+                    atomic(
+                        &self.dir.join(format!("profile.rastudio.backup-{}", now())),
+                        &fs::read(&path)?,
+                    )?;
+                }
                 self.lock()?;
                 remove(&path)?;
                 self.username = None;
@@ -443,6 +494,26 @@ impl Auth {
             Action::Import(src) => {
                 let v = Envelope::read(&src)?;
                 let mut s = v.unlock(password)?;
+                if path.try_exists()?
+                    && self
+                        .dir
+                        .parent()
+                        .is_some_and(|dir| crate::storage::password_protected(dir).unwrap_or(true))
+                {
+                    ensure!(
+                        s.data_key()
+                            .is_some_and(|key| self.dir.parent().is_some_and(|dir| {
+                                crate::vault::read_with(
+                                    &dir.join("localStorage.json"),
+                                    crate::vault::WORK,
+                                    false,
+                                    Some(&key),
+                                )
+                                .is_ok()
+                            })),
+                        "הפרופיל אינו יכול לפתוח את סביבת העבודה הקיימת"
+                    );
+                }
                 if s.kdf["algorithm"] != "Argon2id" {
                     (s.key, s.kdf) = fresh_key(password)?;
                 }
@@ -467,12 +538,66 @@ impl Auth {
         self.username = Some(s.identity.username.clone());
         self.failures = 0;
         self.until = Instant::now();
-        if self.remember {
+        if self.remember && s.identity.data_key_hex.is_none() {
             self.save_token(&s)?
         } else {
-            remove(&self.token())?
+            remove(&self.token())?;
+            self.remember = false;
         }
         self.session = Some(s);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod password_vault_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_key_survives_password_change_and_is_unavailable_while_locked() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut auth = Auth::open(tmp.path())?;
+        auth.run(Action::Register("Test".into()), "fixture-old-password")?;
+        let legacy_key = auth.session.as_ref().context("session")?.key.clone();
+        auth.protect_workspace("fixture-old-password")?;
+        assert!(
+            Envelope::read(&auth.profile())?
+                .decrypt(legacy_key)
+                .is_err()
+        );
+        let key = auth
+            .session
+            .as_ref()
+            .and_then(Session::data_key)
+            .context("DEK")?;
+        let encrypted = crate::sealed::seal_keyed(&key, b"test", b"vault").context("seal")?;
+        let mut store = crate::storage::Store::open(tmp.path().into(), None)?;
+        store.put(crate::storage::LANGUAGE, "en")?;
+        store.enable_password(key.clone())?;
+        assert!(crate::storage::password_protected(tmp.path())?);
+        store.park();
+        let file = tmp.path().join("localStorage.json");
+        assert!(crate::vault::read(&file, crate::vault::WORK, false).is_err());
+        auth.run(
+            Action::Change(Zeroizing::new("fixture-new-password".into())),
+            "fixture-old-password",
+        )?;
+        auth.lock()?;
+        assert!(Auth::open(tmp.path())?.session.is_none());
+        assert!(crate::sealed::open(b"test", &encrypted).is_none());
+        auth.run(Action::Login, "fixture-new-password")?;
+        let key = auth
+            .session
+            .as_ref()
+            .and_then(Session::data_key)
+            .context("DEK")?;
+        let mut reopened = crate::storage::Store::open(tmp.path().into(), None)?;
+        reopened.enable_password(key.clone())?;
+        assert_eq!(reopened.get(crate::storage::LANGUAGE, ""), "en");
+        assert_eq!(
+            &**crate::sealed::open_keyed(&key, b"test", &encrypted).context("open")?,
+            b"vault"
+        );
         Ok(())
     }
 }

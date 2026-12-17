@@ -36,6 +36,7 @@ enum Role {
 #[derive(Debug)]
 enum Event {
     PeerLatency(Uuid, u64),
+    Pair(V, tokio::sync::oneshot::Sender<bool>),
     CoreBound(SocketAddr),
     Join(Uuid, Role, String, String, Client, Option<Uuid>),
     Gone(Uuid),
@@ -188,6 +189,7 @@ struct Retry {
     next: Option<Instant>,
 }
 struct Hub {
+    pairing: Option<(Uuid, tokio::sync::oneshot::Sender<bool>)>,
     identity: Option<Arc<channel::Identity>>,
     retry: Option<Retry>,
     tx: Tx,
@@ -436,6 +438,18 @@ impl Hub {
             }
             return Ok(());
         }
+        if id.is_nil() && kind == "LOCAL_PAIR_DECISION" {
+            let requested = Uuid::parse_str(text(&v, "request")).ok();
+            if self
+                .pairing
+                .as_ref()
+                .is_some_and(|(id, _)| Some(*id) == requested)
+                && let Some((_, decision)) = self.pairing.take()
+            {
+                let _ = decision.send(v["approve"] == true);
+            }
+            return Ok(());
+        }
         if id.is_nil() && kind == "DIAGNOSTICS" {
             self.diagnostics = v["active"] == true;
             if self.diagnostics {
@@ -451,7 +465,25 @@ impl Hub {
         }
         match kind {
             "PING" => self.direct(id, msg("PONG")),
-            "BOARD_SYNC" | "VAULT_SYNC" | "CHAT_MESSAGE" | "WEBRTC_SIGNAL" => {
+            "CHAT_MESSAGE" => {
+                let mut chat = v;
+                if let Some(fields) = chat.as_object_mut() {
+                    fields.remove("local");
+                    fields.remove("edited");
+                    fields.remove("origin");
+                }
+                if role == Role::Ui {
+                    self.peer_send(chat.clone());
+                } else if role == Role::Peer
+                    && let Some((active, peer)) = &self.peer
+                    && *active == id
+                    && let Some(fingerprint) = peer["fingerprint"].as_str()
+                {
+                    chat["origin"] = json!(fingerprint);
+                }
+                self.relay(chat, Some(id));
+            }
+            "BOARD_SYNC" | "VAULT_SYNC" | "WEBRTC_SIGNAL" => {
                 if role == Role::Ui {
                     self.peer_send(v.clone())
                 }
@@ -519,12 +551,14 @@ impl Hub {
             }
             "SNAPSHOT_CREATE" => {
                 let root = self.disk.root.clone();
+                let key = self.identity.as_ref().and_then(|i| i.data_key.clone());
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
                         files::snapshot(
                             &root
                                 .context("No repository folder is currently selected for sync.")?,
+                            key,
                         )
                     })
                     .await
@@ -623,6 +657,17 @@ impl Hub {
                 self.core_addr = Some(addr);
                 if self.diagnostics {
                     self.diagnose()
+                }
+            }
+            Event::Pair(mut info, decision) => {
+                if self.pairing.as_ref().is_none_or(|(_, tx)| tx.is_closed())
+                    && !decision.is_closed()
+                {
+                    let id = Uuid::new_v4();
+                    info["request"] = json!(id);
+                    if self.ui.try_send(info).is_ok() {
+                        self.pairing = Some((id, decision));
+                    }
                 }
             }
             Event::Publish(v) => self.publish(v),
@@ -753,6 +798,7 @@ async fn run(
         let _ = ui.try_send(error("RA_CORE_ADDR must be loopback"));
     }
     let mut h = Hub {
+        pairing: None,
         identity: Some(identity.clone()),
         tx,
         ui,
@@ -785,7 +831,10 @@ async fn run(
         .or_else(|| std::env::var_os("HOME"))
     {
         match block_in_place(|| {
-            Queue::load(PathBuf::from(home).join(".ra-studio-sync-outbox-v2.json"))
+            Queue::load(
+                PathBuf::from(home).join(".ra-studio-sync-outbox-v2.json"),
+                identity.data_key.clone(),
+            )
         }) {
             Ok(q) => h.disk.queue = q,
             Err(e) => h.publish(error(e)),

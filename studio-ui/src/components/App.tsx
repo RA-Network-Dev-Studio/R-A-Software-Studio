@@ -296,7 +296,6 @@ const StudioShell: React.FC = () => {
 
   return (
     <div className="w-screen h-screen bg-studio-canvas studio-ambient-bg text-studio-text flex flex-col overflow-hidden">
-      <VelocityBanner language={language} />
       <TopBar
         engineOnline={studio.engineOnline}
         tailscaleConnected={studio.tailscaleConnected}
@@ -550,8 +549,14 @@ const StudioShell: React.FC = () => {
   );
 };
 
+const MigrationAnnouncement = () => {
+  const { language } = useI18n();
+  return <VelocityBanner language={language} />;
+};
+
 export const App: React.FC = () => (
   <I18nProvider>
     <StudioShell />
+    <MigrationAnnouncement />
   </I18nProvider>
 );

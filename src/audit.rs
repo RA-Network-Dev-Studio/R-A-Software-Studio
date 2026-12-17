@@ -190,7 +190,7 @@ pub fn start(w: &Window, cx: &mut Context<Studio>) {
                                 s.alert("Snapshot".into(), cx)
                             }
                             "scan" => s.start_scan(cx),
-                            "repair" => s.scan_with_repair(true, cx),
+                            "repair" => s.scan_with_repair(true, false, cx),
                             "light-brand" => {
                                 let _ = s.state.store.put(crate::storage::THEME, "light");
                             }
