@@ -264,6 +264,7 @@ impl Studio {
             self.media.call_on_connect = true;
             self.send(json!({"type":"CONNECT_PEER","peerIp":ip,"localDisplayName":self.state.name()}));
         } else {
+            self.media.call_on_connect = true;
             self.state.status = "מחפש מחשבים זמינים ברשת…".into();
             self.send(msg("PEER_LIST_REQUEST"));
         }
@@ -386,6 +387,27 @@ impl Studio {
                 l.own = v["self"].clone();
                 l.peers = v["peers"].as_array().cloned().unwrap_or_default();
                 l.issue = text(&v, "error").into();
+                if self.media.call_on_connect {
+                    match l.peers.as_slice() {
+                        [peer] => {
+                            let ip = text(peer, "tailscaleIp").to_owned();
+                            self.send(json!({
+                                "type": "CONNECT_PEER",
+                                "peerIp": ip,
+                                "localDisplayName": self.state.name()
+                            }));
+                        }
+                        [] => {
+                            self.media.call_on_connect = false;
+                            self.state.status = "לא נמצאו מחשבים זמינים ברשת".into();
+                        }
+                        _ => {
+                            self.media.call_on_connect = false;
+                            self.state.status =
+                                "נמצאו כמה מחשבים. בחר את המחשב הרצוי ברשימה.".into();
+                        }
+                    }
+                }
             }
             "WEBRTC_SIGNAL" if !self.state.locked() => {
                 let peer = text(&l.peer, "tailscaleIp");
