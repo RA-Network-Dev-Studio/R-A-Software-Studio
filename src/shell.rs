@@ -922,7 +922,7 @@ impl Render for Studio {
             })
             .when_some(picker, |s, p| s.child(p))
             .when_some(self.feedback.as_deref(), |s, f| s.child(f.view(window, cx)))
-            .when(!self.state.locked(), |s| s.child(self.page_guide(cx)))
+            .child(self.page_guide(cx))
             .when(self.tour_active && !self.state.locked(), |s| s.child(self.tour_panel(cx)))
     }
 }
