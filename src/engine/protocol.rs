@@ -10,6 +10,31 @@ pub fn msg(kind: &str) -> V {
 pub fn text<'a>(v: &'a V, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
+fn valid_sdp(value: Option<&V>) -> bool {
+    let Some(sdp) = value else { return false };
+    sdp.is_object()
+        && matches!(text(sdp, "type"), "offer" | "answer")
+        && sdp["sdp"].as_str().is_some_and(|body| !body.is_empty() && body.len() <= 65536)
+        && sdp.to_string().len() <= 100000
+}
+
+fn valid_candidate(value: Option<&V>) -> bool {
+    let Some(candidate) = value else { return false };
+    let optional_text = |key: &str, max: usize| {
+        candidate.get(key).is_none_or(|value| {
+            value.is_null() || value.as_str().is_some_and(|s| s.len() <= max)
+        })
+    };
+    candidate.is_object()
+        && candidate["candidate"].as_str().is_some_and(|s| s.len() <= 8192)
+        && optional_text("sdpMid", 256)
+        && optional_text("usernameFragment", 256)
+        && candidate.get("sdpMLineIndex").is_none_or(|value| {
+            value.is_null() || value.as_u64().is_some_and(|n| n <= 65535)
+        })
+        && candidate.to_string().len() <= 10000
+}
+
 pub fn valid(v: &V) -> bool {
     if !v["timestamp"].is_number() {
         return false;
@@ -64,12 +89,14 @@ pub fn valid(v: &V) -> bool {
                 && opt("language", 64)
         }
         "WEBRTC_SIGNAL" => {
-            host && matches!(
-                text(v, "signalType"),
-                "offer" | "answer" | "ice-candidate" | "hangup"
-            ) && matches!(text(v, "mediaKind"), "voice" | "screen")
-                && (v.get("sdp").is_none() || obj("sdp", 100000))
-                && (v.get("candidate").is_none() || obj("candidate", 10000))
+            let signal_shape = match text(v, "signalType") {
+                "offer" | "answer" => valid_sdp(v.get("sdp")) && v.get("candidate").is_none(),
+                "ice-candidate" => valid_candidate(v.get("candidate")) && v.get("sdp").is_none(),
+                "hangup" => v.get("sdp").is_none() && v.get("candidate").is_none(),
+                _ => false,
+            };
+            host && signal_shape
+                && matches!(text(v, "mediaKind"), "voice" | "screen")
                 && v.get("cameraSupported")
                     .is_none_or(|x| v["mediaKind"] == "voice" && x.is_boolean())
                 && v.get("cameraId").is_none_or(|_| {
