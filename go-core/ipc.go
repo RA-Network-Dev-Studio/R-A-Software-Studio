@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -73,6 +74,12 @@ func (h *IPCHub) ClientCount() int {
 }
 
 func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
+	host, _, splitErr := net.SplitHostPort(r.RemoteAddr)
+	remoteIP := net.ParseIP(strings.Trim(host, "[]"))
+	if splitErr != nil || remoteIP == nil || !remoteIP.IsLoopback() {
+		http.Error(w, "loopback IPC only", http.StatusForbidden)
+		return
+	}
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("[ra-core] WS upgrade failed: %v", err)
@@ -121,9 +128,28 @@ func (h *IPCHub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	windowStarted := time.Now()
+	messageCount := 0
+	byteCount := 0
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
+			return
+		}
+		now := time.Now()
+		if now.Sub(windowStarted) >= time.Second {
+			windowStarted = now
+			messageCount = 0
+			byteCount = 0
+		}
+		messageCount++
+		byteCount += len(data)
+		if messageCount > 120 || byteCount > 4*1024*1024 {
+			client.writeMu.Lock()
+			_ = conn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "IPC rate limit exceeded"),
+				time.Now().Add(h.writeWait))
+			client.writeMu.Unlock()
 			return
 		}
 		var cmd InboundCommand
