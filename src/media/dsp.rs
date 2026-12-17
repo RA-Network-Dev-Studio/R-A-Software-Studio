@@ -5,7 +5,7 @@ use std::time::Instant;
 pub const N: usize = 960;
 pub fn encoder() -> Result<Encoder> {
     let mut e = Encoder::new(48000, Channels::Mono, Application::Voip)?;
-    e.set_bitrate(Bitrate::Bits(96000))?
+    e.set_bitrate(Bitrate::Bits(96000))?;
     e.set_signal(opus::Signal::Voice)?;
     e.set_inband_fec(true)?;
     e.set_packet_loss_perc(15)?;
