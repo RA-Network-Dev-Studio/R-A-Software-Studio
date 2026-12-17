@@ -36,7 +36,7 @@ export class WsHub {
   private wss: WebSocketServer | null = null;
 
   private readonly uiClients = new Set<WebSocket>();
-  private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
+  private readonly messageWindows = new WeakMap<WebSocket, { startedAt: number; count: number; bytes: number }>();
   private peerSocket: WebSocket | null = null;
   private connectedPeer: PeerInfo | null = null;
   private readonly outboxPath = path.join(os.homedir(), ".ra-studio-sync-outbox-v2.json");
@@ -255,6 +255,10 @@ export class WsHub {
     }, 5000);
     socket.once("message", (raw) => {
       clearTimeout(authTimeout);
+      if (raw.byteLength > 1024) {
+        this.rejectSocket(socket, "oversized UI authentication frame");
+        return;
+      }
       let auth: { type?: unknown; token?: unknown };
       try {
         auth = JSON.parse(raw.toString()) as { type?: unknown; token?: unknown };
@@ -304,20 +308,24 @@ export class WsHub {
     });
   }
 
-  private isAllowedMessage(socket: WebSocket, value: unknown): value is EngineMessage {
+  private consumeMessageBudget(socket: WebSocket, byteLength: number): boolean {
     const now = Date.now();
-    const windowState = this.messageWindows.get(socket);
+    let windowState = this.messageWindows.get(socket);
     if (!windowState || now - windowState.startedAt >= 1000) {
-      this.messageWindows.set(socket, { startedAt: now, count: 1 });
-    } else {
-      windowState.count += 1;
-      if (windowState.count > 120) {
-        logger.warn("WsHub", "WebSocket message rate limit exceeded.");
-        socket.close(1008, "Message rate limit exceeded");
-        return false;
-      }
+      windowState = { startedAt: now, count: 0, bytes: 0 };
+      this.messageWindows.set(socket, windowState);
     }
+    windowState.count += 1;
+    windowState.bytes += byteLength;
+    if (windowState.count > 120 || windowState.bytes > 64 * 1024 * 1024) {
+      logger.warn("WsHub", "WebSocket message or byte rate limit exceeded.");
+      socket.close(1008, "Message rate limit exceeded");
+      return false;
+    }
+    return true;
+  }
 
+  private isAllowedMessage(socket: WebSocket, value: unknown): value is EngineMessage {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const msg = value as Record<string, unknown>;
     if (typeof msg.type !== "string" || typeof msg.timestamp !== "number" || !Number.isFinite(msg.timestamp)) return false;
@@ -379,6 +387,7 @@ export class WsHub {
   }
 
   private async handleUiMessage(sender: WebSocket, rawText: string): Promise<void> {
+    if (!this.consumeMessageBudget(sender, Buffer.byteLength(rawText, "utf8"))) return;
     let msg: EngineMessage;
     try {
       msg = JSON.parse(rawText) as EngineMessage;
@@ -630,6 +639,7 @@ export class WsHub {
   }
 
   private async handlePeerMessage(rawText: string, sender: WebSocket): Promise<void> {
+    if (!this.consumeMessageBudget(sender, Buffer.byteLength(rawText, "utf8"))) return;
     let msg: EngineMessage;
     try {
       msg = JSON.parse(rawText) as EngineMessage;
