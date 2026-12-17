@@ -25,6 +25,48 @@ interface ScopedFileEvent {
   message: FileSyncMessage;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function jsonWithinLimit(value: unknown, maxBytes: number): boolean {
+  try {
+    const serialized = JSON.stringify(value);
+    return typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") <= maxBytes;
+  } catch {
+    return false;
+  }
+}
+
+function validWebRtcSignal(msg: Record<string, unknown>): boolean {
+  switch (msg.signalType) {
+    case "offer":
+    case "answer": {
+      const sdp = msg.sdp;
+      return isRecord(sdp) && sdp.type === msg.signalType &&
+        typeof sdp.sdp === "string" && sdp.sdp.length > 0 && sdp.sdp.length <= 65536 &&
+        msg.candidate === undefined && jsonWithinLimit(sdp, 100000);
+    }
+    case "ice-candidate": {
+      const candidate = msg.candidate;
+      if (!isRecord(candidate) || typeof candidate.candidate !== "string" ||
+          candidate.candidate.length > 8192 || msg.sdp !== undefined) return false;
+      const optionalText = (key: string, max: number) =>
+        candidate[key] === undefined || candidate[key] === null ||
+        (typeof candidate[key] === "string" && (candidate[key] as string).length <= max);
+      const lineIndex = candidate.sdpMLineIndex;
+      return optionalText("sdpMid", 256) && optionalText("usernameFragment", 256) &&
+        (lineIndex === undefined || lineIndex === null ||
+          (typeof lineIndex === "number" && Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex <= 65535)) &&
+        jsonWithinLimit(candidate, 10000);
+    }
+    case "hangup":
+      return msg.sdp === undefined && msg.candidate === undefined;
+    default:
+      return false;
+  }
+}
+
 export class WsHub {
   private readonly port: number;
   private readonly localUiToken: string;
@@ -370,14 +412,12 @@ export class WsHub {
           (msg.codeSnippet === undefined || bounded(msg.codeSnippet, 20000)) &&
           (msg.language === undefined || bounded(msg.language, 64));
       case "WEBRTC_SIGNAL":
-        return ["offer", "answer", "ice-candidate", "hangup"].includes(String(msg.signalType)) &&
+        return validWebRtcSignal(msg) &&
           ["voice", "screen"].includes(String(msg.mediaKind)) &&
           (msg.cameraSupported === undefined || (msg.mediaKind === "voice" && typeof msg.cameraSupported === "boolean")) &&
           (msg.cameraId === undefined || (msg.mediaKind === "voice" && typeof msg.cameraId === "string" &&
             /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(msg.cameraId))) &&
-          (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
-          (msg.sdp === undefined || (typeof msg.sdp === "object" && JSON.stringify(msg.sdp).length <= 100000)) &&
-          (msg.candidate === undefined || (typeof msg.candidate === "object" && JSON.stringify(msg.candidate).length <= 10000));
+          (msg.senderHost === undefined || bounded(msg.senderHost, 255));
       case "BOARD_SYNC":
         return ["upsert", "delete", "full-sync"].includes(String(msg.action)) &&
           (msg.senderHost === undefined || bounded(msg.senderHost, 255)) &&
@@ -403,7 +443,13 @@ export class WsHub {
       return;
     }
 
-    if (!this.isAllowedMessage(sender, msg)) {
+    let allowed = false;
+    try {
+      allowed = this.isAllowedMessage(sender, msg);
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
       this.sendJson(sender, { type: "ENGINE_ERROR", message: "Invalid or rate-limited message.", timestamp: Date.now() });
       return;
     }
@@ -651,7 +697,13 @@ export class WsHub {
       return;
     }
 
-    if (!this.isAllowedMessage(sender, msg)) {
+    let allowed = false;
+    try {
+      allowed = this.isAllowedMessage(sender, msg);
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
       logger.warn("WsHub", "Dropped invalid or rate-limited message from remote peer.");
       return;
     }
