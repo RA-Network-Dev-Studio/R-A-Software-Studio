@@ -305,6 +305,18 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn processor_keeps_silence_finite() {
+        let mut processor = Processor::new();
+        let mut silence = [0.0; N];
+        let render = [0.0; N];
+        for _ in 0..12 {
+            let voice = processor.run(&mut silence, &render);
+            assert!(voice.is_finite());
+            assert!(silence.iter().all(|sample| sample.is_finite()));
+        }
+    }
+
+    #[test]
     fn delayed_echo_is_attenuated() {
         let mut e = Echo::new();
         let mut prev = [0.; N];
