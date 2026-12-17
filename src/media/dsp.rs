@@ -5,12 +5,12 @@ use std::time::Instant;
 pub const N: usize = 960;
 pub fn encoder() -> Result<Encoder> {
     let mut e = Encoder::new(48000, Channels::Mono, Application::Voip)?;
-    e.set_bitrate(Bitrate::Bits(80000))?;
+    e.set_bitrate(Bitrate::Bits(96000))?
     e.set_signal(opus::Signal::Voice)?;
     e.set_inband_fec(true)?;
-    e.set_packet_loss_perc(12)?;
+    e.set_packet_loss_perc(15)?;
     e.set_dtx(true)?;
-    e.set_complexity(9)?;
+    e.set_complexity(10)?;
     Ok(e)
 }
 pub fn rms(x: &[f32]) -> f32 {
@@ -94,6 +94,10 @@ pub struct Processor {
     echo: Echo,
     denoise: Box<nnnoiseless::DenoiseState<'static>>,
     gain: f32,
+    highpass_input: f32,
+    highpass_output: f32,
+    noise_floor: f32,
+    gate: f32,
 }
 impl Processor {
     pub fn new() -> Self {
@@ -101,10 +105,24 @@ impl Processor {
             echo: Echo::new(),
             denoise: nnnoiseless::DenoiseState::new(),
             gain: 1.,
+            highpass_input: 0.,
+            highpass_output: 0.,
+            noise_floor: 0.001,
+            gate: 1.,
         }
     }
     pub fn run(&mut self, buf: &mut [f32; N], render: &[f32; N]) -> f32 {
         self.echo.remove(buf, render);
+
+        // Remove DC and low-frequency handling noise before neural suppression.
+        for sample in buf.iter_mut() {
+            let input = *sample;
+            let filtered = input - self.highpass_input + 0.995 * self.highpass_output;
+            self.highpass_input = input;
+            self.highpass_output = filtered;
+            *sample = filtered;
+        }
+
         let mut voice = 0f32;
         for frame in buf.as_chunks_mut::<480>().0 {
             let mut raw = [0.; 480];
@@ -116,6 +134,23 @@ impl Processor {
                 *x /= 32768.;
             }
         }
+
+        let raw_level = rms(buf);
+        if voice < 0.30 && raw_level < 0.04 {
+            self.noise_floor += (raw_level.min(0.02) - self.noise_floor) * 0.025;
+        }
+        let threshold = (self.noise_floor * 1.8).max(0.00035);
+        let target_gate = if voice > 0.35 || raw_level > threshold * 3.0 {
+            1.0
+        } else {
+            0.16
+        };
+        let gate_rate = if target_gate < self.gate { 0.16 } else { 0.45 };
+        for sample in buf.iter_mut() {
+            self.gate += (target_gate - self.gate) * gate_rate;
+            *sample *= self.gate;
+        }
+
         let level = rms(buf);
         let target = if level > 0.003 && voice > 0.35 {
             (0.10 / level).clamp(0.25, 4.)
