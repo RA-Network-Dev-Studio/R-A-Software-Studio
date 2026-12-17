@@ -43,6 +43,31 @@ const { AuthVaultService } = require("../dist-electron/authVault.js");
     const newPassword = await auth.login("New-Correct-2026!", false);
     assert.equal(newPassword.success, true);
 
+    const oversizedPassword = await auth.login("x".repeat(2048), false);
+    assert.equal(oversizedPassword.success, false);
+    assert.equal(oversizedPassword.error, "INVALID_INPUT");
+
+    const invalidImage = await auth.updateProfile({
+      avatarDataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+    });
+    assert.equal(invalidImage.success, false);
+    assert.equal(invalidImage.error, "INVALID_IMAGE");
+
+    const profilePath = path.join(userData, "security", "profile.rastudio");
+    const originalProfile = await fs.readFile(profilePath);
+    const malformedKdf = JSON.parse(originalProfile.toString("utf8"));
+    malformedKdf.kdf.N = 32768;
+    malformedKdf.kdf.r = 16;
+    malformedKdf.kdf.p = 4;
+    await fs.writeFile(profilePath, JSON.stringify(malformedKdf), "utf8");
+    await auth.lockAndSignOut();
+    const rejectedKdf = await auth.login("New-Correct-2026!", false);
+    assert.equal(rejectedKdf.success, false);
+    assert.equal(rejectedKdf.error, "NO_VAULT");
+    await fs.writeFile(profilePath, originalProfile);
+    const restoredProfile = await auth.login("New-Correct-2026!", false);
+    assert.equal(restoredProfile.success, true);
+
     const deleted = await auth.deleteProfile("New-Correct-2026!");
     assert.equal(deleted.success, true);
     assert.equal((await auth.getStatus()).hasVault, false);
