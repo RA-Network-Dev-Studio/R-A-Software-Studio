@@ -1,7 +1,7 @@
 use crate::{
     account::Field,
     screens::group,
-    shell::Studio,
+    shell::{Page, Studio},
     storage::{BOARD, Column, TOUR},
     ui::*,
 };
@@ -32,10 +32,76 @@ impl Studio {
             .then(std::time::Instant::now);
     }
     pub fn finish_welcome(&mut self) {
+        self.welcome = None;
+        self.tour_active = true;
+        self.tour_step = 0;
+        self.navigate(Page::Board);
+    }
+    pub fn finish_tour(&mut self) {
         if let Err(e) = self.state.store.put(TOUR, "1") {
             self.state.status = e.to_string();
         }
-        self.welcome = None;
+        self.tour_active = false;
+        self.tour_step = 0;
+    }
+    pub fn next_tour(&mut self) {
+        const STEPS: [Page; 9] = [
+            Page::Board, Page::Sync, Page::Voice, Page::Vault, Page::Timeline,
+            Page::Tools, Page::Settings, Page::Diagnostics, Page::Security,
+        ];
+        if self.tour_step + 1 >= STEPS.len() {
+            self.finish_tour();
+            return;
+        }
+        self.tour_step += 1;
+        self.navigate(STEPS[self.tour_step]);
+    }
+    pub fn page_guide(&self, cx: &Context<Self>) -> Div {
+        let en = crate::locale::english();
+        let (heading, intro, steps) = match self.page {
+            Page::Board => ("לוח העבודה", "ניהול משימות, פתקים וקטעי קוד במקום אחד.", ["לחץ על כרטיס חדש.", "הזן כותרת ותוכן ובחר עמודה.", "שמור את הכרטיס והעבר אותו בין העמודות.", "השתמש בצ׳אט המהיר לשיתוף הודעות."]),
+            Page::Sync => ("סנכרון קוד חי", "מעקב אחר שינויים בתיקיית פרויקט וסנכרון מול מחשב צוות מחובר.", ["בחר תיקייה מקומית של הפרויקט.", "התחבר למחשב השני דרך רשימת המכשירים.", "השאר את הסטודיו פתוח בזמן העבודה.", "בדוק פעילות והתנגשויות ושמור תמונת מצב."]),
+            Page::Voice => ("קול ושיתוף מסך", "שיחות קול ישירות ושיתוף מסך עם מחשב צוות מחובר.", ["ודא ששני המחשבים מחוברים ל־Tailscale.", "בחר את המחשב השני ולחץ חיבור.", "לאחר שהחיבור פעיל, לחץ התחלת שיחת קול.", "בחר מיקרופון ורמקולים; אפשר להשתיק או לשתף מסך."]),
+            Page::Vault => ("כספת קוד ופקודות", "שמירת קטעי קוד, פקודות ותבניות לשימוש חוזר ולשיתוף.", ["לחץ על פריט חדש.", "הזן כותרת ותוכן.", "בחר סוג ושפה ושמור.", "חפש, סנן, העתק או מחק פריטים."]),
+            Page::Timeline => ("ציר זמן וגרסאות", "רישום תמונות מצב של תיקיית הפרויקט.", ["בחר תיקייה במסך סנכרון.", "לחץ על יצירת תמונת מצב.", "הוסף הערה שמסבירה מה נשמר.", "חפש גרסה קודמת ופתח את מיקומה."]),
+            Page::Tools => ("כלים למפתחים", "כלי עזר מקומיים לעיצוב JSON, יצירת סיסמאות והמרות.", ["בחר את סוג הכלי בכרטיסיות.", "הזן טקסט או נתונים.", "הפעל עיצוב, פענוח או יצירה.", "העתק את התוצאה ובדוק אותה לפני שימוש."]),
+            Page::Settings => ("הגדרות", "התאמת השפה, ההתראות, הפרופיל, הרשת והביצועים.", ["בחר קטגוריה בתפריט ההגדרות.", "עדכן העדפות ושמור אם נדרש.", "בדוק את מצב Tailscale תחת רשת.", "חזור למסך העבודה להמשך."]),
+            Page::Diagnostics => ("יומן פעילות ואבחון", "מעקב אחר אירועי מערכת, חיבורים ותקלות.", ["פתח את יומן הפעילות.", "רענן את מצב החיבור אם חסרים נתונים.", "בדוק הודעות שגיאה וחותמות זמן.", "העתק פרטים רלוונטיים בעת דיווח על תקלה."]),
+            Page::Security => ("מרכז אבטחה", "בדיקות אבטחה מקומיות והצגת ממצאים.", ["הפעל סריקת אבטחה.", "המתן לסיום כל הבדיקות.", "בדוק ממצאים המסומנים לבדיקה.", "אל תאשר תיקון שאינך מבין."]),
+            _ => ("מדריך", "עזרה לשימוש באפליקציה.", ["נווט למסך הרצוי.", "בדוק את הפעולות הזמינות.", "שמור שינויים.", "חזור לכאן בכל עת."]),
+        };
+        let heading = if en { match self.page { Page::Board=>"Workspace board",Page::Sync=>"Live code sync",Page::Voice=>"Voice and screen sharing",Page::Vault=>"Code vault",Page::Timeline=>"Timeline and versions",Page::Tools=>"Developer tools",Page::Settings=>"Settings",Page::Diagnostics=>"Activity and diagnostics",Page::Security=>"Security center",_=>"Guide" } } else { heading };
+        let intro = if en { match self.page { Page::Board=>"Manage tasks, notes and code snippets in one place.",Page::Sync=>"Monitor a project folder and sync with a connected team computer.",Page::Voice=>"Direct voice calls and screen sharing with a connected computer.",Page::Vault=>"Save reusable code snippets, commands and templates.",Page::Timeline=>"Save project snapshots so you can revisit known states.",Page::Tools=>"Local utilities for JSON, passwords and data conversion.",Page::Settings=>"Configure language, notifications, profile, network and performance.",Page::Diagnostics=>"Inspect system events, connections and errors.",Page::Security=>"Run local security checks and review findings.",_=>"Help for this page." } } else { intro };
+        let panel = col().w(px(330.)).p(px(14.)).gap(px(8.)).rounded(px(12.)).border_1().border_color(paint(BLUE)).bg(paint(PANEL))
+            .child(bold(heading, 14., TEXT))
+            .child(label(intro, 12., MUTED).whitespace_normal())
+            .children(steps.iter().enumerate().map(|(i, step)| row().gap(px(7.)).items_start().child(mono(format!("{}.",i+1),11.,BLUE)).child(label(if en { match (self.page,i) { (Page::Board,0)=>"Select New Card.",(Page::Board,1)=>"Enter a title and content, then choose a column.",(Page::Board,2)=>"Save the card and move it between columns.",(Page::Board,3)=>"Use Quick Chat to share messages.",(Page::Sync,0)=>"Choose a local project folder.",(Page::Sync,1)=>"Connect to the second computer.",(Page::Sync,2)=>"Keep the app open while working.",(Page::Sync,3)=>"Review activity and conflicts; save a snapshot.",(Page::Voice,0)=>"Make sure both computers are on Tailscale.",(Page::Voice,1)=>"Select the other computer and connect.",(Page::Voice,2)=>"Start a voice call after connecting.",(Page::Voice,3)=>"Choose audio devices, mute or share your screen.",(Page::Vault,0)=>"Select New Item.",(Page::Vault,1)=>"Enter a title and content.",(Page::Vault,2)=>"Choose a type and language, then save.",(Page::Vault,3)=>"Search, filter, copy or delete items.",(Page::Timeline,0)=>"Choose a folder on Live Sync first.",(Page::Timeline,1)=>"Create a snapshot.",(Page::Timeline,2)=>"Add a note explaining the snapshot.",(Page::Timeline,3)=>"Find a saved version and open its location.",(Page::Tools,0)=>"Choose a tool tab.",(Page::Tools,1)=>"Enter text or data.",(Page::Tools,2)=>"Run formatting, decoding or generation.",(Page::Tools,3)=>"Copy the result and review it before use.",(Page::Settings,0)=>"Choose a settings category.",(Page::Settings,1)=>"Update your preferences.",(Page::Settings,2)=>"Check Tailscale under Network.",(Page::Settings,3)=>"Return to the workspace.",(Page::Diagnostics,0)=>"Open the activity log.",(Page::Diagnostics,1)=>"Refresh the connection status.",(Page::Diagnostics,2)=>"Review errors and timestamps.",(Page::Diagnostics,3)=>"Copy relevant details when reporting a problem.",(Page::Security,0)=>"Start a security scan.",(Page::Security,1)=>"Wait for all checks to finish.",(Page::Security,2)=>"Review findings marked for attention.",_=>"Do not approve a repair you do not understand."} } else { *step }, 11., MUTED).whitespace_normal())));
+        let toggle = self.action("page-guide-toggle", if self.guide_open { if en {"Close guide"} else {"סגור מדריך"} } else if en {"Page guide"} else {"מדריך המסך"}, cx, |s,_| s.guide_open = !s.guide_open);
+        col().absolute().bottom(px(14.)).left(px(14.)).items_start().gap(px(8.)).when(self.guide_open,|d|d.child(panel)).child(toggle)
+    }
+    pub fn tour_panel(&self, cx: &Context<Self>) -> Div {
+        const STEPS: [(Page, &str, &str, &str); 9] = [
+            (Page::Board,"לוח העבודה","צור כרטיס אמיתי: פתח «כרטיס חדש», מלא כותרת ותוכן, בחר עמודה ושמור.","בצע את הפעולה במסך ואז לחץ הבא."),
+            (Page::Sync,"סנכרון קוד חי","בחר תיקיית פרויקט מקומית, התחבר לעמית ובדוק את פעילות הקבצים.","אם אין מחשב שני זמין, אפשר להמשיך."),
+            (Page::Voice,"שיחות ושיתוף מסך","בחר מחשב שני, התחבר, ואז פתח שיחת קול ובדוק מיקרופון ורמקולים.","השיחה דורשת מחשב נוסף מחובר ל־Tailscale."),
+            (Page::Vault,"כספת קוד","צור פריט חדש, בחר סוג ושפה, שמור והעתק אותו.","אל תשמור סיסמאות או מפתחות סודיים בכספת משותפת."),
+            (Page::Timeline,"ציר זמן","צור תמונת מצב לתיקייה שנבחרה והוסף לה הערה.","אפשר לדלג אם עדיין לא בחרת תיקייה."),
+            (Page::Tools,"כלים למפתחים","נסה לעצב JSON או ליצור סיסמה ובדוק את התוצאה.","הכלים פועלים מקומית במחשב."),
+            (Page::Settings,"הגדרות","עבור בין הקטגוריות ובדוק שפה, התראות והגדרות רשת.","אין צורך לשנות הגדרה כדי להשלים את הסיור."),
+            (Page::Diagnostics,"אבחון","פתח את יומן הפעילות ורענן את מצב המערכת.","השתמש במסך זה כשצריך לאתר תקלה."),
+            (Page::Security,"מרכז אבטחה","הפעל סריקה, המתן לסיום ועבור על הממצאים.","אל תאשר תיקון לפני שהבנת את משמעותו."),
+        ];
+        let (page,title,description,hint)=STEPS[self.tour_step.min(STEPS.len()-1)];
+        let en=crate::locale::english();
+        let title=if en { ["Workspace board","Live code sync","Voice and screen sharing","Code vault","Timeline","Developer tools","Settings","Diagnostics","Security center"][self.tour_step.min(8)] } else { title };
+        let description=if en { ["Create a real card: open New Card, enter a title and content, choose a column and save.","Choose a local project folder, connect to a peer and review file activity.","Select the second computer, connect, then start a voice call and check your audio devices.","Create a new item, choose its type and language, save it and copy it.","Create a snapshot of the selected folder and add a note.","Try formatting JSON or generating a password.","Explore the categories and review language, notifications and network settings.","Open the activity log and refresh system status.","Run a scan, wait for it to finish and review the findings."][self.tour_step.min(8)] } else { description };
+        let hint=if en { ["Perform the action on this page, then select Next.","If a second computer is unavailable, you can continue.","Calling requires another computer connected to Tailscale.","Do not store passwords or private keys in a shared vault.","You can skip this if no folder is selected yet.","These tools run locally on this computer.","You do not need to change a setting to complete the tour.","Use this page when diagnosing a problem.","Do not approve a repair before understanding it."][self.tour_step.min(8)] } else { hint };
+        panel().absolute().top(px(62.)).right(px(18.)).w(px(370.)).max_w(relative(0.9)).p(px(16.)).gap(px(10.)).border_color(paint(BLUE)).shadow_lg()
+            .child(row().justify_between().child(bold(if en {format!("Guided tour · {} / 9",self.tour_step+1)} else {format!("סיור מודרך · {} מתוך 9",self.tour_step+1)},12.,BLUE)).child(self.action("tour-skip",if en {"Skip"} else {"דלג"},cx,|s,_|s.finish_tour())))
+            .child(bold(title,15.,TEXT))
+            .child(label(description,12.,MUTED).whitespace_normal())
+            .child(label(hint,11.,SUBTLE).whitespace_normal())
+            .child(row().justify_end().child(self.action("tour-next",if self.tour_step==8 {if en {"Finish"} else {"סיום"} } else if en {"Next"} else {"הבא"},cx,|s,_|s.next_tour())))
     }
     pub fn welcome_panel(&self, cx: &Context<Self>) -> Div {
         let en = crate::locale::english();
