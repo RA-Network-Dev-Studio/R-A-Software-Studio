@@ -13,6 +13,14 @@ use std::{
 };
 use uuid::Uuid;
 const MAX: u64 = 15 * 1024 * 1024;
+const MAX_SNAPSHOT_FILES: usize = 100_000;
+const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+pub(crate) fn snapshot_budget(files: usize, total: u64, next: u64) -> bool {
+    files < MAX_SNAPSHOT_FILES
+        && next <= MAX_SNAPSHOT_BYTES
+        && total.checked_add(next).is_some_and(|sum| sum <= MAX_SNAPSHOT_BYTES)
+}
 fn ignored(name: &str, core: bool) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(name.as_str(), ".git" | "node_modules" | "dist" | ".next")
@@ -402,7 +410,10 @@ pub fn metadata(root: &Path, rel: &str, action: &str) -> Result<V> {
     Ok(m)
 }
 pub fn snapshot(root: &Path) -> Result<V> {
-    ensure!(root.is_dir(), "missing folder");
+    ensure!(
+        root.is_dir() && !link(&fs::symlink_metadata(root)?),
+        "missing or unsafe folder"
+    );
     let out = root.join(".studio-snapshots");
     fs::create_dir_all(&out)?;
     ensure!(!link(&fs::symlink_metadata(&out)?), "unsafe destination");
@@ -434,6 +445,8 @@ pub fn snapshot(root: &Path) -> Result<V> {
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(6));
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
     for e in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -451,8 +464,20 @@ pub fn snapshot(root: &Path) -> Result<V> {
         if e.file_type().is_dir() {
             zip.add_directory(rel, opts)?
         } else if e.file_type().is_file() {
+            let size = e.metadata()?.len();
+            ensure!(
+                snapshot_budget(file_count, total_bytes, size),
+                "snapshot exceeds file-count or total-size limit"
+            );
+            file_count += 1;
+            total_bytes += size;
             zip.start_file(rel, opts)?;
-            std::io::copy(&mut fs::File::open(e.path())?, &mut zip)?;
+            let mut input = fs::File::open(e.path())?;
+            ensure!(
+                input.metadata()?.len() == size,
+                "file changed before snapshot read"
+            );
+            std::io::copy(&mut input, &mut zip)?;
         }
     }
     let archive = zip.finish()?.into_inner().finish()?;
