@@ -128,6 +128,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_trailing_bytes_after_authenticated_end() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let source = d.path().join("archive");
+        let dest = d.path().join("out.zip");
+        let mut writer = Writer::new(File::create(&source)?)?;
+        writer.write_all(b"valid archive payload")?;
+        drop(writer.finish()?);
+        use std::fs::OpenOptions;
+        OpenOptions::new().append(true).open(&source)?.write_all(b"tail")?;
+        assert!(export(&source, &dest).is_err());
+        assert!(!dest.exists());
+        Ok(())
+    }
+
+    #[test]
     fn authenticated_end() -> Result<()> {
         let d = tempfile::tempdir()?;
         let f = d.path().join("a");
