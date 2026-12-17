@@ -105,7 +105,8 @@ pub fn export(src: &Path, dst: &Path) -> Result<()> {
             .decrypt_in_place(Nonce::from_slice(&nonce(i)), PURPOSE, &mut *b)
             .map_err(|_| anyhow::anyhow!("invalid archive"))?;
         if b.is_empty() {
-            ensure!(f.read(&mut [0])? == 0, "trailing bytes");
+            let mut trailing = [0u8; 1];
+            ensure!(f.read(&mut trailing)? == 0, "trailing bytes");
             t.as_file().sync_all()?;
             t.persist_noclobber(dst)?;
             return Ok(());
