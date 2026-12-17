@@ -1,6 +1,6 @@
 use crate::storage::{Card, Snippet};
 use serde_json::{Value as V, json};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -103,18 +103,50 @@ pub fn valid(v: &V) -> bool {
         _ => false,
     }
 }
-pub struct Limit(Instant, u32);
+const MAX_MESSAGES_PER_SECOND: u32 = 120;
+const MAX_BYTES_PER_SECOND: u64 = 64 * 1024 * 1024;
+
+pub struct Limit {
+    window: Instant,
+    messages: u32,
+    bytes: u64,
+}
 impl Default for Limit {
     fn default() -> Self {
-        Self(Instant::now(), 0)
+        Self {
+            window: Instant::now(),
+            messages: 0,
+            bytes: 0,
+        }
     }
 }
 impl Limit {
-    pub fn accept(&mut self) -> bool {
-        if self.0.elapsed().as_secs() > 0 {
-            *self = Self::default()
+    pub fn accept(&mut self, bytes: usize) -> bool {
+        if self.window.elapsed() >= Duration::from_secs(1) {
+            *self = Self::default();
         }
-        self.1 += 1;
-        self.1 <= 120
+        self.messages = self.messages.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes as u64);
+        self.messages <= MAX_MESSAGES_PER_SECOND && self.bytes <= MAX_BYTES_PER_SECOND
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn limit_caps_message_rate_and_bytes() {
+        let mut limit = Limit::default();
+        assert!(limit.accept(16 * 1024 * 1024));
+        assert!(limit.accept(16 * 1024 * 1024));
+        assert!(limit.accept(16 * 1024 * 1024));
+        assert!(!limit.accept(17 * 1024 * 1024));
+
+        let mut count_limit = Limit::default();
+        for _ in 0..MAX_MESSAGES_PER_SECOND {
+            assert!(count_limit.accept(1));
+        }
+        assert!(!count_limit.accept(1));
     }
 }
