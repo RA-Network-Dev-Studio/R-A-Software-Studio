@@ -50,6 +50,7 @@ enum Event {
 pub struct Media {
     pub voice: bool,
     pub muted: bool,
+    pub call_on_connect: bool,
     pub playing: bool,
     pub started: i64,
     ctl: Controls,
