@@ -592,6 +592,7 @@ export class AuthVaultService {
       let movedOriginal = false;
       try {
         if (fs.existsSync(vaultPath)) {
+          await readBoundedRegularFile(vaultPath, MAX_VAULT_FILE_BYTES);
           backupPath = `${vaultPath}.backup-${new Date().toISOString().replace(/[:.]/g, "-")}`;
           await fsp.copyFile(vaultPath, backupPath, fs.constants.COPYFILE_EXCL);
           await fsp.rename(vaultPath, `${vaultPath}.pre-import.tmp`);
