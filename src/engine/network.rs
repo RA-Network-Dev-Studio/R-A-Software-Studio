@@ -311,13 +311,13 @@ async fn session(
                 },
                 input=sock.recv()=>match input{
                 Some(Ok(Message::Binary(b))) if secure.is_some()=>{
-        if !rate.accept(){break}
+        if !rate.accept(b.len()){break}
         let Some(t)=secure.as_mut()else{break};
         let Ok(m)=channel::decode(t,&b)else{break};
         if s.tx.send(Event::Frame(id,m)).await.is_err(){break}continue
         },
         Some(Ok(Message::Text(b))) if secure.is_none()=>{
-                if !rate.accept(){let _=sock.send(policy()).await;break}
+                if !rate.accept(b.len()){let _=sock.send(policy()).await;break}
                 match serde_json::from_str::<V>(&b){Ok(m)=>{if s.tx.send(Event::Frame(id,m)).await.is_err(){break}continue},Err(_)if role==Role::Ui=>Message::Text(error("Malformed JSON payload received from UI.").to_string().into()),_=>continue}
                 },
                 Some(Ok(Message::Pong(_)))=>{pong=Instant::now();
@@ -427,12 +427,12 @@ pub async fn dial(
                        _=tick.tick()=>{if last.elapsed()>ms(60000){break}probe=Some(Instant::now());Out::Ping(Default::default())},
                        incoming=sock.next()=>match incoming{
                        Some(Ok(Out::Binary(b))) if secure.is_some()=>{
-        if !rate.accept(){break}
+        if !rate.accept(b.len()){break}
         let Some(t)=secure.as_mut()else{break};
         let Ok(m)=channel::decode(t,&b)else{break};
         if tx.send(Event::Frame(id,m)).await.is_err(){break}continue
         },
-        Some(Ok(Out::Text(b))) if secure.is_none()=>{if !rate.accept(){break}
+        Some(Ok(Out::Text(b))) if secure.is_none()=>{if !rate.accept(b.len()){break}
                 if let Ok(m)=serde_json::from_str(&b)&&tx.send(Event::Frame(id,m)).await.is_err(){break}continue},
                        Some(Ok(Out::Ping(b)))=>Out::Pong(b),
                        Some(Ok(Out::Pong(_)))=>{last=Instant::now();
