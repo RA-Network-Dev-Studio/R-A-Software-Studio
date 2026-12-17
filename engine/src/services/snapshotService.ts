@@ -16,6 +16,56 @@ export const IGNORED_DIRECTORY_NAMES = new Set([
   SNAPSHOT_DIR_NAME,
 ]);
 
+const MAX_SNAPSHOT_ENTRIES = 100000;
+const MAX_SNAPSHOT_FILE_BYTES = 512 * 1024 * 1024;
+const MAX_SNAPSHOT_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+
+export function snapshotBudgetAllows(entries: number, totalBytes: number, nextBytes: number): boolean {
+  return Number.isSafeInteger(entries) && entries >= 0 && entries < MAX_SNAPSHOT_ENTRIES &&
+    Number.isSafeInteger(totalBytes) && totalBytes >= 0 &&
+    Number.isSafeInteger(nextBytes) && nextBytes >= 0 &&
+    nextBytes <= MAX_SNAPSHOT_FILE_BYTES &&
+    totalBytes + nextBytes <= MAX_SNAPSHOT_TOTAL_BYTES;
+}
+
+interface SnapshotEntry {
+  sourcePath: string;
+  archivePath: string;
+  sizeBytes: number;
+}
+
+async function collectSnapshotEntries(root: string): Promise<SnapshotEntry[]> {
+  const entries: SnapshotEntry[] = [];
+  let totalBytes = 0;
+
+  const walk = async (directory: string): Promise<void> => {
+    const children = await fsp.readdir(directory, { withFileTypes: true });
+    for (const child of children) {
+      if (IGNORED_DIRECTORY_NAMES.has(child.name) || child.name === ".DS_Store" || child.name === "Thumbs.db") continue;
+      const sourcePath = path.join(directory, child.name);
+      const stat = await fsp.lstat(sourcePath);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        if (entries.length >= MAX_SNAPSHOT_ENTRIES) throw new Error("Snapshot contains too many entries.");
+        await walk(sourcePath);
+      } else if (stat.isFile()) {
+        if (!snapshotBudgetAllows(entries.length, totalBytes, stat.size)) {
+          throw new Error("Snapshot exceeds the file-count or uncompressed-size limit.");
+        }
+        totalBytes += stat.size;
+        entries.push({
+          sourcePath,
+          archivePath: path.relative(root, sourcePath).split(path.sep).join("/"),
+          sizeBytes: stat.size,
+        });
+      }
+    }
+  };
+
+  await walk(root);
+  return entries;
+}
+
 const SNAPSHOT_IGNORES = [
   ...Array.from(IGNORED_DIRECTORY_NAMES, (directory) => `**/${directory}/**`),
   "**/.git", // Git worktrees use a file rather than a directory.
@@ -43,13 +93,18 @@ function buildTimestamp(): string {
 export class SnapshotService {
   public async createSnapshot(sourceFolder: string): Promise<SnapshotOutput> {
     try {
-      const stat = await fsp.stat(sourceFolder);
-      if (!stat.isDirectory()) {
-        return { success: false, error: "Selected path is not a directory." };
+      const root = path.resolve(sourceFolder);
+      const stat = await fsp.lstat(root);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) {
+        return { success: false, error: "Selected path is not a regular directory." };
       }
+      const snapshotEntries = await collectSnapshotEntries(root);
 
-      const snapshotsDir = path.join(sourceFolder, SNAPSHOT_DIR_NAME);
+      const snapshotsDir = path.join(root, SNAPSHOT_DIR_NAME);
       await fsp.mkdir(snapshotsDir, { recursive: true });
+      if ((await fsp.lstat(snapshotsDir)).isSymbolicLink()) {
+        throw new Error("Snapshot destination cannot be a symbolic link.");
+      }
 
       const folderSlug = path
         .basename(sourceFolder)
@@ -67,12 +122,13 @@ export class SnapshotService {
         const writing = pipeline(archive, output);
         try {
           archive.on("warning", (error) => archive.destroy(error));
-          archive.glob("**/*", {
-            cwd: sourceFolder,
-            dot: true,
-            nocase: process.platform === "win32",
-            ignore: SNAPSHOT_IGNORES,
-          });
+          for (const entry of snapshotEntries) {
+            const current = await fsp.lstat(entry.sourcePath);
+            if (current.isSymbolicLink() || !current.isFile() || current.size !== entry.sizeBytes) {
+              throw new Error(`Snapshot source changed during collection: ${entry.archivePath}`);
+            }
+            archive.file(entry.sourcePath, { name: entry.archivePath });
+          }
           await Promise.all([writing, archive.finalize()]);
         } catch (error) {
           archive.destroy();
