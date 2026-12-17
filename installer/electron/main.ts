@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, IpcMainEvent, IpcMainInvokeEvent, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, IpcMainEvent, IpcMainInvokeEvent, session, shell } from "electron";
 import path from "path";
 import { pathToFileURL } from "url";
 import { checkTailscaleStatus } from "./tailscaleCheck";
@@ -66,6 +66,39 @@ function isInstallOptions(value: unknown): value is InstallOptions {
   const target = path.resolve(options.targetDir);
   return target !== path.parse(target).root &&
     typeof options.createDesktopShortcut === "boolean" && typeof options.launchOnStartup === "boolean";
+}
+
+function installContentSecurityPolicy(): void {
+  const devSocket = DEV_SERVER_URL ? new URL(DEV_SERVER_URL).origin.replace(/^http/, "ws") : "";
+  const scriptPolicy = DEV_SERVER_URL ? "'self' 'unsafe-eval'" : "'self'";
+  const policy = [
+    "default-src 'self'",
+    `script-src ${scriptPolicy}`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "worker-src 'self' blob:",
+    `connect-src 'self' ${devSocket}`.trim(),
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-src 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join("; ");
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.resourceType !== "mainFrame" || !isInstallerUrl(details.url)) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
+    callback({
+      responseHeaders: {
+        ...(details.responseHeaders ?? {}),
+        "Content-Security-Policy": [policy],
+      },
+    });
+  });
 }
 
 function createInstallerWindow(): void {
@@ -162,6 +195,7 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
+  installContentSecurityPolicy();
   registerIpc();
   createInstallerWindow();
 });
