@@ -3,6 +3,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, sess
 import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
+import { fileURLToPath } from "url";
 import crypto from "crypto";
 import { AuthVaultService } from "./authVault";
 import { DesktopNotificationPayload, DesktopNotificationWindow } from "./notificationWindow";
@@ -42,21 +43,70 @@ const sidecar = new EngineSidecar();
 const authVault = new AuthVaultService();
 const engineLocalToken = crypto.randomBytes(32).toString("hex");
 
-function isTrustedIpcSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
-  const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame) return false;
-
+function isAllowedRendererUrl(value: string, allowAuxiliaryPages: boolean): boolean {
   try {
-    const senderUrl = new URL(frame.url);
-    if (DEV_SERVER_URL) {
-      return senderUrl.origin === new URL(DEV_SERVER_URL).origin;
-    }
-    if (senderUrl.protocol !== "file:") return false;
-    const fileName = path.basename(decodeURIComponent(senderUrl.pathname)).toLowerCase();
-    return ["index.html", "tray.html", "notification.html"].includes(fileName);
+    const target = new URL(value);
+    if (DEV_SERVER_URL) return target.origin === new URL(DEV_SERVER_URL).origin;
+    if (target.protocol !== "file:") return false;
+    const actual = path.resolve(fileURLToPath(target));
+    const allowed = [
+      path.resolve(path.join(DIST_DIR, "index.html")),
+      ...(allowAuxiliaryPages
+        ? [path.resolve(path.join(DIST_DIR, "tray.html")), path.resolve(path.join(DIST_DIR, "notification.html"))]
+        : []),
+    ];
+    return allowed.some((candidate) => process.platform === "win32"
+      ? candidate.toLowerCase() === actual.toLowerCase()
+      : candidate === actual);
   } catch {
     return false;
   }
+}
+
+function isTrustedIpcSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return !!frame && frame === event.sender.mainFrame && isAllowedRendererUrl(frame.url, true);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isBoundedString(value: unknown, max: number, allowEmpty = true): value is string {
+  return typeof value === "string" && value.length <= max && (allowEmpty || value.length > 0);
+}
+
+function isNotificationPayload(value: unknown): value is DesktopNotificationPayload {
+  if (!isRecord(value)) return false;
+  return isBoundedString(value.id, 128, false) &&
+    isBoundedString(value.title, 160, false) &&
+    (value.detail === undefined || isBoundedString(value.detail, 2000)) &&
+    (value.variant === undefined || ["info", "success", "error"].includes(String(value.variant))) &&
+    ["bottom-right", "bottom-left", "top-right", "top-left"].includes(String(value.position)) &&
+    ["cyan", "electric", "emerald", "amber"].includes(String(value.accentColor)) &&
+    ["tactile-pulse", "cyber-chime", "minimal-soft", "mute"].includes(String(value.soundPreset)) &&
+    ["he", "en"].includes(String(value.language)) &&
+    (value.durationMs === undefined || (typeof value.durationMs === "number" &&
+      Number.isFinite(value.durationMs) && value.durationMs >= 1000 && value.durationMs <= 30000));
+}
+
+function isTraySyncPayload(value: unknown): value is TraySyncPayload {
+  if (!isRecord(value)) return false;
+  const optionalText = (key: string, max: number) =>
+    value[key] === null || isBoundedString(value[key], max);
+  return typeof value.tailscaleConnected === "boolean" &&
+    typeof value.engineOnline === "boolean" &&
+    isBoundedString(value.selfHost, 255) &&
+    isBoundedString(value.displayName, 80) &&
+    ["he", "en"].includes(String(value.language)) &&
+    ["dark", "system", "light"].includes(String(value.themeMode)) &&
+    isBoundedString(value.selfIp, 64) &&
+    optionalText("connectedPeerHost", 255) &&
+    optionalText("connectedPeerIp", 64) &&
+    typeof value.micMuted === "boolean" &&
+    typeof value.voiceActive === "boolean" &&
+    optionalText("watchedFolder", 4096) &&
+    optionalText("lastSnapshotName", 255);
 }
 
 function secureHandle(
@@ -106,10 +156,10 @@ function createMainWindow(): void {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
-    const allowed = DEV_SERVER_URL
-      ? targetUrl.startsWith(new URL(DEV_SERVER_URL).origin)
-      : targetUrl.startsWith("file://");
-    if (!allowed) event.preventDefault();
+    if (!isAllowedRendererUrl(targetUrl, false)) event.preventDefault();
+  });
+  mainWindow.webContents.on("will-redirect", (event, targetUrl) => {
+    if (!isAllowedRendererUrl(targetUrl, false)) event.preventDefault();
   });
 
   if (DEV_SERVER_URL) {
@@ -218,9 +268,9 @@ function registerIpcHandlers(): void {
     return { dataUrl: `data:${mime};base64,${data.toString("base64")}` };
   });
 
-  secureHandle("shell:show-in-folder", (_event, targetPath: string) => {
-    if (typeof targetPath === "string" && targetPath.trim()) {
-      shell.showItemInFolder(targetPath);
+  secureHandle("shell:show-in-folder", (_event, targetPath: unknown) => {
+    if (isBoundedString(targetPath, 32768, false) && !targetPath.includes("\0") && fs.existsSync(targetPath)) {
+      shell.showItemInFolder(path.resolve(targetPath));
       return true;
     }
     return false;
@@ -248,8 +298,8 @@ function registerIpcHandlers(): void {
   });
 
   // External Desktop Floating Overlay Notifications IPC
-  secureOn("notify:push", (_event, payload: DesktopNotificationPayload) => {
-    desktopNotifications?.push(payload);
+  secureOn("notify:push", (_event, payload: unknown) => {
+    if (isNotificationPayload(payload)) desktopNotifications?.push(payload);
   });
 
   secureOn("notify:empty", () => {
@@ -279,11 +329,13 @@ function registerIpcHandlers(): void {
     app.quit();
   });
 
-  secureOn("tray:sync-state", (_event, state) => {
-    studioTray?.sendToPopover("tray:state-updated", state);
+  secureOn("tray:sync-state", (_event, state: unknown) => {
+    if (isTraySyncPayload(state)) studioTray?.sendToPopover("tray:state-updated", state);
   });
 
-  secureOn("tray:action", (_event, action: string) => {
+  secureOn("tray:action", (_event, action: unknown) => {
+    if (typeof action !== "string" ||
+        !["toggle-mic", "create-snapshot", "open-studio", "restart", "quit"].includes(action)) return;
     if (action === "open-studio") {
       studioTray?.hide();
       mainWindow?.show();
