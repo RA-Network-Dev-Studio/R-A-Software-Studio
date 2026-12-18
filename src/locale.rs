@@ -49,12 +49,21 @@ pub fn color(token: u32) -> u32 {
     }
 }
 pub fn localized(s: SharedString) -> SharedString {
-    if english() {
+    let s = if english() {
         let translated = translate(&s);
         if translated != s.as_ref() {
             return translated.to_owned().into();
         }
-    }
+        s
+    } else {
+        match s.as_ref() {
+            "Removes the active profile and saves its encrypted workspace in an archive." => {
+                "הפרופיל הפעיל יוסר וסביבת העבודה המוצפנת תישמר בארכיון.".into()
+            }
+            "Delete and archive profile" => "מחק והעבר לארכיון".into(),
+            _ => s,
+        }
+    };
     if s.chars()
         .next()
         .is_some_and(|c| ('\u{0590}'..='\u{05ff}').contains(&c))

@@ -186,6 +186,74 @@ pub(crate) fn outbox_path(dir: &Path) -> PathBuf {
     dir.join(OUTBOX)
 }
 
+fn move_workspace_entry(
+    from: &Path,
+    to: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(from)?;
+    ensure!(
+        metadata.file_attributes() & 0x400 == 0,
+        "Invalid workspace entry"
+    );
+    match rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if metadata.is_file()
+                && (error.kind() == std::io::ErrorKind::CrossesDevices
+                    || error.raw_os_error() == Some(17)) =>
+        {
+            verified_copy_move(from, to)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn verified_copy_move(from: &Path, to: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{self, Seek},
+        os::windows::fs::OpenOptionsExt,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let mut source = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(from)?;
+    let mut expected = Sha256::new();
+    let length = io::copy(&mut source, &mut expected)?;
+    source.rewind()?;
+
+    let mut staged =
+        tempfile::NamedTempFile::new_in(to.parent().context("Missing archive directory")?)?;
+    crate::vault::private(staged.path())?;
+    let copied = io::copy(&mut source, staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    staged.as_file_mut().rewind()?;
+    let mut actual = Sha256::new();
+    let verified = io::copy(staged.as_file_mut(), &mut actual)?;
+    ensure!(
+        copied == length && verified == length && expected.finalize() == actual.finalize(),
+        "Workspace copy verification failed"
+    );
+
+    // Keep the source until the verified copy is published without overwriting.
+    drop(staged.persist_noclobber(to)?);
+    drop(source);
+    if let Err(error) = fs::remove_file(from) {
+        if let Err(cleanup) = fs::remove_file(to) {
+            anyhow::bail!(
+                "Could not remove source: {error}; verified copy retained at {}: {cleanup}",
+                to.display()
+            );
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn archive_workspace(dir: &Path, timestamp: u64) -> Result<()> {
     let parent = dir.join("archived-profiles");
     crate::vault::secure_dir(&parent)?;
@@ -196,15 +264,14 @@ pub(crate) fn archive_workspace(dir: &Path, timestamp: u64) -> Result<()> {
     crate::vault::private(&archive)?;
     let mut moves = Vec::new();
     let mut transfer = |from: PathBuf, to: PathBuf| -> Result<()> {
-        match fs::symlink_metadata(&from) {
-            Ok(m) => {
-                use std::os::windows::fs::MetadataExt;
-                ensure!(m.file_attributes() & 0x400 == 0, "Invalid workspace entry");
-                fs::rename(&from, &to)?;
-                moves.push((from, to));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        match move_workspace_entry(&from, &to, |from, to| fs::rename(from, to)) {
+            Ok(()) => moves.push((from, to)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    && !from.try_exists()? => {}
+            Err(error) => return Err(error),
         }
         Ok(())
     };
@@ -220,7 +287,8 @@ pub(crate) fn archive_workspace(dir: &Path, timestamp: u64) -> Result<()> {
     })();
     if let Err(error) = result {
         for (from, to) in moves.into_iter().rev() {
-            if let Err(rollback) = fs::rename(to, from) {
+            if let Err(rollback) = move_workspace_entry(&to, &from, |from, to| fs::rename(from, to))
+            {
                 let staging = fresh.keep();
                 anyhow::bail!(
                     "{error:#}; rollback failed: {rollback}; archive: {}; staging: {}",
@@ -463,4 +531,42 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cross_device_workspace_move_and_rollback() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("outbox");
+    let destination = root.path().join("archived-outbox");
+    let data = vec![0x93; 150_013];
+    let cross_device = |_: &Path, _: &Path| Err(std::io::Error::from_raw_os_error(17));
+
+    fs::write(&source, &data)?;
+    move_workspace_entry(&source, &destination, cross_device)?;
+    assert!(!source.exists());
+    assert_eq!(fs::read(&destination)?, data);
+
+    move_workspace_entry(&destination, &source, cross_device)?;
+    assert!(!destination.exists());
+    assert_eq!(fs::read(&source)?, data);
+
+    fs::write(&destination, b"existing archive")?;
+    assert!(move_workspace_entry(&source, &destination, cross_device).is_err());
+    assert_eq!(fs::read(&source)?, data);
+    assert_eq!(fs::read(&destination)?, b"existing archive");
+    fs::remove_file(&destination)?;
+
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&source)?;
+    let result = move_workspace_entry(&source, &destination, cross_device);
+    drop(held);
+    assert!(result.is_err());
+    assert_eq!(fs::read(&source)?, data);
+    assert!(!destination.exists());
+    Ok(())
 }
