@@ -14,7 +14,7 @@ async function verify() {
     assert.throws(() => velocityDownloadUrl(invalid));
   }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "velocity-banner-"));
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, partition: "velocity-banner-test" } });
   try {
     await require("esbuild").build({
       stdin: { loader: "tsx", resolveDir: process.cwd(), contents: `
@@ -35,16 +35,23 @@ async function verify() {
       await win.loadFile(page, { hash: lang });
       const run = code => win.webContents.executeJavaScript(code);
       assert.equal(await run("document.querySelector('aside').dir"), lang === "he" ? "rtl" : "ltr");
-      assert.equal(await run("document.querySelector('aside > button:last-of-type').click(); document.querySelector('dialog').open"), true);
+      assert.equal(await run("document.querySelector('aside > footer button').click(); document.querySelector('dialog').open"), true);
       assert.deepEqual(await run("window.calls"), []);
-      await run("document.querySelector('footer button').click()");
+      await run("document.querySelector('dialog footer button').click()");
       await run("const s=document.querySelector('select');s.value='Setup';s.dispatchEvent(new Event('change',{bubbles:true}));void 0");
-      await run("document.querySelector('footer button').click()");
+      await run("document.querySelector('dialog footer button').click()");
       assert.deepEqual(await run("window.calls"), ["Installer","Setup"]);
-      assert.equal(await run("document.querySelector('.vel-back').click(); document.querySelector('dialog').open"), false);
-      await run("document.querySelector('.vel-x').click()");
+      assert.equal(await run("document.querySelector('dialog .vel-back').click(); document.querySelector('dialog').open"), false);
+      await run("document.querySelector('aside > footer .vel-back').click()");
+      assert.equal(await run("document.querySelector('aside') === null && localStorage.getItem('ra_velocity_beta_dismissed') === null"), true);
+      await win.loadFile(page, { hash: lang });
       assert.equal(await run("document.querySelector('aside') === null"), true);
+      await run("sessionStorage.clear()");
     }
+    await win.loadFile(page, { hash: "en" });
+    await win.webContents.executeJavaScript("document.querySelector('.vel-x').click()");
+    await win.loadFile(page, { hash: "en" });
+    assert.equal(await win.webContents.executeJavaScript("document.querySelector('aside') === null"), true);
   } finally {
     win.destroy();
     await fs.rm(dir, { recursive: true, force: true });

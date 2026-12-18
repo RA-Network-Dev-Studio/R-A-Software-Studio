@@ -1,5 +1,3 @@
-#[path = "src/sealed.rs"]
-mod sealed;
 #[path = "src/feedback/secret.rs"]
 mod secret;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -42,14 +40,26 @@ fn feedback() {
     println!("cargo:rerun-if-changed=src/feedback/secret.rs");
     let var = "RA_FEEDBACK_WEBHOOK_URL";
     let value = Zeroizing::new(std::env::var(var).unwrap_or_default());
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output"));
+    let mut a = Zeroizing::new([0u8; 32]);
+    let mut b = Zeroizing::new([0u8; 32]);
+    getrandom::fill(a.as_mut()).expect("key entropy");
+    getrandom::fill(b.as_mut()).expect("key entropy");
+    let key = secret::join(&a, &b);
+    std::fs::write(out.join("feedback-a.bin"), a.as_slice()).expect("key share");
+    std::fs::write(out.join("feedback-b.bin"), b.as_slice()).expect("key share");
     let data = if value.is_empty() {
         Vec::new()
     } else {
-        let plain = user_secret(&value)
-            .expect("Invalid protected feedback configuration. Run scripts/set-webhook.ps1");
-        let record = secret::seal(&plain).expect("Invalid feedback URL");
+        let plain = if value.starts_with("dpapi:") {
+            user_secret(&value)
+        } else {
+            Some(value)
+        }
+        .expect("Invalid protected feedback configuration. Run scripts/set-webhook.ps1");
+        let record = secret::seal(&key, &plain).expect("Invalid feedback URL");
         assert!(
-            secret::open(&record).is_some_and(|p| subtle::ConstantTimeEq::ct_eq(
+            secret::open(&key, &record).is_some_and(|p| subtle::ConstantTimeEq::ct_eq(
                 p.as_bytes(),
                 plain.as_bytes()
             )
@@ -59,12 +69,7 @@ fn feedback() {
         record
     };
     println!("cargo:rerun-if-env-changed={var}");
-    std::fs::write(
-        std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output"))
-            .join("feedback.bin"),
-        data,
-    )
-    .expect("feedback build data");
+    std::fs::write(out.join("feedback.bin"), data).expect("feedback build data");
 }
 fn main() {
     feedback();

@@ -17,11 +17,7 @@ Caption "${PRODUCT} ${VERSION}"
 !ifdef VERIFY
 OutFile "..\target\verify-setup.exe"
 !else
-!ifdef ANIMATED
-OutFile "..\target\RA-Studio-Velocity-${PACKAGE_VERSION}-Installer.exe"
-!else
 OutFile "..\target\RA-Studio-Velocity-${PACKAGE_VERSION}-Setup.exe"
-!endif
 !endif
 InstallDir "$LOCALAPPDATA\RA-Studio-Velocity"
 SetCompressor /SOLID lzma
@@ -44,9 +40,7 @@ Var desktopBox
 Var startupBox
 Var health
 Var appMutex
-!ifndef ANIMATED
 !insertmacro MUI_PAGE_WELCOME
-!endif
 !insertmacro MUI_PAGE_LICENSE "..\assets\LICENSE.txt"
 Page custom Dependencies
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckDestination
@@ -74,21 +68,6 @@ Function .onInit
   StrCpy $startupChoice ${BST_UNCHECKED}
   SetShellVarContext current
   SetRegView 64
-!ifdef ANIMATED
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File /oname=RA-Studio.exe "..\target\release\ra-studio.exe"
-  File "..\target\runtime\vcruntime140.dll"
-  File "..\target\runtime\vcruntime140_1.dll"
-  ClearErrors
-  ExecWait '"$PLUGINSDIR\RA-Studio.exe" --installer-intro' $0
-  IfErrors stop
-  StrCmp $0 42 approved
-  stop:
-    SetErrorLevel 1
-    Abort
-  approved:
-!endif
 FunctionEnd
 
 Function OpenTailscale
@@ -225,29 +204,13 @@ Section "Studio"
   SetOverwrite on
   DetailPrint "התקנת הסטודיו והמשאבים"
   File /oname=RA-Studio.exe.sha256 "..\target\release\ra-studio.exe.sha256"
-!ifdef ANIMATED
-  ClearErrors
-  CopyFiles /SILENT /FILESONLY "$PLUGINSDIR\RA-Studio.exe" "$INSTDIR"
-  IfErrors 0 +3
-    SetErrorLevel 4
-    Abort
-!else
   File /oname=RA-Studio.exe "..\target\release\ra-studio.exe"
-!endif
   File /oname=RA-Studio-License.txt "..\assets\LICENSE.txt"
   File "..\assets\Heebo-LICENSE.txt"
   File "..\assets\Lucide-LICENSE.txt"
   File "..\assets\Media-LICENSE.txt"
-!ifdef ANIMATED
-  ClearErrors
-  CopyFiles /SILENT /FILESONLY "$PLUGINSDIR\vcruntime140*.dll" "$INSTDIR"
-  IfErrors 0 +3
-    SetErrorLevel 4
-    Abort
-!else
   File "..\target\runtime\vcruntime140.dll"
   File "..\target\runtime\vcruntime140_1.dll"
-!endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 !ifndef VERIFY
   CreateDirectory "$SMPROGRAMS\RA-Studio-Velocity"

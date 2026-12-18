@@ -30,6 +30,11 @@ pub fn preview(source: &str, w: &Window) -> StyledText {
             continue;
         };
         let piece = &after[..end];
+        if marker == "```" && !text.is_empty() && !text.ends_with('\n') && !piece.starts_with('\n')
+        {
+            text.push('\n');
+            runs.push(text_run(w, 1));
+        }
         if !piece.is_empty() {
             let mut run = text_run(w, piece.len());
             match marker {
@@ -49,7 +54,11 @@ pub fn preview(source: &str, w: &Window) -> StyledText {
             text.push_str(piece);
             runs.push(run);
         }
-        rest = &after[end + marker.len()..]
+        rest = &after[end + marker.len()..];
+        if marker == "```" && !rest.is_empty() && !text.ends_with('\n') && !rest.starts_with('\n') {
+            text.push('\n');
+            runs.push(text_run(w, 1));
+        }
     }
     StyledText::new(text).with_runs(runs)
 }

@@ -26,6 +26,8 @@ pub struct Live {
     pub activity: Vec<V>,
     pub conflicts: Vec<V>,
     pub chat: Vec<V>,
+    chat_edit: Option<String>,
+    chat_deleting: Option<(String, V, bool)>,
     pub health: V,
     pub pending: Option<String>,
     pub editing: Option<String>,
@@ -37,7 +39,6 @@ pub struct Live {
     pub length_drag: bool,
     hex_mode: bool,
     pub vault_editor: bool,
-    pub(crate) unix: String,
     pub edits: HashMap<&'static str, crate::editor::Editor>,
     pub filter: String,
     pub kind: usize,
@@ -45,6 +46,7 @@ pub struct Live {
     pub note: Option<String>,
     pub alerts: Vec<crate::desktop::Notice>,
     pub suggested: Option<V>,
+    pub pairing: Option<V>,
     pub pulse: Option<std::time::Instant>,
 }
 struct RefreshTip;
@@ -185,34 +187,24 @@ fn guide(vault: bool) -> Div {
         }))
         .child(line(note, 11., SUBTLE).mt(px(4.)))
 }
+fn unix_readouts(value: &str) -> Result<[String; 2]> {
+    let n = value.trim().parse::<f64>()?;
+    ensure!(n.is_finite(), "Unix");
+    let ms = if n.abs() < 1e12 { n * 1000. } else { n };
+    let t = chrono::DateTime::from_timestamp_millis(ms as i64).context("Unix")?;
+    Ok([
+        t.with_timezone(&chrono::Local)
+            .format("%d.%m.%Y, %H:%M:%S")
+            .to_string(),
+        t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    ])
+}
 fn tool(op: &str, s: &str, len: &str) -> Result<String> {
     Ok(match op {
         "JSON" => serde_json::to_string_pretty(&serde_json::from_str::<V>(s)?)?,
         "Minify" => serde_json::to_string(&serde_json::from_str::<V>(s)?)?,
         "Base64" => STANDARD.encode(s.as_bytes()),
         "Decode" => String::from_utf8_lossy(&STANDARD.decode(s.trim())?).into_owned(),
-        "Unix" => {
-            let n = s.trim().parse::<f64>()?;
-            ensure!(n.is_finite(), "Unix");
-            let t = chrono::DateTime::from_timestamp_millis(if n.abs() < 1e12 {
-                (n * 1000.) as i64
-            } else {
-                n as i64
-            })
-            .context("Unix")?;
-            let fmt = if crate::locale::english() {
-                "%m/%d/%Y %I:%M:%S %p"
-            } else {
-                "%d/%m/%Y %H:%M:%S"
-            };
-            format!(
-                "{}   ·   {}   ·   {} s   ·   {} ms",
-                t.with_timezone(&chrono::Local).format(fmt),
-                t.to_rfc3339(),
-                t.timestamp(),
-                t.timestamp_millis()
-            )
-        }
         _ => {
             let n = if len.is_empty() {
                 24
@@ -269,10 +261,9 @@ impl Studio {
         let Some(session) = state.auth.as_ref().and_then(|a| a.session.as_ref()) else {
             return Engine::stopped();
         };
-        let Ok(identity) = session
-            .peer_key()
-            .and_then(|k| crate::engine::channel::Identity::new(k, store.dir.clone()))
-        else {
+        let Ok(identity) = session.peer_key().and_then(|k| {
+            crate::engine::channel::Identity::new(k, store.dir.clone(), session.data_key())
+        }) else {
             return Engine::stopped();
         };
         let (engine, rx) = Engine::start(
@@ -339,6 +330,27 @@ impl Studio {
     }
     fn receive(&mut self, v: V, cx: &mut Context<Self>) -> Result<()> {
         let kind = text(&v, "type");
+        if kind == "LOCAL_PAIR_REQUEST" {
+            let request = text(&v, "request").to_owned();
+            self.live.pairing = Some(v);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.live
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|p| p["request"] == request)
+                    {
+                        s.live.pairing = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return Ok(());
+        }
         if kind == "LOCAL_PEER_LATENCY" {
             if self.live.connected() {
                 self.live.peer_latency = v["micros"].as_u64();
@@ -413,7 +425,28 @@ impl Studio {
                 prepend(&mut l.conflicts, v, 50)
             }
             "FILE_SYNC_EVENT" => prepend(&mut l.activity, v, 50),
-            "CHAT_MESSAGE" => prepend(&mut l.chat, v, 80),
+            "CHAT_MESSAGE" => {
+                let mut received = v;
+                if let Some(message) = received.as_object_mut() {
+                    message.remove("local");
+                }
+                let existing = l.chat.iter().position(|m| {
+                    m["local"] != true
+                        && m["origin"] == received["origin"]
+                        && m["id"] == received["id"]
+                });
+                match (text(&received, "action"), existing) {
+                    ("edit", Some(i)) if received["origin"].is_string() => {
+                        l.chat[i]["text"] = received["text"].clone();
+                        l.chat[i]["edited"] = json!(true);
+                    }
+                    ("delete", Some(i)) if received["origin"].is_string() => {
+                        l.chat.remove(i);
+                    }
+                    ("", None) => prepend(&mut l.chat, received, 80),
+                    _ => {}
+                }
+            }
             "BOARD_SYNC" | "VAULT_SYNC" => merge(&mut self.state.store, &v)?,
             "SNAPSHOT_RESULT" => {
                 let note = l.pending.take().unwrap_or_default();
@@ -595,14 +628,18 @@ impl Studio {
             return false;
         }
         match k.key.as_str() {
+            "escape" if f == "chat-edit" => self.finish_chat_edit(),
             "escape" => self.live.focus = None,
 
-            "enter" if !k.modifiers.shift && !matches!(f, "tool" | "base64") => match f {
-                "chat" => self.post(),
-                "snapshot" => self.snapshot(),
-                "vault-title" | "vault-content" => self.save_snippet(),
-                _ => self.live.focus = None,
-            },
+            "enter" if !k.modifiers.shift && !matches!(f, "tool" | "base64" | "base64-result") => {
+                match f {
+                    "chat" => self.post(),
+                    "chat-edit" => self.save_chat_edit(),
+                    "snapshot" => self.snapshot(),
+                    "vault-title" | "vault-content" => self.save_snippet(),
+                    _ => self.live.focus = None,
+                }
+            }
             _ => {
                 let text = self.live.fields.entry(f).or_default();
                 let edit = self.live.edits.entry(f).or_insert_with(|| {
@@ -616,7 +653,12 @@ impl Studio {
                         if f == "log-query" { 128 } else { 100000 },
                         matches!(
                             f,
-                            "tool" | "vault-content" | "base64" | "chat" | "edit-note"
+                            "tool"
+                                | "vault-content"
+                                | "base64"
+                                | "base64-result"
+                                | "chat"
+                                | "edit-note"
                         ),
                         cx,
                     );
@@ -635,11 +677,39 @@ impl Studio {
             self.state.status = "ההודעה ארוכה מדי".into();
             return;
         }
-        prepend(&mut self.live.chat, v.clone(), 80);
+        let mut local = v.clone();
+        local["local"] = json!(true);
+        prepend(&mut self.live.chat, local, 80);
         self.send(v);
         self.live.fields.remove("chat");
         self.live.edits.remove("chat");
     }
+    pub(crate) fn finish_chat_edit(&mut self) {
+        self.live.chat_edit = None;
+        self.live.fields.remove("chat-edit");
+        self.live.edits.remove("chat-edit");
+        self.live.focus = Some("chat");
+    }
+
+    fn save_chat_edit(&mut self) {
+        let value = self.live.field("chat-edit").trim().to_owned();
+        if value.is_empty() || value.encode_utf16().count() > 10000 {
+            return;
+        }
+        if let Some(id) = &self.live.chat_edit
+            && let Some(m) = self
+                .live
+                .chat
+                .iter_mut()
+                .find(|m| m["local"] == true && m["id"] == *id)
+        {
+            m["text"] = json!(value);
+            m["edited"] = json!(true);
+            self.send(json!({"type":"CHAT_MESSAGE","action":"edit","id":id,"sender":self.state.name(),"timestamp":now(),"text":value}));
+        }
+        self.finish_chat_edit();
+    }
+
     fn save_snippet(&mut self) {
         let l = &self.live;
         let title = l.field("vault-title").trim();
@@ -672,11 +742,14 @@ impl Studio {
     ) -> Stateful<Div> {
         let active = self.live.focus == Some(key);
         let value = self.live.field(key);
-        let multiline = matches!(key, "tool" | "vault-content" | "base64");
+        let multiline = matches!(key, "tool" | "vault-content" | "base64" | "base64-result");
         row()
             .id(key)
             .when(
-                matches!(key, "tool" | "base64" | "timestamp" | "chat"),
+                matches!(
+                    key,
+                    "tool" | "base64" | "base64-result" | "timestamp" | "chat"
+                ),
                 |d| d.flex_row_reverse(),
             )
             .cursor_text()
@@ -700,9 +773,9 @@ impl Studio {
                 active,
                 crate::editor::Style {
                     multi: multiline,
-                    code: multiline,
+                    code: multiline && key != "base64",
                     right: !crate::locale::english()
-                        && !matches!(key, "tool" | "base64" | "timestamp"),
+                        && !matches!(key, "tool" | "base64-result" | "timestamp"),
                     ..Default::default()
                 },
                 cx,
@@ -715,16 +788,26 @@ impl Studio {
         cx: &Context<Self>,
         f: impl Fn(&mut Studio, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.styled_action(id, title, false, cx, f)
+    }
+    fn styled_action(
+        &self,
+        id: impl Into<ElementId>,
+        title: &'static str,
+        primary: bool,
+        cx: &Context<Self>,
+        f: impl Fn(&mut Studio, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         center()
             .id(id)
             .cursor_pointer()
-            .bg(paint(FIELD))
+            .bg(paint(if primary { BLUE } else { FIELD }))
             .rounded(px(8.))
             .px(px(12.))
             .h(px(32.))
-            .hover(|s| s.bg(paint(BORDER)))
+            .hover(move |s| s.bg(paint(if primary { 0x7bb3e8 } else { BORDER })))
             .active(|s| s.opacity(0.74))
-            .child(bold(title, 12., BLUE))
+            .child(bold(title, 12., if primary { 0x081529 } else { BLUE }))
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.live.focus = None;
                 f(s, cx);
@@ -902,12 +985,103 @@ impl Studio {
                     .child(label("עדיין אין הודעות", 12., SUBTLE)),
             )
         }
+        let en = crate::locale::english();
         for (i, m) in self.live.chat.iter().enumerate() {
-            list = list.child(
-                group()
+            let id = text(m, "id").to_owned();
+            let value = text(m, "text").to_owned();
+            let editing = m["local"] == true && self.live.chat_edit.as_ref() == Some(&id);
+            let action = |key, image| {
+                center()
+                    .id((key, i))
+                    .size(px(23.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(paint(BORDER)))
+                    .child(icon(image, 13., MUTED))
+            };
+            let copy = value.clone();
+            let edit = id.clone();
+            let draft = value.clone();
+            let own = m["local"] == true;
+            let identity = m["origin"].clone();
+            let deleting = self
+                .live
+                .chat_deleting
+                .as_ref()
+                .is_some_and(|(key, origin, local)| {
+                    *key == id && *origin == identity && *local == own
+                });
+            let message = group()
                     .flex_shrink_0()
-                    .child(bold(text(m, "sender").to_owned(), 12., BLUE))
-                    .child(div().text_size(px(13.)).child(text(m, "text").to_owned()))
+                    .min_w_0()
+                    .id(("message", i))
+                    .group("chat-message")
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(
+                                row()
+                                    .gap(px(3.))
+                                    .invisible()
+                                    .group_hover("chat-message", |d| d.visible())
+                                    .child(action("chat-copy", glyph!("copy")).on_click(
+                                        cx.listener(move |s, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy.clone(),
+                                            ));
+                                            s.alert(if en { "Copied" } else { "הועתק" }.into(), cx);
+                                        }),
+                                    ))
+                                    .when(own, |d| {
+                                        d.child(
+                                            action("chat-edit-button", glyph!("square-pen")).on_click(
+                                                cx.listener(move |s, _, _, cx| {
+                                                    s.live.chat_edit = Some(edit.clone());
+                                                    s.live
+                                                        .fields
+                                                        .insert("chat-edit", draft.clone());
+                                                    s.live.edits.remove("chat-edit");
+                                                    s.live.focus = Some("chat-edit");
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .child(action("chat-delete", glyph!("trash-2")).on_click(
+                                        cx.listener(move |s, _, _, cx| {
+                                            if s.live.chat_deleting.is_some() { return }
+                                            s.live.chat_deleting = Some((id.clone(), identity.clone(), own));
+                                            cx.spawn(async move |this, cx| {
+                                                cx.background_executor().timer(std::time::Duration::from_millis(140)).await;
+                                                let _ = this.update(cx, |s, cx| {
+                                                    let Some((id, identity, own)) = s.live.chat_deleting.take() else { return };
+                                                    s.live.chat.retain(|m| m["id"] != id || m["origin"] != identity || (m["local"] == true) != own);
+                                                    if own {
+                                                        s.send(json!({"type":"CHAT_MESSAGE","action":"delete","id":id,"sender":s.state.name(),"timestamp":now()}));
+                                                    }
+                                                    if own && s.live.chat_edit.as_ref() == Some(&id) { s.finish_chat_edit(); }
+                                                    cx.notify();
+                                                });
+                                            }).detach();
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .child(bold(text(m, "sender").to_owned(), 12., BLUE).truncate()),
+                    )
+                    .when(editing, |d| d.child(self.edit_line("chat-edit", "", cx)))
+                    .when(!editing, |d| {
+                        d.child(
+                            label(value, 13., TEXT)
+                                .whitespace_normal()
+                                .w_full()
+                                .when(!en, |d| d.text_right()),
+                        )
+                    })
+                    .when(m["edited"] == true, |d| {
+                        d.child(label(if en { "Edited" } else { "נערך" }, 10., SUBTLE))
+                    })
                     .when(m["codeSnippet"].is_string(), |d| {
                         d.child(
                             div()
@@ -920,8 +1094,16 @@ impl Studio {
                             text(m, "codeSnippet").into(),
                             cx,
                         ))
-                    }),
-            )
+                    });
+            list = if deleting {
+                list.child(message.with_animation(
+                    ("remove-chat", i),
+                    Animation::new(std::time::Duration::from_millis(140)),
+                    |d, t| d.opacity(1. - ease_out(t)),
+                ))
+            } else {
+                list.child(message)
+            };
         }
         col()
             .w(px(300.))
@@ -1031,6 +1213,32 @@ impl Studio {
                     .flex_1()
                     .child(self.edit_line("snapshot", "הערה לגרסה", cx)),
             )
+    }
+    pub fn pair_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
+        let en = crate::locale::english();
+        let ip = text(peer, "ip");
+        let name = self
+            .live
+            .peers
+            .iter()
+            .find(|p| p["tailscaleIp"] == ip)
+            .map_or_else(|| text(peer, "name"), |p| text(p, "hostName"));
+        panel().absolute().bottom(px(20.)).left(px(20.)).w(px(450.))
+            .p(px(16.)).gap(px(10.)).border_color(paint(BLUE)).shadow_lg().occlude()
+            .child(bold(if en {"Peer connection request"} else {"בקשת חיבור ממכשיר"}, 16., TEXT))
+            .child(label(format!("{name} · {ip}"), 13., MUTED).whitespace_normal())
+            .child(mono(text(peer, "fingerprint").to_owned(), 10., TEXT).text_left().whitespace_normal())
+            .child(row().gap(px(8.)).children([false,true].map(|approve| {
+                let request = text(peer, "request").to_owned();
+                let title = match (en,approve) {
+                    (true,true) => "Approve Peer", (true,false) => "Reject",
+                    (false,true) => "אשר חיבור", (false,false) => "דחה"
+                };
+                self.styled_action(("pair", usize::from(approve)), title, approve, cx, move |s,_| {
+                    s.live.pairing = None;
+                    s.send(json!({"type":"LOCAL_PAIR_DECISION","request":request,"approve":approve}));
+                })
+            })))
     }
     pub fn peer_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
         let ip = text(peer, "tailscaleIp").to_string();
@@ -1671,54 +1879,114 @@ impl Studio {
                         )
                     }
                     _ => {
+                        let en = crate::locale::english();
+                        let heading =
+                            |he, en_title| bold(if en { en_title } else { he }, 14., TEXT);
                         let base = group()
                             .flex_1()
                             .min_w_0()
-                            .child(bold("Base64", 14., TEXT))
-                            .child(self.edit_line("base64", "טקסט להמרה", cx))
-                            .child(row().gap(px(8.)).children(
-                                [("Decode", "פענוח"), ("Base64", "קידוד")].map(|(op, title)| {
-                                    self.action(op, title, cx, move |s, _| {
-                                        s.live.output[2] = tool(op, s.live.field("base64"), "")
-                                            .unwrap_or_else(|e| e.to_string())
-                                    })
-                                }),
+                            .child(heading(
+                                "קידוד ופענוח Base64",
+                                "Base64 encoding and decoding",
                             ))
                             .child(
-                                div()
-                                    .id("base-result")
-                                    .w_full()
-                                    .h(px(110.))
-                                    .overflow_y_scroll()
-                                    .p(px(12.))
-                                    .bg(paint(CANVAS))
-                                    .rounded(px(8.))
-                                    .child(
-                                        mono(l.output[2].clone(), 13., TEXT).whitespace_normal(),
-                                    ),
+                                self.edit_line(
+                                    "base64",
+                                    if en {
+                                        "Enter plain text…"
+                                    } else {
+                                        "הזן טקסט רגיל…"
+                                    },
+                                    cx,
+                                )
+                                .h(px(82.)),
                             )
-                            .child(self.copy("base-copy", l.output[2].clone(), cx));
+                            .child(
+                                row().gap(px(8.)).children(
+                                    [
+                                        ("Decode", if en { "Decode" } else { "פענח" }),
+                                        ("Base64", if en { "Encode" } else { "קודד" }),
+                                    ]
+                                    .map(|(op, title)| {
+                                        self.styled_action(
+                                            op,
+                                            title,
+                                            op == "Base64",
+                                            cx,
+                                            move |s, _| {
+                                                let (from, into) = if op == "Decode" {
+                                                    ("base64-result", "base64")
+                                                } else {
+                                                    ("base64", "base64-result")
+                                                };
+                                                match tool(op, s.live.field(from), "") {
+                                                    Ok(value) => {
+                                                        s.live.fields.insert(into, value);
+                                                        s.live.edits.remove(into);
+                                                    }
+                                                    Err(_) => {
+                                                        s.state.status = if crate::locale::english()
+                                                        {
+                                                            "Invalid Base64 input"
+                                                        } else {
+                                                            "קלט Base64 שגוי"
+                                                        }
+                                                        .into()
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }),
+                                ),
+                            )
+                            .child(self.edit_line("base64-result", "Base64…", cx).h(px(80.)));
+                        let raw = l.field("timestamp");
+                        let dates = unix_readouts(raw).unwrap_or_else(|_| ["—".into(), "—".into()]);
                         let time = group()
                             .flex_1()
                             .min_w_0()
-                            .child(bold("חותמת זמן Unix", 14., TEXT))
-                            .child(self.edit_line("timestamp", "Unix", cx))
                             .child(
                                 row()
-                                    .gap(px(8.))
-                                    .child(self.action("now", "עכשיו", cx, |s, _| {
-                                        let t = now().to_string();
-                                        s.live.unix = tool("Unix", &t, "").unwrap_or_default();
-                                        s.live.edits.remove("timestamp");
-                                        s.live.fields.insert("timestamp", t);
-                                    }))
-                                    .child(self.action("unix", "המרה", cx, |s, _| {
-                                        s.live.unix = tool("Unix", s.live.field("timestamp"), "")
-                                            .unwrap_or_else(|e| e.to_string())
-                                    })),
+                                    .w_full()
+                                    .justify_between()
+                                    .child(self.action(
+                                        "now",
+                                        if en { "Now" } else { "עכשיו" },
+                                        cx,
+                                        |s, _| {
+                                            s.live.edits.remove("timestamp");
+                                            s.live
+                                                .fields
+                                                .insert("timestamp", (now() / 1000).to_string());
+                                        },
+                                    ))
+                                    .child(heading("ממיר חותמות זמן", "Timestamp converter")),
                             )
-                            .child(mono(l.unix.clone(), 12., TEXT).whitespace_normal())
-                            .child(self.copy("time-copy", l.unix.clone(), cx));
+                            .child(self.edit_line("timestamp", "Unix", cx).bg(paint(CANVAS)))
+                            .children(
+                                [
+                                    if en {
+                                        "Local Date/Time"
+                                    } else {
+                                        "תאריך ושעה מקומיים"
+                                    },
+                                    "ISO 8601 (UTC)",
+                                ]
+                                .into_iter()
+                                .zip(dates)
+                                .map(|(title, date)| {
+                                    col()
+                                        .w_full()
+                                        .p(px(12.))
+                                        .gap(px(4.))
+                                        .bg(paint(FIELD))
+                                        .border_1()
+                                        .border_color(paint(LINE))
+                                        .rounded(px(12.))
+                                        .child(label(title, 11., MUTED).text_right())
+                                        .child(mono(date, 13., TEXT).text_left())
+                                }),
+                            );
                         content = content.child(
                             col()
                                 .flex_shrink_0()
@@ -1774,7 +2042,7 @@ row().when(self.page==Page::Vault,|r|r.child(chip(glyph!("plus"),if l.vault_edit
 
 #[cfg(test)]
 mod tests {
-    use super::{Live, Result, Store, json, merge, tool};
+    use super::{Live, Result, Store, json, merge, tool, unix_readouts};
     #[test]
     fn collaboration_roundtrip() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -1820,7 +2088,12 @@ mod tests {
         assert_eq!(tool("Decode", &tool("Base64", "שלום", "")?, "")?, "שלום");
         assert_eq!(tool("Minify", "{ \"a\": 1 }", "")?, r#"{"a":1}"#);
         assert!(tool("JSON", "[", "").is_err());
-        assert!(tool("Unix", "1700000000", "")?.contains("1700000000000 ms"));
+        assert_eq!(unix_readouts("1700000000")?[1], "2023-11-14T22:13:20.000Z");
+        assert_eq!(
+            unix_readouts("1700000000123")?[1],
+            "2023-11-14T22:13:20.123Z"
+        );
+        assert!(unix_readouts("NaN").is_err());
         Ok(())
     }
     #[test]

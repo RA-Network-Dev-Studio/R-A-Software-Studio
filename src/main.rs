@@ -9,7 +9,6 @@ mod diagnostics;
 mod editor;
 mod engine;
 mod feedback;
-mod installer;
 mod live;
 mod locale;
 mod measure;
@@ -31,6 +30,15 @@ use shell::Studio;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    match command.as_ref().and_then(|s| s.to_str()) {
+        Some("--start-tailscale-service") => {
+            std::process::exit(i32::from(!security::repair_tailnet(true)))
+        }
+        Some("--connect-tailscale") => {
+            std::process::exit(i32::from(!security::repair_tailnet(false)))
+        }
+        _ => {}
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--stamp-velocity-link")) {
         std::process::exit(
             if args
@@ -43,14 +51,29 @@ fn main() {
             },
         );
     }
-    if command.as_deref() == Some(std::ffi::OsStr::new("--installer-intro")) {
-        installer::run();
-    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--export-snapshot")) {
         let (Some(src), Some(dst)) = (args.next(), args.next()) else {
             std::process::exit(2)
         };
-        if archive::export(src.as_ref(), dst.as_ref()).is_err() {
+        let result = if let Some(profile) = args.next() {
+            use std::io::Read;
+            let mut password = zeroize::Zeroizing::new(String::new());
+            std::io::stdin()
+                .take(4097)
+                .read_to_string(&mut password)
+                .map_err(anyhow::Error::from)
+                .and_then(|n| {
+                    anyhow::ensure!(n <= 4096, "password length");
+                    auth::Auth::archive_key(
+                        profile.as_ref(),
+                        password.trim_end_matches(char::is_control),
+                    )
+                })
+                .and_then(|key| archive::export_with(src.as_ref(), dst.as_ref(), Some(&key)))
+        } else {
+            archive::export(src.as_ref(), dst.as_ref())
+        };
+        if result.is_err() {
             std::process::exit(1)
         }
         return;

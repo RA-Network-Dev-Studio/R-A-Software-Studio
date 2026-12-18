@@ -14,12 +14,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 struct DragCard {
     id: String,
     title: String,
+    column: usize,
 }
 impl Render for DragCard {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         panel()
-            .p(px(12.))
-            .child(label(self.title.clone(), 13., TEXT))
+            .w(px(248.))
+            .p(px(14.))
+            .shadow_lg()
+            .bg(glass(FIELD, 0.97))
+            .border_color(glass(BLUE, 0.55))
+            .child(bold(self.title.clone(), 13., TEXT).truncate())
     }
 }
 impl Studio {
@@ -41,7 +46,7 @@ impl Studio {
         let en = crate::locale::english();
         let elapsed = self.welcome.map_or(1., |at| at.elapsed().as_secs_f32());
         let enter = |d: Div, delay: f32| {
-            let t = ease_out((elapsed - delay) / 0.22);
+            let t = ease_out((elapsed - delay) / 0.16);
             d.relative().top(px(10. * (1. - t))).opacity(t)
         };
         let highlights = [
@@ -52,8 +57,8 @@ impl Studio {
             ),
             (
                 glyph!("activity"),
-                "כ־26 MiB של זיכרון פרטי במנוחה",
-                "About 26 MiB private memory at idle",
+                "",
+                "25–35 MB ultra-low private memory footprint",
             ),
             (
                 glyph!("shield-check"),
@@ -84,7 +89,7 @@ impl Studio {
                                 inset: false,
                                 color: glass(BLUE, 0.22).into(),
                                 offset: point(px(0.), px(3.)),
-                                blur_radius: px(36.),
+                                blur_radius: px(52.),
                                 spread_radius: px(3.),
                             }])
                             .child(self.logo(80.)),
@@ -113,17 +118,43 @@ impl Studio {
                                 .enumerate()
                                 .map(|(i, (ic, he, eng))| {
                                     enter(
-                                        row()
-                                            .h(px(42.))
-                                            .px(px(14.))
-                                            .gap(px(10.))
-                                            .justify_end()
-                                            .bg(glass(FIELD, 0.74))
-                                            .border_1()
-                                            .border_color(paint(LINE))
-                                            .rounded(px(13.))
-                                            .child(label(if en { eng } else { he }, 13., TEXT))
-                                            .child(icon(ic, 16., BLUE)),
+                                        div().child(
+                                            row()
+                                                .h(px(42.))
+                                                .px(px(14.))
+                                                .gap(px(10.))
+                                                .justify_end()
+                                                .bg(glass(FIELD, 0.74))
+                                                .id(("welcome-highlight", i))
+                                                .hover(|d| {
+                                                    d.bg(glass(FIELD, 0.95))
+                                                        .border_color(glass(BLUE, 0.32))
+                                                })
+                                                .border_1()
+                                                .border_color(paint(LINE))
+                                                .rounded(px(13.))
+                                                .when(en || i != 1, |d| {
+                                                    d.child(label(
+                                                        if en { eng } else { he },
+                                                        13.,
+                                                        TEXT,
+                                                    ))
+                                                })
+                                                .when(!en && i == 1, |d| {
+                                                    d.child(
+                                                        row()
+                                                            .gap(px(4.))
+                                                            .child(label("בלבד", 13., TEXT))
+                                                            .child(label("25–35 MB", 13., TEXT))
+                                                            .child(label(
+                                                                "צריכת זיכרון אולטרה-נמוכה של",
+                                                                13.,
+                                                                TEXT,
+                                                            )),
+                                                    )
+                                                })
+                                                .child(icon(ic, 16., BLUE)),
+                                        ),
                                         0.1 + i as f32 * 0.055,
                                     )
                                 }),
@@ -261,6 +292,45 @@ impl Studio {
                     })),
             )
             .child(self.input(Field::Title, "כותרת משימה או פתק...", cx))
+            .when(!self.state.code, |d| {
+                d.child(
+                    row().gap(px(5.)).children(
+                        [
+                            glyph!("bold"),
+                            glyph!("italic"),
+                            glyph!("underline"),
+                            glyph!("code-xml"),
+                            glyph!("block"),
+                        ]
+                        .into_iter()
+                        .zip(crate::editor::MARKS)
+                        .enumerate()
+                        .map(|(index, (symbol, mark))| {
+                            center()
+                                .id(("card-format", index))
+                                .size(px(29.))
+                                .rounded(px(7.))
+                                .bg(paint(FIELD))
+                                .hover(|d| d.bg(paint(BORDER)))
+                                .cursor_pointer()
+                                .child(icon(symbol, 15., TEXT))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.state.input = Some(Field::Body);
+                                    let mut result = Ok(());
+                                    s.state.with_editor(Field::Body, |e| {
+                                        result = e.wrap(mark);
+                                    });
+                                    if result.is_err() {
+                                        s.state.status =
+                                            crate::locale::localized("חריגה ממגבלת התווים".into())
+                                                .to_string();
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+                )
+            })
             .child(self.input(
                 Field::Body,
                 if self.state.code {
@@ -376,7 +446,7 @@ impl Studio {
         self.state.input = None;
         self.composer = false;
     }
-    pub fn card_columns(&self, cx: &Context<Self>) -> Div {
+    pub fn card_columns(&self, window: &Window, cx: &Context<Self>) -> Div {
         let names = if crate::locale::english() {
             ["To do", "In progress", "Done"]
         } else {
@@ -404,7 +474,17 @@ impl Studio {
                 .p(px(12.))
                 .gap(px(12.))
                 .overflow_y_scroll()
+                .drag_over::<DragCard>(move |d, drag, _, _| {
+                    if drag.column != i {
+                        d.border_color(paint(BLUE)).bg(glass(ACTIVE, 0.33))
+                    } else {
+                        d
+                    }
+                })
                 .on_drop(cx.listener(move |v, drag: &DragCard, _, cx| {
+                    if drag.column == i {
+                        return;
+                    }
                     let result = v.update_board(|list, now| {
                         let item = list
                             .iter_mut()
@@ -439,6 +519,7 @@ impl Studio {
                 let drag = DragCard {
                     id: card.id.clone(),
                     title: card.title.clone(),
+                    column: i,
                 };
                 let id = card.id.clone();
                 let edit = id.clone();
@@ -449,8 +530,13 @@ impl Studio {
                         .bg(paint(FIELD))
                         .cursor_pointer()
                         .child(bold(card.title.clone(), 13., TEXT).max_w_full().truncate())
-                        .child(label(card.body.clone(), 12., MUTED).max_w_full().truncate())
-                        .child(row().gap(px(4.)).child(self.copy(("copy",index),card.body.clone(),cx)).child(self.action(("edit-card",index),"עריכה",cx,move|s,_|{if let Some(c)=s.state.store.cards.iter().find(|c|c.id==edit){s.state.column_menu=false;s.state.draft_column=i;s.state.draft_title=c.title.clone();s.state.draft_body=c.body.clone();s.state.code=matches!(c.kind,crate::storage::Kind::Code);s.state.clear_card_history();s.live.editing=Some(edit.clone());s.composer=true;s.state.input=Some(Field::Title)}})).child(self.action(("delete-card",index),"מחיקה",cx,move|s,_|{s.record(json!({"type":"BOARD_SYNC","timestamp":crate::engine::protocol::now(),"action":"delete","cardId":id}));}))).on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())),
+                        .child(div().w_full().min_w_0().text_size(px(12.)).whitespace_normal()
+                            .when(crate::locale::english(), |d| d.text_left())
+                            .when(!crate::locale::english(), |d| d.text_right())
+                            .when(matches!(card.kind, crate::storage::Kind::Code), |d| d.font_family("Consolas").text_left().child(card.body.clone()))
+                            .when(!matches!(card.kind, crate::storage::Kind::Code), |d| d.child(crate::feedback::preview::preview(&card.body, window))))
+                        .child(row().gap(px(4.)).child(self.copy(("copy",index),card.body.clone(),cx)).child(self.action(("edit-card",index),"עריכה",cx,move|s,_|{if let Some(c)=s.state.store.cards.iter().find(|c|c.id==edit){s.state.column_menu=false;s.state.draft_column=i;s.state.draft_title=c.title.clone();s.state.draft_body=c.body.clone();s.state.code=matches!(c.kind,crate::storage::Kind::Code);s.state.clear_card_history();s.live.editing=Some(edit.clone());s.composer=true;s.state.input=Some(Field::Title)}})).child(self.action(("delete-card",index),"מחיקה",cx,move|s,_|{s.record(json!({"type":"BOARD_SYNC","timestamp":crate::engine::protocol::now(),"action":"delete","cardId":id}));}))).on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+                        .with_animation(SharedString::from(format!("kanban-card-{}",card.id)), Animation::new(std::time::Duration::from_millis(140)), |d,t| d.relative().top(px(5. * (1.-ease_out(t)))).opacity(0.55+0.45*ease_out(t))),
                 );
             }
             if count == 0 {

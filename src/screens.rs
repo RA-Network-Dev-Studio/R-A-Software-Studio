@@ -48,16 +48,16 @@ pub(crate) fn group() -> Div {
         .when(crate::locale::english(), |s| s.items_start())
 }
 impl Studio {
-    pub fn screen(&self, wide: bool, cx: &Context<Self>) -> Div {
+    pub fn screen(&self, wide: bool, window: &Window, cx: &Context<Self>) -> Div {
         match self.page {
-            Page::Board => self.board(cx),
+            Page::Board => self.board(window, cx),
             Page::Security => div().size_full().child(self.security(cx)),
             Page::Settings => self.settings(cx),
             Page::Voice => self.voice(cx),
             Page::Sync | Page::Vault | Page::Tools | Page::Timeline | Page::Diagnostics => {
                 self.live_screen(wide, cx)
             }
-            Page::Login | Page::Welcome => self.board(cx),
+            Page::Login | Page::Welcome => self.board(window, cx),
         }
     }
     fn create(&self, id: &'static str, cx: &Context<Self>) -> impl IntoElement {
@@ -86,9 +86,10 @@ impl Studio {
         self.chat = !self.chat;
         self.state.input = None;
         self.live.edits.remove("chat");
+        self.finish_chat_edit();
         self.live.focus = self.chat.then_some("chat");
     }
-    fn board(&self, cx: &Context<Self>) -> Div {
+    fn board(&self, window: &Window, cx: &Context<Self>) -> Div {
         let header = strip()
             .child(self.create("top-create", cx))
             .child(
@@ -120,7 +121,7 @@ impl Studio {
             body = body.child(self.new_card(cx));
         }
         if self.composer || !self.state.store.cards.is_empty() {
-            body = body.child(self.card_columns(cx));
+            body = body.child(self.card_columns(window, cx));
         } else {
             body = body.child(
                 empty(

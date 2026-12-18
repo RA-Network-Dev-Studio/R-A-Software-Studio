@@ -116,20 +116,27 @@ pub struct Disk {
 }
 #[derive(Default)]
 pub struct Queue {
+    key: Option<crate::sealed::DataKey>,
     path: Option<PathBuf>,
     bindings: HashMap<PathBuf, String>,
     events: Vec<V>,
 }
 impl Queue {
-    pub fn load(path: PathBuf) -> Result<Self> {
+    pub fn load(path: PathBuf, key: Option<crate::sealed::DataKey>) -> Result<Self> {
         let mut q = Self {
             path: Some(path.clone()),
+            key,
             ..Default::default()
         };
         if !path.try_exists()? {
             return Ok(q);
         }
-        let v: V = serde_json::from_slice(&crate::vault::read(&path, crate::vault::QUEUE, true)?)?;
+        let v: V = serde_json::from_slice(&crate::vault::read_with(
+            &path,
+            crate::vault::QUEUE,
+            true,
+            q.key.as_ref(),
+        )?)?;
         ensure!(
             v["workspaces"].is_array() && v["events"].is_array(),
             "invalid outbox"
@@ -153,6 +160,9 @@ impl Queue {
                 q.events.push(e.clone())
             }
         }
+        if q.key.is_some() {
+            q.save()?;
+        }
         Ok(q)
     }
     fn save(&self) -> Result<()> {
@@ -163,13 +173,14 @@ impl Queue {
             workspaces: Vec<(&'a PathBuf, &'a String)>,
             events: &'a [V],
         }
-        crate::vault::save(
+        crate::vault::save_with(
             path,
             crate::vault::QUEUE,
             serde_json::to_vec(&Out {
                 workspaces: bindings,
                 events: &self.events,
             })?,
+            self.key.as_ref(),
         )
     }
 }
@@ -401,7 +412,7 @@ pub fn metadata(root: &Path, rel: &str, action: &str) -> Result<V> {
     }
     Ok(m)
 }
-pub fn snapshot(root: &Path) -> Result<V> {
+pub fn snapshot(root: &Path, key: Option<crate::sealed::DataKey>) -> Result<V> {
     ensure!(root.is_dir(), "missing folder");
     let out = root.join(".studio-snapshots");
     fs::create_dir_all(&out)?;
@@ -429,8 +440,11 @@ pub fn snapshot(root: &Path) -> Result<V> {
         .prefix(".pending-")
         .tempdir_in(&out)?;
     let path = stage.path().join(&file);
-    let mut zip =
-        zip::ZipWriter::new_stream(crate::archive::Writer::new(fs::File::create_new(&path)?)?);
+    let mut zip = zip::ZipWriter::new_stream(crate::archive::Writer::new(
+        fs::File::create_new(&path)?,
+        key.as_ref(),
+    )?);
+    drop(key);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(6));

@@ -22,10 +22,14 @@ fn nonce(i: u64) -> [u8; 12] {
     n
 }
 impl Writer {
-    pub fn new(mut file: File) -> Result<Self> {
+    pub fn new(mut file: File, dek: Option<&crate::sealed::DataKey>) -> Result<Self> {
         let mut k = Zeroizing::new([0u8; 32]);
         getrandom::fill(k.as_mut()).map_err(|_| anyhow::anyhow!("entropy"))?;
-        let record = crate::sealed::seal(PURPOSE, k.as_ref()).context("Windows protection")?;
+        let record = match dek {
+            Some(dek) => crate::sealed::seal_keyed(dek, PURPOSE, k.as_ref()),
+            None => crate::sealed::seal(PURPOSE, k.as_ref()),
+        }
+        .context("archive key protection")?;
         file.write_all(&(record.len() as u32).to_le_bytes())?;
         file.write_all(&record)?;
         Ok(Self {
@@ -82,8 +86,17 @@ fn record(f: &mut File, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     Ok(b)
 }
 pub fn export(src: &Path, dst: &Path) -> Result<()> {
+    export_with(src, dst, None)
+}
+pub fn export_with(src: &Path, dst: &Path, dek: Option<&crate::sealed::DataKey>) -> Result<()> {
     let mut f = File::open(src)?;
-    let k = crate::sealed::open(PURPOSE, &record(&mut f, 65536)?).context("archive key")?;
+    let wrapped = record(&mut f, 65536)?;
+    let k = if wrapped.starts_with(crate::sealed::KEYED) {
+        crate::sealed::open_keyed(dek.context("password unlock required")?, PURPOSE, &wrapped)
+    } else {
+        crate::sealed::open(PURPOSE, &wrapped)
+    }
+    .context("archive key")?;
     let cipher = Aes256Gcm::new_from_slice(&k).map_err(|_| anyhow::anyhow!("key"))?;
     let mut t = tempfile::NamedTempFile::new_in(dst.parent().context("folder")?)?;
     crate::vault::private(t.path())?;
@@ -110,7 +123,7 @@ mod tests {
         let d = tempfile::tempdir()?;
         let f = d.path().join("a");
         let dest = d.path().join("out");
-        let mut w = Writer::new(File::create(&f)?)?;
+        let mut w = Writer::new(File::create(&f)?, None)?;
         w.write_all(&vec![45; CHUNK + 5])?;
         let file = w.finish()?;
         file.set_len(file.metadata()?.len() - 20)?;

@@ -9,23 +9,35 @@ const MAX: usize = 21 * 1024 * 1024;
 const BLOCK: usize = 65535;
 pub struct Identity {
     key: Zeroizing<[u8; 32]>,
+    pub(super) data_key: Option<crate::sealed::DataKey>,
     path: PathBuf,
     allowed: Mutex<HashMap<String, String>>,
     pins: Mutex<HashMap<String, String>>,
+    pub(super) handshakes: tokio::sync::Semaphore,
 }
 impl Identity {
-    pub fn new(key: Zeroizing<[u8; 32]>, dir: PathBuf) -> Result<Self> {
+    pub fn new(
+        key: Zeroizing<[u8; 32]>,
+        dir: PathBuf,
+        data_key: Option<crate::sealed::DataKey>,
+    ) -> Result<Self> {
         let path = dir.join("security/peer-pins.enc");
         let pins = if path.try_exists()? {
-            serde_json::from_slice(&crate::vault::read(&path, DOMAIN, false)?)?
+            let plain = crate::vault::read_with(&path, DOMAIN, false, data_key.as_ref())?;
+            if data_key.is_some() {
+                crate::vault::save_with(&path, DOMAIN, plain.to_vec(), data_key.as_ref())?;
+            }
+            serde_json::from_slice(&plain)?
         } else {
             HashMap::new()
         };
         Ok(Self {
             key,
+            data_key,
             path,
             allowed: Default::default(),
             pins: Mutex::new(pins),
+            handshakes: tokio::sync::Semaphore::new(4),
         })
     }
     pub fn refresh(&self, scan: &V) {
@@ -63,7 +75,12 @@ impl Identity {
             ensure!(pins.len() < 4096, "pin limit");
             let mut next = pins.clone();
             next.insert(node.into(), value);
-            crate::vault::save(&self.path, DOMAIN, serde_json::to_vec(&next)?)?;
+            crate::vault::save_with(
+                &self.path,
+                DOMAIN,
+                serde_json::to_vec(&next)?,
+                self.data_key.as_ref(),
+            )?;
             *pins = next;
         }
         Ok(())
@@ -78,12 +95,13 @@ impl Identity {
             builder.build_responder()?
         })
     }
-    pub async fn handshake<S, M>(
+    pub(super) async fn handshake<S, M>(
         &self,
         sock: &mut S,
         ip: &str,
         initiator: bool,
         display: &str,
+        tx: &Tx,
     ) -> Result<(TransportState, String)>
     where
         S: futures_util::Stream<Item = std::result::Result<M, M::Err>>
@@ -97,9 +115,17 @@ impl Identity {
         let mut buf = [0; 512];
         let mut remote = String::new();
         for turn in 0..3 {
-            if initiator && turn == 2 {
-                ensure!(self.node(ip)? == node, "node changed");
-                self.trust(&node, h.get_remote_static().context("missing public key")?)?;
+            if initiator
+                && turn == 2
+                && let Some(pin) = self.fingerprint(&node)
+            {
+                let fingerprint = hex::encode(Sha256::digest(
+                    h.get_remote_static().context("missing public key")?,
+                ));
+                ensure!(
+                    crate::vault::equal(pin.as_bytes(), fingerprint.as_bytes()),
+                    "peer key changed"
+                );
             }
             if (turn % 2 == 0) == initiator {
                 let n =
@@ -128,10 +154,49 @@ impl Identity {
             }
         }
         ensure!(self.node(ip)? == node, "node changed");
-        if !initiator {
-            self.trust(&node, h.get_remote_static().context("missing public key")?)?;
+        let key = h.get_remote_static().context("missing public key")?;
+        let fingerprint = hex::encode(Sha256::digest(key));
+        if let Some(stored) = self.fingerprint(&node) {
+            ensure!(
+                crate::vault::equal(stored.as_bytes(), fingerprint.as_bytes()),
+                "peer key changed"
+            );
+        } else {
+            let (decision, response) = tokio::sync::oneshot::channel();
+            tx.send(Event::Pair(
+                json!({
+                    "type":"LOCAL_PAIR_REQUEST", "ip":ip, "fingerprint":fingerprint,
+                    "name":remote, "node":node,
+                }),
+                decision,
+            ))
+            .await?;
+            ensure!(
+                matches!(
+                    tokio::time::timeout(ms(60000), response).await,
+                    Ok(Ok(true))
+                ),
+                "peer approval declined or expired"
+            );
+            ensure!(self.node(ip)? == node, "node changed");
+            self.trust(&node, key)?;
         }
-        Ok((h.into_transport_mode()?, remote))
+        let mut transport = h.into_transport_mode()?;
+        let expected = b"RA-Studio/pair-approved/v1";
+        let n = transport.write_message(expected, &mut buf)?;
+        sock.send(M::packet(buf[..n].to_vec()))
+            .await
+            .map_err(|_| anyhow::anyhow!("approval write"))?;
+        let proof = sock
+            .next()
+            .await
+            .and_then(|r| r.ok())
+            .and_then(Packet::bytes)
+            .context("peer approval")?;
+        ensure!(proof.len() == expected.len() + 16, "peer approval payload");
+        let n = transport.read_message(&proof, &mut buf)?;
+        ensure!(&buf[..n] == expected, "peer approval payload");
+        Ok((transport, remote))
     }
 }
 pub trait Packet: Sized {
@@ -200,8 +265,8 @@ mod tests {
     fn pins_and_records() -> Result<()> {
         let d = tempfile::tempdir()?;
         let dir = d.path().to_owned();
-        let a = Identity::new(Zeroizing::new([1; 32]), dir.clone())?;
-        let b = Identity::new(Zeroizing::new([2; 32]), dir.clone())?;
+        let a = Identity::new(Zeroizing::new([1; 32]), dir.clone(), None)?;
+        let b = Identity::new(Zeroizing::new([2; 32]), dir.clone(), None)?;
         let (mut x, mut y) = (a.start(true)?, b.start(false)?);
         let mut wire = [0; 256];
         let mut buf = [0; 256];
@@ -216,7 +281,7 @@ mod tests {
         }
         a.trust("device", x.get_remote_static().context("key")?)?;
         assert!(
-            Identity::new(Zeroizing::new([1; 32]), dir)?
+            Identity::new(Zeroizing::new([1; 32]), dir, None)?
                 .trust("device", &[3; 32])
                 .is_err()
         );

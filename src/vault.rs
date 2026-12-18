@@ -82,6 +82,14 @@ pub fn private(path: &Path) -> Result<()> {
     Ok(())
 }
 pub fn save(path: &Path, purpose: &[u8], input: Vec<u8>) -> Result<()> {
+    save_with(path, purpose, input, None)
+}
+pub fn save_with(
+    path: &Path,
+    purpose: &[u8],
+    input: Vec<u8>,
+    key: Option<&sealed::DataKey>,
+) -> Result<()> {
     let input = Zeroizing::new(input);
     let limit = if purpose == QUEUE {
         512 << 20
@@ -89,10 +97,22 @@ pub fn save(path: &Path, purpose: &[u8], input: Vec<u8>) -> Result<()> {
         64 << 20
     };
     ensure!(input.len() <= limit, "protected storage limit");
-    let ciphertext = sealed::seal(purpose, &input).context("protect storage")?;
+    let ciphertext = match key {
+        Some(key) => sealed::seal_keyed(key, purpose, &input),
+        None => sealed::seal(purpose, &input),
+    }
+    .context("protect storage")?;
     crate::storage::atomic(path, &ciphertext)
 }
 pub fn read(path: &Path, purpose: &[u8], migrate: bool) -> Result<sealed::Secret> {
+    read_with(path, purpose, migrate, None)
+}
+pub fn read_with(
+    path: &Path,
+    purpose: &[u8],
+    migrate: bool,
+    key: Option<&sealed::DataKey>,
+) -> Result<sealed::Secret> {
     let raw = bounded(
         path,
         if purpose == QUEUE {
@@ -101,6 +121,10 @@ pub fn read(path: &Path, purpose: &[u8], migrate: bool) -> Result<sealed::Secret
             (64 << 20) + 65536
         },
     )?;
+    if raw.starts_with(sealed::KEYED) {
+        return sealed::open_keyed(key.context("unlock the profile first")?, purpose, &raw)
+            .context("protected data failed authentication");
+    }
     if raw.starts_with(sealed::MAGIC) {
         return sealed::open(purpose, &raw).context("protected data failed authentication");
     }
@@ -111,7 +135,7 @@ pub fn read(path: &Path, purpose: &[u8], migrate: bool) -> Result<sealed::Secret
             && (purpose != QUEUE || (obj["workspaces"].is_array() && obj["events"].is_array())),
         "invalid migration"
     );
-    save(path, purpose, raw.to_vec())?;
+    save_with(path, purpose, raw.to_vec(), key)?;
     Ok(raw)
 }
 #[cfg(test)]

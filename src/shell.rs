@@ -83,24 +83,6 @@ impl Studio {
         if !desktop.installed() {
             state.status = "מגש המערכת אינו זמין. סגירת החלון תסיים את התוכנית.".into()
         }
-        match state.store.background() {
-            Ok(rx) => cx
-                .spawn(async move |this, cx| {
-                    while let Ok(msg) = rx.recv().await {
-                        if this
-                            .update(cx, |s, cx| {
-                                s.state.status = msg;
-                                cx.notify()
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach(),
-            Err(e) => state.status = e.to_string(),
-        }
         Self {
             grid: cx.new(|_| Grid),
             settings_scroll: Default::default(),
@@ -146,6 +128,26 @@ impl Studio {
             .map(|data| Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec()))),
         }
     }
+    pub(crate) fn start_storage_writer(&mut self, cx: &mut Context<Self>) {
+        match self.state.store.background() {
+            Ok(rx) => cx
+                .spawn(async move |this, cx| {
+                    while let Ok(msg) = rx.recv().await {
+                        if this
+                            .update(cx, |s, cx| {
+                                s.state.status = msg;
+                                cx.notify()
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach(),
+            Err(e) => self.state.status = e.to_string(),
+        }
+    }
     pub fn navigate(&mut self, page: Page) {
         if self.state.locked() || self.state.busy {
             return;
@@ -165,7 +167,6 @@ impl Studio {
             self.live.edits.clear();
             zeroize::Zeroize::zeroize(&mut self.live.output[1]);
             self.live.output = Default::default();
-            self.live.unix.clear();
             self.live.vault_editor = false;
             self.live.alerts.clear();
             self.live.suggested = None;
@@ -381,69 +382,72 @@ impl Studio {
                     .child(chip_status(&self.live)),
             )
             .child(drag())
+            .child(self.header_brand(cx))
             .child(
-                row()
-                    .id("find")
-                    .w(px(308. + 112. * self.search_progress()))
-                    .flex_shrink_0()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .bg(paint(FIELD))
-                    .border_1()
-                    .border_color(paint(if self.search { BLUE } else { 0x34383e }))
-                    .cursor_text()
-                    .hover(|s| s.border_color(paint(ACTIVE)))
-                    .child(
-                        mono("Ctrl + K", 10., MUTED)
-                            .flex_shrink_0()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(paint(PANEL)),
-                    )
-                    .child(crate::editor::Target::Search.surface(
-                        if self.search { &self.query } else { "" },
-                        if crate::locale::english() {
-                            "Search files, tasks and actions…"
-                        } else {
-                            "חיפוש קבצים, משימות ופעולות…\u{200f}"
-                        },
-                        Some(&self.search_edit),
-                        self.search,
-                        crate::editor::Style {
-                            right: !crate::locale::english(),
-                            ..Default::default()
-                        },
-                        cx,
-                    ))
-                    .child(icon(glyph!("search"), 14., BLUE))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_search();
-                        cx.notify();
-                    })),
-            )
-            .child(drag())
-            .child(
-                row()
-                    .flex_row()
-                    .gap(px(8.))
-                    .child(self.feedback_button(cx))
-                    .child(
-                        self.go(
-                            "brand",
-                            row()
-                                .flex_row()
-                                .gap(px(10.))
-                                .child(brand_version())
-                                .child(bold("R&A Studio Velocity", 13., TEXT))
-                                .child(self.logo(28.))
-                                .pr(px(4.)),
-                            Page::Board,
+                center().absolute().inset_0().child(
+                    row()
+                        .id("find")
+                        .occlude()
+                        .w(px(308. + 112. * self.search_progress()))
+                        .flex_shrink_0()
+                        .h(px(32.))
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .rounded(px(8.))
+                        .bg(paint(FIELD))
+                        .border_1()
+                        .border_color(paint(if self.search { BLUE } else { 0x34383e }))
+                        .cursor_text()
+                        .hover(|s| s.border_color(paint(ACTIVE)))
+                        .child(
+                            mono("Ctrl + K", 10., MUTED)
+                                .flex_shrink_0()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(paint(PANEL)),
+                        )
+                        .child(crate::editor::Target::Search.surface(
+                            if self.search { &self.query } else { "" },
+                            if crate::locale::english() {
+                                "Search files, tasks and actions…"
+                            } else {
+                                "חיפוש קבצים, משימות ופעולות…\u{200f}"
+                            },
+                            Some(&self.search_edit),
+                            self.search,
+                            crate::editor::Style {
+                                right: !crate::locale::english(),
+                                ..Default::default()
+                            },
                             cx,
-                        ),
-                    ),
+                        ))
+                        .child(icon(glyph!("search"), 14., BLUE))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_search();
+                            cx.notify();
+                        })),
+                ),
+            )
+    }
+    fn header_brand(&self, cx: &Context<Self>) -> Div {
+        row()
+            .flex_row()
+            .gap(px(8.))
+            .child(self.feedback_button(cx))
+            .child(
+                self.go(
+                    "brand",
+                    row()
+                        .flex_row()
+                        .gap(px(10.))
+                        .child(brand_version())
+                        .child(bold("R&A Studio Velocity", 13., TEXT))
+                        .child(self.logo(28.))
+                        .pr(px(4.)),
+                    Page::Board,
+                    cx,
+                ),
             )
     }
     pub fn settings_position(&self) -> f32 {
@@ -564,7 +568,8 @@ impl Studio {
                 row()
                     .id("collapse")
                     .h(px(32.))
-                    .px(px(10.))
+                    .when(compact, |d| d.size(px(36.)).self_center().justify_center())
+                    .when(!compact, |d| d.px(px(10.)))
                     .rounded(px(8.))
                     .bg(paint(FIELD))
                     .border_1()
@@ -662,7 +667,8 @@ impl Studio {
         let results = self.results();
         let offset = self.selected.saturating_sub(8);
         let mut list = panel()
-            .w(px(408. + 12. * self.search_progress()))
+            .w(px(308. + 112. * self.search_progress()))
+            .bg(glass(PANEL, 0.86))
             .p(px(6.))
             .shadow_lg();
         if results.is_empty() {
@@ -710,7 +716,18 @@ impl Studio {
                     cx.notify();
                 }),
             ))
-            .child(list.occlude())
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(16.))
+                            .bg(crate::ui::frost()),
+                    )
+                    .child(list.occlude()),
+            )
     }
 }
 fn chip_status(l: &crate::live::Live) -> Div {
@@ -752,6 +769,9 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::locale::configure(&self.state.store, window.appearance());
         self.desktop.sync_icons(crate::locale::light());
+        if self.page == Page::Security && self.scan.is_none() && !self.state.locked() {
+            self.start_scan(cx);
+        }
         if self.page == Page::Security && self.scan.as_ref().is_some_and(|s| s.animating()) {
             window.request_animation_frame()
         }
@@ -815,6 +835,12 @@ impl Render for Studio {
         {
             self.rail_width = width;
         }
+        if self.page == Page::Tools && self.live.tool_tab == 2 {
+            self.live
+                .fields
+                .entry("timestamp")
+                .or_insert_with(|| (crate::engine::protocol::now() / 1000).to_string());
+        }
         self.media_frame(window, cx);
         let t = ease_out(t);
         let root = col()
@@ -858,7 +884,11 @@ impl Render for Studio {
                             .left(px(
                                 (if crate::locale::english() { -4. } else { 4. }) * (1. - t)
                             ))
-                            .child(self.screen(window.viewport_size().width >= px(1024.), cx)),
+                            .child(self.screen(
+                                window.viewport_size().width >= px(1024.),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(self.rail(cx)),
             )
@@ -914,6 +944,10 @@ impl Render for Studio {
                         })),
                 )
             })
+            .when_some(
+                self.live.pairing.as_ref().filter(|_| !self.state.locked()),
+                |s, p| s.child(self.pair_prompt(p, cx)),
+            )
             .when_some(picker, |s, p| s.child(p))
             .when_some(self.feedback.as_deref(), |s, f| s.child(f.view(window, cx)))
     }

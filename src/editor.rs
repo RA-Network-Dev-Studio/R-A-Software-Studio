@@ -18,6 +18,19 @@ struct Snapshot {
 }
 
 pub const MARKS: [&str; 5] = ["**", "*", "__", "`", "```"];
+
+pub fn markup_shortcut(key: &Keystroke) -> Option<usize> {
+    if !key.modifiers.control || key.modifiers.alt {
+        return None;
+    }
+    match key.key.as_str() {
+        "b" => Some(0),
+        "i" => Some(1),
+        "u" => Some(2),
+        "e" => Some(if key.modifiers.shift { 4 } else { 3 }),
+        _ => None,
+    }
+}
 #[derive(Default)]
 pub struct Editor {
     pub text: Zeroizing<String>,

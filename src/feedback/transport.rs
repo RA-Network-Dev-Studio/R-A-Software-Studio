@@ -217,7 +217,15 @@ pub fn client() -> Result<Client, Error> {
 pub fn configured() -> bool {
     !CONFIG.is_empty() || std::env::var_os("RA_FEEDBACK_WEBHOOK_URL").is_some()
 }
+fn embedded_destination() -> Option<Zeroizing<String>> {
+    let a = include_bytes!(concat!(env!("OUT_DIR"), "/feedback-a.bin"));
+    let b = include_bytes!(concat!(env!("OUT_DIR"), "/feedback-b.bin"));
+    secret::open(&secret::join(a, b), CONFIG)
+}
 fn destination() -> Option<Zeroizing<String>> {
+    if !CONFIG.is_empty() {
+        return embedded_destination();
+    }
     if let Ok(v) = std::env::var("RA_FEEDBACK_WEBHOOK_URL") {
         use base64::Engine as _;
         let v = Zeroizing::new(v);
@@ -228,7 +236,7 @@ fn destination() -> Option<Zeroizing<String>> {
         let value = std::str::from_utf8(&secret).ok()?;
         return secret::valid_url(value).then(|| Zeroizing::new(value.into()));
     }
-    secret::open(CONFIG)
+    None
 }
 pub(crate) fn protected_config() -> Option<bool> {
     configured().then(|| destination().is_some())
@@ -303,7 +311,7 @@ mod tests {
     #[test]
     fn embedded_build_record() {
         if !CONFIG.is_empty() {
-            let value = secret::open(CONFIG).expect("authenticated build data");
+            let value = embedded_destination().expect("authenticated build data");
             assert!(secret::valid_url(&value));
             assert_eq!(binary_check(), Some(true));
             assert!(!CONFIG.windows(value.len()).any(|b| b == value.as_bytes()));
