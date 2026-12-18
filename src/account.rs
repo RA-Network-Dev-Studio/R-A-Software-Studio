@@ -1302,11 +1302,7 @@ impl Studio {
                 )
                 .child(
                     label(
-                        if crate::locale::english() {
-                            "Removes the active profile and saves its encrypted workspace in an archive."
-                        } else {
-                            "הפרופיל הפעיל יוסר וסביבת העבודה המוצפנת תישמר בארכיון."
-                        },
+                        "Removes the active profile and saves its encrypted workspace in an archive.",
                         12.,
                         MUTED,
                     )
@@ -1327,7 +1323,7 @@ impl Studio {
                                     .bg(glass(RED, 0.13))
                                     .border_1()
                                     .border_color(glass(RED, 0.5))
-                                    .child(bold(if crate::locale::english() { "Delete and archive profile" } else { "מחק והעבר לארכיון" }, 12., RED))
+                                    .child(bold("Delete and archive profile", 12., RED))
                                     .child(icon(glyph!("trash-2"), 14., RED)),
                                 cx,
                                 |s, _| {
