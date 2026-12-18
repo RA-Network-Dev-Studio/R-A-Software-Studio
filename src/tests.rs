@@ -292,3 +292,19 @@ fn workspace_refuses_plaintext_downgrade() -> Result<()> {
     assert_eq!(std::fs::read(p)?, b"{}");
     Ok(())
 }
+
+#[test]
+fn workspace_immediate_park_and_resume_drains_latest_snapshot() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::open(temp.path().to_path_buf(), None)?;
+    let key = Zeroizing::new([42; 32]);
+    store.enable_password(key.clone())?;
+    let _errors = store.background()?;
+    for value in ["light", "system", "dark", "light"] {
+        store.put(THEME, value)?;
+    }
+    store.park();
+    store.enable_password(key)?;
+    assert_eq!(store.get(THEME, ""), "light");
+    Ok(())
+}

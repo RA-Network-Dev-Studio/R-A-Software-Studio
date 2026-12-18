@@ -14,6 +14,8 @@ pub struct Identity {
     allowed: Mutex<HashMap<String, String>>,
     pins: Mutex<HashMap<String, String>>,
     pub(super) handshakes: tokio::sync::Semaphore,
+    pub(super) listeners: tokio::sync::Semaphore,
+    pub(super) voice: tokio::sync::watch::Sender<bool>,
 }
 impl Identity {
     pub fn new(
@@ -38,6 +40,8 @@ impl Identity {
             allowed: Default::default(),
             pins: Mutex::new(pins),
             handshakes: tokio::sync::Semaphore::new(4),
+            listeners: tokio::sync::Semaphore::new(12),
+            voice: tokio::sync::watch::channel(false).0,
         })
     }
     pub fn refresh(&self, scan: &V) {
@@ -102,6 +106,7 @@ impl Identity {
         initiator: bool,
         display: &str,
         tx: &Tx,
+        allow_pairing: bool,
     ) -> Result<(TransportState, String)>
     where
         S: futures_util::Stream<Item = std::result::Result<M, M::Err>>
@@ -111,7 +116,18 @@ impl Identity {
     {
         use futures_util::{SinkExt, StreamExt};
         let node = self.node(ip)?;
-        let mut h = self.start(initiator)?;
+        let mut h = if allow_pairing {
+            self.start(initiator)?
+        } else {
+            let builder = snow::Builder::new("Noise_XX_25519_ChaChaPoly_SHA256".parse()?)
+                .local_private_key(self.key.as_ref())?
+                .prologue(b"RA-Studio/voice-presence/v1")?;
+            if initiator {
+                builder.build_initiator()?
+            } else {
+                builder.build_responder()?
+            }
+        };
         let mut buf = [0; 512];
         let mut remote = String::new();
         for turn in 0..3 {
@@ -162,6 +178,7 @@ impl Identity {
                 "peer key changed"
             );
         } else {
+            ensure!(allow_pairing, "unpaired presence connection");
             let (decision, response) = tokio::sync::oneshot::channel();
             tx.send(Event::Pair(
                 json!({

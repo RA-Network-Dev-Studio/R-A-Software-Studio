@@ -49,6 +49,9 @@ impl HandshakeMessageClientKeyExchange {
         reader.read_to_end(&mut data)?;
 
         // If parsed as PSK return early and only populate PSK Identity Hint
+        if data.len() < 2 {
+            return Err(Error::ErrBufferTooSmall);
+        }
         let psk_length = ((data[0] as u16) << 8) | data[1] as u16;
         if data.len() == psk_length as usize + 2 {
             return Ok(HandshakeMessageClientKeyExchange {

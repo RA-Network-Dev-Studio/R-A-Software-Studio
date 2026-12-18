@@ -153,17 +153,6 @@ impl Studio {
                     cx.notify()
                 }))
         };
-        let disabled = |ic, title| {
-            chip(ic, title, false)
-                .h(px(38.))
-                .px(px(18.))
-                .rounded(px(10.))
-                .opacity(if matches!(title, "השתקה מלאה" | "השתק מיקרופון") {
-                    1.
-                } else {
-                    0.55
-                })
-        };
         let warning = row()
             .h(px(74.))
             .flex_shrink_0()
@@ -186,8 +175,16 @@ impl Studio {
             .child(refresh("voice-refresh"))
             .child(div().flex_1())
             .child(stack(
-                "נדרש חיבור פעיל ל־Tailscale",
-                "לא ניתן לפתוח שיחת קול כשחיבור הרשת כבוי או מנותק.",
+                if crate::locale::english() {
+                    "Tailscale is offline"
+                } else {
+                    "אין חיבור ל־Tailscale"
+                },
+                if crate::locale::english() {
+                    "You can join locally. Audio can be shared when a peer connects."
+                } else {
+                    "אפשר להיכנס לחדר המקומי ולהמתין לחיבור של עמית."
+                },
             ))
             .child(
                 center()
@@ -235,20 +232,26 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .when(!connected, |r| {
+                    .when(!self.media.room(), |r| {
                         r.child(
-                            chip(glyph!("phone"), "התחל שיחת קול", true)
-                                .h(px(40.))
-                                .px(px(16.))
-                                .when(offline, |d| d.opacity(0.5))
-                                .when(!offline, |d| d.cursor_pointer())
-                                .id("voice-needs-peer")
-                                .hover(|d| d.bg(paint(HOVER)))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.state.status = "יש להתחבר למכשיר כדי להתחיל שיחה".into();
-                                    s.send(crate::engine::protocol::msg("PEER_LIST_REQUEST"));
-                                    cx.notify()
-                                })),
+                            chip(
+                                glyph!("phone"),
+                                if crate::locale::english() {
+                                    "Join voice room"
+                                } else {
+                                    "כניסה לחדר קולי"
+                                },
+                                true,
+                            )
+                            .h(px(40.))
+                            .px(px(16.))
+                            .id("join-voice")
+                            .cursor_pointer()
+                            .hover(|d| d.bg(paint(HOVER)))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.media.command("call");
+                                cx.notify();
+                            })),
                         )
                     })
                     .when(connected, |r| {
@@ -268,56 +271,118 @@ impl Studio {
                             )),
                     ),
             )
-            .when(connected, |s| s.child(self.native_call(cx)))
-            .when(!connected, |s| {
-                s.child(
-                    col()
-                        .id("voice-devices")
-                        .gap(px(20.))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .when(offline, |s| s.child(warning))
-                        .child(discovery),
-                )
-                .child(
-                    center().child(
-                        row()
-                            .gap(px(8.))
-                            .p(px(8.))
-                            .rounded(px(16.))
-                            .border_1()
-                            .border_color(paint(BORDER))
-                            .bg(paint(0x0b111a))
-                            .child(
-                                disabled(glyph!("phone"), "התחל שיחת קול")
-                                    .bg(paint(0x0d3026))
-                                    .when(!offline, |s| s.opacity(1.).border_color(paint(GREEN)))
-                                    .id("voice-needs-peer-bottom")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.state.status = "יש להתחבר למכשיר כדי להתחיל שיחה".into();
-                                        s.send(crate::engine::protocol::msg("PEER_LIST_REQUEST"));
-                                        cx.notify()
-                                    })),
-                            )
-                            .child(
-                                center()
-                                    .size(px(38.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(paint(LINE))
-                                    .bg(paint(FIELD))
-                                    .opacity(0.55)
-                                    .child(icon(glyph!("video-off"), 15., MUTED)),
-                            )
-                            .child(disabled(glyph!("monitor-up"), "שתף מסך"))
-                            .child(disabled(glyph!("headphones"), "השתקה מלאה"))
-                            .child(disabled(glyph!("mic"), "השתק מיקרופון")),
-                    ),
-                )
+            .child(self.voice_presence(cx))
+            .when(connected || self.media.room() || self.media.playing, |s| {
+                s.child(self.native_call(cx))
             })
+            .when(
+                !connected && !self.media.room() && !self.media.playing,
+                |s| {
+                    s.child(
+                        col()
+                            .id("voice-devices")
+                            .gap(px(20.))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(offline, |d| d.child(warning))
+                            .child(discovery),
+                    )
+                },
+            )
     }
+
+    fn voice_presence(&self, cx: &Context<Self>) -> Div {
+        let en = crate::locale::english();
+        let mut badge = row().gap(px(7.)).flex_wrap().flex_shrink_0();
+        let mut count = 0;
+        if self.media.room() {
+            count += 1;
+            badge = badge.child(self.voice_member(
+                self.state.name(),
+                Some(self.avatar(22.)),
+                "self",
+                cx,
+            ));
+        }
+        for p in &self.live.peers {
+            let ip = crate::engine::protocol::text(p, "tailscaleIp");
+            if self.live.voice_peers.contains(ip)
+                || (self.live.voice_peer && self.live.peer["tailscaleIp"] == ip)
+            {
+                count += 1;
+                badge = badge.child(self.voice_member(
+                    crate::engine::protocol::text(p, "hostName").to_owned(),
+                    None,
+                    ip,
+                    cx,
+                ));
+            }
+        }
+        row().gap(px(8.)).flex_shrink_0().when(count > 0, |d| {
+            d.child(badge).child(
+                label(
+                    format!(
+                        "{} · {count}",
+                        if en {
+                            "In Voice Call"
+                        } else {
+                            "בשיחה כעת"
+                        }
+                    ),
+                    12.,
+                    GREEN,
+                )
+                .px(px(9.))
+                .py(px(5.))
+                .rounded_full()
+                .bg(glass(GREEN, 0.11)),
+            )
+        })
+    }
+
+    fn voice_member(
+        &self,
+        name: String,
+        avatar: Option<AnyElement>,
+        id: &str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let target = id.to_owned();
+        let initials: String = name.chars().take(2).collect();
+        row()
+            .gap(px(6.))
+            .rounded_full()
+            .border_1()
+            .border_color(paint(LINE))
+            .bg(paint(PANEL))
+            .px(px(8.))
+            .py(px(4.))
+            .child(avatar.unwrap_or_else(|| {
+                center()
+                    .size(px(22.))
+                    .rounded_full()
+                    .bg(glass(BLUE, 0.18))
+                    .child(bold(initials, 10., BLUE))
+                    .into_any_element()
+            }))
+            .child(label(name, 12., TEXT))
+            .child(if id != "self" && self.live.peer["tailscaleIp"] != id {
+                self.action(SharedString::from(format!("join-room-peer-{id}")), if crate::locale::english() { "Connect" } else { "חיבור" }, cx, move |s,_| {
+                    s.send(serde_json::json!({"type":"CONNECT_PEER","peerIp":target,"localDisplayName":s.state.name()}));
+                }).h(px(24.)).into_any_element()
+            } else { div().into_any_element() })
+            .with_animation(
+                SharedString::from(format!("voice-member-{id}")),
+                Animation::new(std::time::Duration::from_millis(140)),
+                |d, t| {
+                    d.opacity(ease_out(t))
+                        .relative()
+                        .top(px(3. * (1. - ease_out(t))))
+                },
+            )
+    }
+
     fn settings(&self, cx: &Context<Self>) -> Div {
         let mut menu = panel()
             .relative()

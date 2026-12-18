@@ -72,12 +72,18 @@ try {
             Copy-Item -LiteralPath $f.FullName -Destination $payloadDir
         }
         $payload = Join-Path $staging 'payload.zip'
-        $packer = Start-Process -WindowStyle Hidden -FilePath 'target/release/velocity-installer.exe' -ArgumentList ('--pack "'+(Join-Path $root $payloadDir)+'" "'+(Join-Path $root $payload)+'"') -Wait -PassThru
+        $packer = Start-Process -WindowStyle Hidden -FilePath 'target/release/ra-studio.exe' -ArgumentList ('--pack-installer "'+(Join-Path $root $payloadDir)+'" "'+(Join-Path $root $payload)+'"') -Wait -PassThru
         if ($packer.ExitCode) { throw 'Native installer compression failed' }
+        $oldFlags = $env:RUSTFLAGS
+        try {
+            $env:RUSTFLAGS = "$oldFlags -C target-feature=+crt-static"
+            cargo build --release --locked --manifest-path installer/bootstrap/Cargo.toml --target-dir target/installer-bootstrap
+            if ($LASTEXITCODE) { throw 'Native bootstrap build failed' }
+        } finally { $env:RUSTFLAGS = $oldFlags }
         $piece = [IO.File]::OpenRead((Resolve-Path $payload))
         $file = [IO.File]::Create((Join-Path $root $installer))
         try {
-            $stub = [IO.File]::OpenRead((Resolve-Path target/release/velocity-installer.exe))
+            $stub = [IO.File]::OpenRead((Resolve-Path target/installer-bootstrap/release/velocity-bootstrap.exe))
             try { $stub.CopyTo($file) } finally { $stub.Dispose() }
             $piece.CopyTo($file)
             $len = [BitConverter]::GetBytes([long]$piece.Length)

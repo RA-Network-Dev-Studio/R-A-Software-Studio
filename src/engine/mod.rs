@@ -36,6 +36,7 @@ enum Role {
 #[derive(Debug)]
 enum Event {
     PeerLatency(Uuid, u64),
+    VoiceSeen(String, bool),
     Pair(V, tokio::sync::oneshot::Sender<bool>),
     CoreBound(SocketAddr),
     Join(Uuid, Role, String, String, Client, Option<Uuid>),
@@ -189,6 +190,8 @@ struct Retry {
     next: Option<Instant>,
 }
 struct Hub {
+    voice_watch: bool,
+    voice_jobs: HashMap<String, tokio::task::JoinHandle<()>>,
     pairing: Option<(Uuid, tokio::sync::oneshot::Sender<bool>)>,
     identity: Option<Arc<channel::Identity>>,
     retry: Option<Retry>,
@@ -288,6 +291,53 @@ impl Hub {
         self.attempt = None;
         if let Some((id, _)) = self.peer.take() {
             self.clients.remove(&id);
+        }
+    }
+    fn refresh_voice_watch(&mut self) {
+        let wanted: Vec<_> = self
+            .identity
+            .as_ref()
+            .filter(|_| self.voice_watch)
+            .into_iter()
+            .flat_map(|keys| {
+                self.main.scan["peers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| keys.fingerprint(text(p, "id")).is_some())
+            })
+            .map(|p| text(p, "tailscaleIp").to_owned())
+            .take(8)
+            .collect();
+        let removed: Vec<_> = self
+            .voice_jobs
+            .keys()
+            .filter(|ip| !wanted.contains(ip))
+            .cloned()
+            .collect();
+        for ip in removed {
+            if let Some(job) = self.voice_jobs.remove(&ip) {
+                job.abort();
+            }
+            self.publish(json!({"type":"LOCAL_VOICE_SEEN","ip":ip,"joined":false}));
+        }
+        if let Some(keys) = &self.identity {
+            for ip in wanted {
+                let keys = keys.clone();
+                let tx = self.tx.clone();
+                let port = self.port;
+                self.voice_jobs.entry(ip.clone()).or_insert_with(|| {
+                    tokio::spawn(async move {
+                        loop {
+                            let _ = network::observe_presence(&tx, &ip, port, &keys).await;
+                            if tx.send(Event::VoiceSeen(ip.clone(), false)).await.is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(ms(6000)).await;
+                        }
+                    })
+                });
+            }
         }
     }
     fn peer_send(&self, m: V) {
@@ -435,6 +485,36 @@ impl Hub {
                 }
                 "UNWATCH_FOLDER" => self.core.select(None, true)?,
                 _ => {}
+            }
+            return Ok(());
+        }
+        if id.is_nil() && kind == "LOCAL_VOICE_ROOM" {
+            let joined = v["joined"] == true;
+            if let Some(keys) = &self.identity {
+                let changed = keys.voice.send_if_modified(|state| {
+                    if *state == joined {
+                        false
+                    } else {
+                        *state = joined;
+                        true
+                    }
+                });
+                if changed {
+                    self.peer_send(
+                        json!({"type":"VOICE_PRESENCE","joined":joined,"timestamp":now()}),
+                    );
+                }
+            }
+            self.voice_watch = v["watch"] == true;
+            self.refresh_voice_watch();
+            return Ok(());
+        }
+        if kind == "VOICE_PRESENCE" {
+            if role == Role::Peer
+                && v["joined"].is_boolean()
+                && self.peer.as_ref().is_some_and(|(active, _)| *active == id)
+            {
+                self.publish(json!({"type":"LOCAL_VOICE_PEER","joined":v["joined"]}));
             }
             return Ok(());
         }
@@ -619,6 +699,10 @@ impl Hub {
                 self.clients.insert(id, (role, tx));
                 if role == Role::Peer {
                     self.status("connected", "");
+                    if let Some(keys) = &self.identity {
+                        self.peer_send(json!({"type":"VOICE_PRESENCE","joined":*keys.voice.borrow(),"timestamp":now()}));
+                    }
+                    self.refresh_voice_watch();
                     self.resume(true).await?
                 } else if role == Role::Ui {
                     self.direct(id,json!({"type":"ENGINE_HELLO","timestamp":now(),"version":VERSION,"port":self.port,"self":self.main.scan["self"],"connectedPeer":self.peer.as_ref().map(|p|&p.1),"watchedFolder":self.disk.root,"pollIntervalMs":self.main.interval}))
@@ -644,7 +728,17 @@ impl Hub {
             Event::Health(reply) => {
                 let _ = reply.send(self.health());
             }
-            Event::Scan(core, r) => self.scanned(core, r),
+            Event::Scan(core, r) => {
+                self.scanned(core, r);
+                if !core && self.voice_watch {
+                    self.refresh_voice_watch();
+                }
+            }
+            Event::VoiceSeen(ip, joined) => {
+                if self.voice_jobs.contains_key(&ip) {
+                    self.publish(json!({"type":"LOCAL_VOICE_SEEN","ip":ip,"joined":joined}));
+                }
+            }
             Event::PeerLatency(id, micros) => {
                 if self.peer.as_ref().is_some_and(|(active, _)| *active == id) {
                     let _ = self
@@ -798,6 +892,8 @@ async fn run(
         let _ = ui.try_send(error("RA_CORE_ADDR must be loopback"));
     }
     let mut h = Hub {
+        voice_watch: false,
+        voice_jobs: HashMap::new(),
         pairing: None,
         identity: Some(identity.clone()),
         tx,

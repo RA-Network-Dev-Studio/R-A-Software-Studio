@@ -195,6 +195,26 @@ async fn endpoint(
             StatusCode::NOT_FOUND.into_response()
         };
     };
+    if !s.core && q.get("role").is_some_and(|r| r == "presence") {
+        let Some(keys) = s.identity.as_ref() else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        if (!tailnet_ip(ip) && !(cfg!(test) && local))
+            || headers.contains_key("origin")
+            || keys
+                .node(&ip.to_string())
+                .ok()
+                .and_then(|id| keys.fingerprint(&id))
+                .is_none()
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        return ws.max_frame_size(512).max_message_size(512).on_upgrade(
+            move |mut sock| async move {
+                let _ = serve_presence(&mut sock, &s, &ip.to_string()).await;
+            },
+        );
+    }
     let role = if s.core {
         let origin = headers
             .get("origin")
@@ -283,7 +303,12 @@ async fn session(
                 return;
             }
         }
-        match timeout(ms(70000), keys.handshake(&mut sock, &ip, false, "", &s.tx)).await {
+        match timeout(
+            ms(70000),
+            keys.handshake(&mut sock, &ip, false, "", &s.tx, true),
+        )
+        .await
+        {
             Ok(Ok((t, name))) => {
                 display_name = name;
                 Some(t)
@@ -405,9 +430,12 @@ pub async fn dial(
     .await??;
     let mut secure = if let Some(keys) = &identity {
         Some(
-            timeout(ms(70000), keys.handshake(&mut sock, &ip, true, &name, &tx))
-                .await??
-                .0,
+            timeout(
+                ms(70000),
+                keys.handshake(&mut sock, &ip, true, &name, &tx, true),
+            )
+            .await??
+            .0,
         )
     } else {
         None
@@ -461,6 +489,79 @@ async fn native_status_when_service_is_available() -> Result<()> {
     if std::env::var_os("RA_TEST_SERVICE").is_some() {
         let status = scan(false).await?;
         assert!(status["peers"].is_array() && status["backendState"].is_string());
+    }
+    Ok(())
+}
+
+async fn serve_presence(
+    sock: &mut axum::extract::ws::WebSocket,
+    server: &Server,
+    ip: &str,
+) -> Result<()> {
+    let keys = server.identity.as_ref().context("presence identity")?;
+    let _listener = keys.listeners.try_acquire()?;
+    let (mut transport, _) = timeout(
+        ms(6000),
+        keys.handshake(sock, ip, false, "", &server.tx, false),
+    )
+    .await??;
+    let mut state = keys.voice.subscribe();
+    let mut ping = tokio::time::interval(ms(25000));
+    ping.tick().await;
+    loop {
+        let joined = *state.borrow_and_update();
+        let mut data = [0; 17];
+        let n = transport.write_message(&[u8::from(joined)], &mut data)?;
+        timeout(
+            ms(2500),
+            sock.send(Message::Binary(data[..n].to_vec().into())),
+        )
+        .await??;
+        tokio::select! {
+            result = state.changed() => { result?; }
+            _ = ping.tick() => {},
+            input = sock.recv() => match input {
+                Some(Ok(Message::Pong(_))) => {},
+                _ => return Ok(()),
+            },
+        }
+    }
+}
+
+pub(super) async fn observe_presence(
+    tx: &Tx,
+    ip: &str,
+    port: u16,
+    keys: &channel::Identity,
+) -> Result<()> {
+    let options = WebSocketConfig::default()
+        .max_message_size(Some(512))
+        .max_frame_size(Some(512));
+    let (mut sock, _) = timeout(
+        ms(4500),
+        tokio_tungstenite::connect_async_with_config(
+            format!("ws://{ip}:{port}/?role=presence"),
+            Some(options),
+            true,
+        ),
+    )
+    .await??;
+    let (mut state, _) =
+        timeout(ms(6000), keys.handshake(&mut sock, ip, true, "", tx, false)).await??;
+    let mut last = None;
+    while let Some(packet) = timeout(ms(32000), sock.next()).await? {
+        let Out::Binary(packet) = packet? else { break };
+        ensure!(packet.len() == 17, "presence packet");
+        let mut out = [0; 17];
+        ensure!(
+            state.read_message(&packet, &mut out)? == 1 && out[0] <= 1,
+            "presence state"
+        );
+        let joined = out[0] == 1;
+        if last != Some(joined) {
+            last = Some(joined);
+            tx.send(Event::VoiceSeen(ip.to_owned(), joined)).await?;
+        }
     }
     Ok(())
 }

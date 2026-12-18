@@ -1,0 +1,19 @@
+[package]
+name = "velocity-bootstrap"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+tempfile = "3"
+winreg = "0.56"
+sha2 = "0.10"
+zip = { version = "9.0.5", default-features = false, features = ["zstd"] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "z"
+panic = "abort"
+strip = "symbols"
+
+[workspace]

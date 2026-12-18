@@ -41,6 +41,7 @@ pub struct Account {
     pub code: bool,
     pub(crate) mode: Mode,
     username: String,
+    remember_login: bool,
     pass: Zeroizing<String>,
     new_pass: Zeroizing<String>,
     removal: Zeroizing<String>,
@@ -67,9 +68,19 @@ fn image(value: Option<&str>) -> Option<Arc<Image>> {
 }
 impl Account {
     pub fn new() -> Self {
-        let store = Store::load().unwrap_or_else(|e| fatal(e));
+        let mut store = Store::load().unwrap_or_else(|e| fatal(e));
         let mut auth = Auth::open(&store.dir).unwrap_or_else(|e| fatal(e));
-        if auth.session.is_some() {
+        let mut status = String::new();
+        if let Some(key) = auth
+            .session
+            .as_ref()
+            .and_then(crate::auth::Session::data_key)
+        {
+            if let Err(error) = store.enable_password(key) {
+                auth.lock().unwrap_or_else(|e| fatal(e));
+                status = error.to_string();
+            }
+        } else if auth.session.is_some() {
             auth.lock().unwrap_or_else(|e| fatal(e));
         }
         let mut state = Self {
@@ -86,6 +97,7 @@ impl Account {
             code: false,
             mode: Mode::Normal,
             username: String::new(),
+            remember_login: false,
             pass: Default::default(),
             new_pass: Default::default(),
             removal: Default::default(),
@@ -101,6 +113,7 @@ impl Account {
             state.store.park();
         }
         state.reset_fields();
+        state.status = status;
         state.images();
         if let Some(msg) = &state.store.warning {
             state.status = msg.clone()
@@ -136,6 +149,7 @@ impl Account {
         self.column_menu = false;
         self.edits.clear();
         self.volume_drag = None;
+        self.remember_login = false;
         self.pass = Default::default();
         self.new_pass = Default::default();
         self.removal = Default::default();
@@ -486,6 +500,7 @@ impl Studio {
         let password = std::mem::take(&mut self.state.pass);
         let changed = matches!(action, Action::Change(_));
         let unlock = matches!(action, Action::Login | Action::Register(_));
+        let remember = (unlock && self.state.remember_login) || (changed && auth.remember);
         let job = cx.background_spawn(async move {
             auth.remember = false;
             let res = auth.run(action, &password).and_then(|()| {
@@ -512,7 +527,11 @@ impl Studio {
                     v.state.reset_fields();
                     v.state.images();
                     if changed {
-                        v.state.status = "הסיסמה שונתה".into();
+                        let saved = v.state.auth.as_mut().map(|a| a.remember_device(remember));
+                        v.state.status = match saved {
+                            Some(Err(error)) => error.to_string(),
+                            _ => "הסיסמה שונתה".into(),
+                        };
                     } else if v.state.locked() {
                         v.stop_session();
                         v.page = Page::Login;
@@ -532,6 +551,11 @@ impl Studio {
                             v.page = Page::Login;
                             cx.notify();
                             return;
+                        }
+                        if let Some(auth) = v.state.auth.as_mut()
+                            && let Err(error) = auth.remember_device(remember)
+                        {
+                            v.state.status = error.to_string();
                         }
                         v.start_storage_writer(cx);
                         v.engine = Self::start_engine(&v.state, cx);
@@ -760,31 +784,62 @@ impl Studio {
                 s.child(deferred(menu))
             })
     }
-    fn password_notice() -> Div {
+    fn remember_toggle(&self, login: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let checked = if login {
+            self.state.remember_login
+        } else {
+            self.state.auth.as_ref().is_some_and(|a| a.remember)
+        };
         let en = crate::locale::english();
-        row()
+        let content = row()
             .w_full()
             .min_h(px(55.))
             .justify_end()
+            .when(en, |d| d.flex_row_reverse())
             .px(px(14.))
             .gap(px(10.))
             .bg(paint(PANEL))
             .rounded(px(12.))
             .border_1()
-            .border_color(paint(LINE))
+            .border_color(paint(if checked { BLUE } else { LINE }))
             .child(stack(
                 if en {
-                    "Password protected"
+                    "Stay signed in on this device"
                 } else {
-                    "מוגן בסיסמה"
+                    "הישאר מחובר במחשב זה"
                 },
                 if en {
-                    "Unlocks with your password each time"
+                    "Protected by your Windows account"
                 } else {
-                    "נדרשת הסיסמה בכל פתיחה"
+                    "מוגן באמצעות חשבון Windows שלך"
                 },
             ))
-            .child(icon(glyph!("lock-keyhole"), 16., MUTED))
+            .child(icon(
+                if checked {
+                    glyph!("check")
+                } else {
+                    glyph!("square")
+                },
+                16.,
+                if checked { BLUE } else { MUTED },
+            ));
+        self.button(
+            if login {
+                "remember-login"
+            } else {
+                "remember-settings"
+            },
+            content,
+            cx,
+            move |v, _| {
+                if login {
+                    v.state.remember_login = !checked;
+                } else if let Some(auth) = v.state.auth.as_mut() {
+                    auth.remember_device(!checked)?;
+                }
+                Ok(())
+            },
+        )
     }
     pub fn auth_form(&self, cx: &Context<Self>) -> Div {
         let reg = self.state.register();
@@ -837,7 +892,35 @@ impl Studio {
                 .child(self.avatar(40.))
         })
         .child(self.input(Field::Password, "סיסמה", cx))
-        .child(Self::password_notice())
+        .child(self.remember_toggle(true, cx))
+        .when(!reg, |d| {
+            d.child(self.button(
+                "forget-device",
+                chip(
+                    glyph!("lock-keyhole"),
+                    if crate::locale::english() {
+                        "Forget this device"
+                    } else {
+                        "שכח חיבור שמור"
+                    },
+                    false,
+                ),
+                cx,
+                |v, _| {
+                    v.state.remember_login = false;
+                    if let Some(auth) = v.state.auth.as_mut() {
+                        auth.forget()?;
+                    }
+                    v.state.status = if crate::locale::english() {
+                        "Saved sign-in cleared"
+                    } else {
+                        "החיבור השמור נמחק"
+                    }
+                    .into();
+                    Ok(())
+                },
+            ))
+        })
         .child(
             self.button(
                 "submit",
@@ -1225,7 +1308,7 @@ impl Studio {
                         ))),
                 ),
         )
-        .child(Self::password_notice())
+        .child(self.remember_toggle(false, cx))
     }
     fn commit_volume(&mut self) {
         if let Some(volume) = self.state.volume_drag.take() {

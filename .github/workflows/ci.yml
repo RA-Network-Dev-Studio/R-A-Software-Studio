@@ -32,6 +32,10 @@ jobs:
       - run: ./scripts/scan-secrets.ps1
       - name: Generate verification manifest
         run: |
+          $binary = Get-Item target/release/ra-studio.exe
+          if ($binary.Length -le 0 -or $binary.Length -gt 32MB) {
+            throw "Release executable outside the 32 MiB budget ($($binary.Length) bytes)"
+          }
           $hash = (Get-FileHash target/release/ra-studio.exe).Hash.ToLowerInvariant()
           "$hash  ra-studio.exe" | Set-Content target/release/SHA256SUMS.txt -Encoding ascii
           $hash | Set-Content target/release/ra-studio.exe.sha256 -Encoding ascii

@@ -11,6 +11,7 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 const V3: &str = "RA-STUDIO-VAULT-V3";
+const REMEMBERED: &[u8] = b"RA-Studio/remembered-session/v1";
 const SESSION: &[u8] = b"RA-Studio/dpapi-session/v2";
 const V2: &str = "RA-STUDIO-VAULT-V2";
 const INVALID: &str = "סיסמה שגויה או קובץ פרופיל פגום";
@@ -284,7 +285,25 @@ impl Auth {
         if auth.profile().try_exists()? {
             let v = Envelope::read(&auth.profile())?;
             auth.username = Some(v.username.clone());
-            if auth.token().try_exists()? {
+            if auth.remembered().try_exists()? {
+                let result = (|| -> Result<Session> {
+                    let raw = crate::vault::bounded(&auth.remembered(), 16384)?;
+                    let record =
+                        crate::sealed::protect(&raw, REMEMBERED, false).context("Windows DPAPI")?;
+                    ensure!(record.len() == 64 && v.format == V3, INVALID);
+                    let mut key = Key::default();
+                    key.copy_from_slice(&record[..32]);
+                    let session = v.decrypt(key)?;
+                    let dek = session.data_key().context(INVALID)?;
+                    ensure!(crate::vault::equal(dek.as_ref(), &record[32..]), INVALID);
+                    Ok(session)
+                })();
+                if let Ok(session) = result {
+                    auth.session = Some(session);
+                } else {
+                    auth.forget()?;
+                }
+            } else if auth.token().try_exists()? {
                 let resume = || -> Result<Session> {
                     let key = token_key(&auth.token(), v.format != V3)?;
                     let legacy = v.format != V3;
@@ -298,13 +317,14 @@ impl Auth {
                 if let Ok(s) = resume() {
                     auth.session = Some(s)
                 } else {
-                    remove(&auth.token())?;
+                    auth.forget()?;
                 }
             } else {
                 auth.remember = false
             }
         } else {
-            remove(&auth.token())?;
+            auth.forget()?;
+            auth.remember = true;
         }
         Ok(auth)
     }
@@ -313,15 +333,28 @@ impl Auth {
         let key = self.session.as_ref()?.key.clone();
         let path = self.profile();
         let token = self.token();
+        let remembered = self.remembered();
         let remember = self.remember;
         let keyed = self.session.as_ref()?.identity.data_key_hex.is_some();
         Some(move || {
-            if remember {
+            if remember && keyed {
+                let raw = crate::vault::bounded(&remembered, 16384)?;
+                let record =
+                    crate::sealed::protect(&raw, REMEMBERED, false).context("Windows DPAPI")?;
+                let profile = Envelope::read(&path)?.decrypt(key.clone())?;
+                let dek = profile.data_key().context(INVALID)?;
+                ensure!(
+                    record.len() == 64
+                        && crate::vault::equal(&record[..32], key.as_ref())
+                        && crate::vault::equal(&record[32..], dek.as_ref()),
+                    INVALID
+                );
+            } else if remember {
                 ensure!(fs::metadata(&token)?.len() < 16384, INVALID);
                 let decoded = token_key(&token, false)?;
                 ensure!(crate::vault::equal(decoded.as_ref(), key.as_ref()), INVALID)
             } else {
-                ensure!(!token.try_exists()?, INVALID);
+                ensure!(!token.try_exists()? && !remembered.try_exists()?, INVALID);
                 if keyed {
                     let profile = Envelope::read(&path)?.decrypt(key)?;
                     ensure!(profile.data_key().is_some(), INVALID);
@@ -359,8 +392,36 @@ impl Auth {
         let token = Zeroizing::new(hex::encode(s.key.as_slice()));
         atomic(&self.token(), &dpapi(token.as_bytes(), true)?)
     }
-    pub fn lock(&mut self) -> Result<()> {
+    fn remembered(&self) -> PathBuf {
+        self.dir.join("remembered-session.enc")
+    }
+    pub fn forget(&mut self) -> Result<()> {
+        remove(&self.remembered())?;
         remove(&self.token())?;
+        self.remember = false;
+        Ok(())
+    }
+    pub fn remember_device(&mut self, enabled: bool) -> Result<()> {
+        if !enabled {
+            return self.forget();
+        }
+        let session = self.session.as_ref().context("locked")?;
+        let dek = session.data_key().context(INVALID)?;
+        // The profile identity is still encrypted with the KEK. Bind both keys to this
+        // Windows user and verify both against the current profile on every resume.
+        let mut record = Zeroizing::new([0_u8; 64]);
+        record[..32].copy_from_slice(session.key.as_ref());
+        record[32..].copy_from_slice(dek.as_ref());
+        remove(&self.token())?;
+        atomic(
+            &self.remembered(),
+            &crate::sealed::protect(record.as_ref(), REMEMBERED, true).context("Windows DPAPI")?,
+        )?;
+        self.remember = true;
+        Ok(())
+    }
+    pub fn lock(&mut self) -> Result<()> {
+        self.forget()?;
         self.session = None;
         self.remember = false;
         Ok(())
@@ -533,6 +594,9 @@ impl Auth {
             }
         };
         if write {
+            if s.data_key().is_some() {
+                self.forget()?;
+            }
             atomic(&path, &s.seal()?)?;
         }
         self.username = Some(s.identity.username.clone());
@@ -600,4 +664,53 @@ mod password_vault_tests {
         );
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn v3_remembered_workspace_is_encrypted_and_revoked_on_lock() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut auth = Auth::open(tmp.path())?;
+    let password = "fixture-password-remember";
+    auth.run(Action::Register("Fixture".into()), password)?;
+    auth.protect_workspace(password)?;
+    auth.remember_device(true)?;
+    let path = auth.remembered();
+    let raw = fs::read(&path)?;
+    let key = auth
+        .session
+        .as_ref()
+        .and_then(Session::data_key)
+        .context("missing key")?;
+    assert!(!raw.windows(32).any(|part| part == key.as_ref()));
+    assert!(
+        !raw.windows(password.len())
+            .any(|part| part == password.as_bytes())
+    );
+    let mut restored = Auth::open(tmp.path())?;
+    assert!(restored.remember);
+    assert_eq!(
+        restored
+            .session
+            .as_ref()
+            .and_then(Session::data_key)
+            .as_deref(),
+        Some(&*key)
+    );
+    restored.integrity_check().context("integrity check")?()?;
+    restored.lock()?;
+    assert!(!path.exists());
+    assert!(restored.session.is_none());
+    assert!(Auth::open(tmp.path())?.session.is_none());
+    restored.run(Action::Login, password)?;
+    restored.remember_device(true)?;
+    restored.forget()?;
+    assert!(restored.session.is_some());
+    assert!(!path.exists());
+    assert!(Auth::open(tmp.path())?.session.is_none());
+    restored.remember_device(true)?;
+    atomic(&path, b"invalid record")?;
+    assert!(Auth::open(tmp.path())?.session.is_none());
+    assert!(!path.exists());
+    Ok(())
 }

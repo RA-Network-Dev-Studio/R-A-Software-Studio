@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.0-beta.1
+
+- Added optional Windows-bound sign-in with explicit revocation on lock.
+- Preserved Live Sync baselines and rapid edits across reopens.
+- Updated the native installer, solo voice presence and Windows verification workflows.
+
 ## v1.0.0-beta · Windows x64 staff preview
 
 - Adopted the Velocity brand across the native client, notification windows, executable resources and installers.

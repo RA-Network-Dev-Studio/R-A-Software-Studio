@@ -7,7 +7,7 @@ RequestExecutionLevel user
 !include "x64.nsh"
 !define PRODUCT "R&A Studio Velocity"
 !ifndef PACKAGE_VERSION
-!define PACKAGE_VERSION "1.0.0-beta"
+!define PACKAGE_VERSION "1.0.0-beta.1"
 !endif
 !define VERSION "v${PACKAGE_VERSION}"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RA-Studio-Velocity"
