@@ -499,6 +499,10 @@ impl Studio {
         self.state.busy = true;
         let password = std::mem::take(&mut self.state.pass);
         let changed = matches!(action, Action::Change(_));
+        let deleting = matches!(action, Action::Delete);
+        if deleting {
+            self.stop_session();
+        }
         let unlock = matches!(action, Action::Login | Action::Register(_));
         let remember = (unlock && self.state.remember_login) || (changed && auth.remember);
         let job = cx.background_spawn(async move {
@@ -509,15 +513,37 @@ impl Studio {
                 }
                 Ok(())
             });
-            (auth, res)
+            let fresh = if deleting && res.is_ok() {
+                auth.profile()
+                    .parent()
+                    .and_then(std::path::Path::parent)
+                    .map(|root| Store::open(root.to_owned(), None))
+            } else {
+                None
+            };
+            (auth, res, fresh)
         });
         cx.spawn(async move |this, cx| {
-            let (auth, result) = job.await;
+            let (auth, result, fresh) = job.await;
             let _ = this.update(cx, |v, cx| {
                 v.state.auth = Some(auth);
                 v.state.busy = false;
                 v.state.show = None;
                 if let Err(e) = result {
+                    if deleting {
+                        let key = v
+                            .state
+                            .auth
+                            .as_ref()
+                            .and_then(|a| a.session.as_ref())
+                            .and_then(crate::auth::Session::data_key);
+                        if crate::storage::password_protected(&v.state.store.dir).unwrap_or(false)
+                            && key.is_some_and(|key| v.state.store.enable_password(key).is_ok())
+                        {
+                            v.start_storage_writer(cx);
+                            v.engine = Self::start_engine(&v.state, cx);
+                        }
+                    }
                     v.state.status = e.to_string();
                     v.state.input = Some(Field::Password);
                     if changed {
@@ -526,6 +552,11 @@ impl Studio {
                 } else {
                     v.state.reset_fields();
                     v.state.images();
+                    match fresh {
+                        Some(Ok(store)) => v.state.store = store,
+                        Some(Err(error)) => v.state.status = error.to_string(),
+                        None => {}
+                    }
                     if changed {
                         let saved = v.state.auth.as_mut().map(|a| a.remember_device(remember));
                         v.state.status = match saved {
@@ -1271,7 +1302,11 @@ impl Studio {
                 )
                 .child(
                     label(
-                        "מחיקה לצמיתות של הפרופיל המקומי המוצפן וכל נתוני ההתחברות ממחשב זה.",
+                        if crate::locale::english() {
+                            "Removes the active profile and saves its encrypted workspace in an archive."
+                        } else {
+                            "הפרופיל הפעיל יוסר וסביבת העבודה המוצפנת תישמר בארכיון."
+                        },
                         12.,
                         MUTED,
                     )
@@ -1292,7 +1327,7 @@ impl Studio {
                                     .bg(glass(RED, 0.13))
                                     .border_1()
                                     .border_color(glass(RED, 0.5))
-                                    .child(bold("מחק פרופיל לצמיתות", 12., RED))
+                                    .child(bold(if crate::locale::english() { "Delete and archive profile" } else { "מחק והעבר לארכיון" }, 12., RED))
                                     .child(icon(glyph!("trash-2"), 14., RED)),
                                 cx,
                                 |s, _| {

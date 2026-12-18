@@ -14,8 +14,8 @@ fn hint(s: &'static str) -> Div {
 fn message(e: Error) -> &'static str {
     match e {
         Error::Setup => tr(
-            "השליחה אינה מוגדרת בגרסה זו או שהכתובת בוטלה.",
-            "Delivery is not configured for this build or the destination is unavailable.",
+            "ממסר המשוב אינו מוגדר בגרסה זו.",
+            "Feedback relay is not configured for this build.",
         ),
         Error::Offline => tr(
             "אין חיבור לשירות או שזמן ההמתנה חלף. בדקו את החיבור.",
@@ -486,7 +486,7 @@ impl Feedback {
                             .min_w_0()
                             .child(if let Some(error) = self.error {
                                 label(message(error), 12., RED).whitespace_normal()
-                            } else if transport::CONFIG.is_empty() {
+                            } else if !transport::configured() {
                                 hint(message(Error::Setup))
                             } else {
                                 mono("Ctrl + Enter", 11., SUBTLE)

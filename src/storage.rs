@@ -172,6 +172,69 @@ impl Drop for Writer {
         }
     }
 }
+const OUTBOX: &str = ".ra-studio-sync-outbox-v2.json";
+
+pub(crate) fn outbox_path(dir: &Path) -> PathBuf {
+    let standard =
+        std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("RA-Studio-Rust"));
+    if standard.as_deref() == Some(dir)
+        && std::env::var_os("RA_STUDIO_DATA_DIR").is_none()
+        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    {
+        return PathBuf::from(home).join(OUTBOX);
+    }
+    dir.join(OUTBOX)
+}
+
+pub(crate) fn archive_workspace(dir: &Path, timestamp: u64) -> Result<()> {
+    let parent = dir.join("archived-profiles");
+    crate::vault::secure_dir(&parent)?;
+    let fresh = tempfile::tempdir_in(dir)?;
+    Store::open(fresh.path().to_owned(), None)?;
+    let archive = parent.join(format!("deleted-{timestamp}-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&archive)?;
+    crate::vault::private(&archive)?;
+    let mut moves = Vec::new();
+    let mut transfer = |from: PathBuf, to: PathBuf| -> Result<()> {
+        match fs::symlink_metadata(&from) {
+            Ok(m) => {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(m.file_attributes() & 0x400 == 0, "Invalid workspace entry");
+                fs::rename(&from, &to)?;
+                moves.push((from, to));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    };
+    let result = (|| -> Result<()> {
+        for name in ["security", "localStorage.json"] {
+            transfer(dir.join(name), archive.join(name))?;
+        }
+        transfer(outbox_path(dir), archive.join(OUTBOX))?;
+        for name in ["security", "localStorage.json"] {
+            transfer(fresh.path().join(name), dir.join(name))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for (from, to) in moves.into_iter().rev() {
+            if let Err(rollback) = fs::rename(to, from) {
+                let staging = fresh.keep();
+                anyhow::bail!(
+                    "{error:#}; rollback failed: {rollback}; archive: {}; staging: {}",
+                    archive.display(),
+                    staging.display()
+                );
+            }
+        }
+        let _ = fs::remove_dir(&archive);
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn password_protected(dir: &Path) -> Result<bool> {
     use std::io::Read;
     let mut file = match fs::File::open(dir.join("localStorage.json")) {

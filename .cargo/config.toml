@@ -1,4 +1,4 @@
-# build.rs reads the DPAPI-protected user variable. Never store its value here.
+# Package public builds with RA_FEEDBACK_PROXY_URL, configured outside Git.
 [alias]
 studio-release = "build --release --locked"
 

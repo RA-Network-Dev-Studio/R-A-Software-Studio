@@ -3,9 +3,8 @@ param([switch]$AllowUnconfigured)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
-    $env:RA_FEEDBACK_WEBHOOK_URL = [Environment]::GetEnvironmentVariable('RA_FEEDBACK_WEBHOOK_URL','User')
-    if (!$env:RA_FEEDBACK_WEBHOOK_URL -and !$AllowUnconfigured) { throw 'Run .\scripts\set-webhook.ps1 first or use -AllowUnconfigured for offline builds.' }
-    if ($env:RA_FEEDBACK_WEBHOOK_URL -and !$env:RA_FEEDBACK_WEBHOOK_URL.StartsWith('dpapi:')) { throw 'Reconfigure using .\scripts\set-webhook.ps1' }
+    if (!$env:RA_FEEDBACK_PROXY_URL -and !$AllowUnconfigured) { throw 'Set RA_FEEDBACK_PROXY_URL or use -AllowUnconfigured.' }
+    if ($env:RA_FEEDBACK_WEBHOOK_URL) { throw 'Unset RA_FEEDBACK_WEBHOOK_URL before packaging a public release.' }
     & ./installer/package.ps1
     if (!$?) { throw 'Packaging failed' }
 } finally {

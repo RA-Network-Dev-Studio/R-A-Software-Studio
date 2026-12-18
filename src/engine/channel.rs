@@ -10,7 +10,7 @@ const BLOCK: usize = 65535;
 pub struct Identity {
     key: Zeroizing<[u8; 32]>,
     pub(super) data_key: Option<crate::sealed::DataKey>,
-    path: PathBuf,
+    pub(super) dir: PathBuf,
     allowed: Mutex<HashMap<String, String>>,
     pins: Mutex<HashMap<String, String>>,
     pub(super) handshakes: tokio::sync::Semaphore,
@@ -36,7 +36,7 @@ impl Identity {
         Ok(Self {
             key,
             data_key,
-            path,
+            dir,
             allowed: Default::default(),
             pins: Mutex::new(pins),
             handshakes: tokio::sync::Semaphore::new(4),
@@ -80,7 +80,7 @@ impl Identity {
             let mut next = pins.clone();
             next.insert(node.into(), value);
             crate::vault::save_with(
-                &self.path,
+                &self.dir.join("security/peer-pins.enc"),
                 DOMAIN,
                 serde_json::to_vec(&next)?,
                 self.data_key.as_ref(),

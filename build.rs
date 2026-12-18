@@ -38,26 +38,60 @@ fn feedback() {
     println!("cargo:rerun-if-changed=src/sealed.rs");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/feedback/secret.rs");
-    let var = "RA_FEEDBACK_WEBHOOK_URL";
-    let value = Zeroizing::new(std::env::var(var).unwrap_or_default());
+    const WEBHOOK: &str = "RA_FEEDBACK_WEBHOOK_URL";
+    const PROXY: &str = "RA_FEEDBACK_PROXY_URL";
+    const PRIVATE: &str = "RA_ALLOW_PRIVATE_EMBEDDED_WEBHOOK";
+    for var in [WEBHOOK, PROXY, PRIVATE, "CI"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let value = Zeroizing::new(std::env::var(WEBHOOK).unwrap_or_default());
+    let proxy = std::env::var(PROXY).unwrap_or_default();
+    if !proxy.is_empty() {
+        assert!(
+            !proxy.bytes().any(|b| b.is_ascii_control()),
+            "Invalid feedback relay URL"
+        );
+        let endpoint = url::Url::parse(&proxy).expect("Invalid feedback relay URL");
+        assert!(
+            endpoint.scheme() == "https"
+                && endpoint.host_str().is_some_and(|h| {
+                    let h = h.trim_end_matches('.');
+                    !["discord.com", "discordapp.com"]
+                        .iter()
+                        .any(|domain| h == *domain || h.ends_with(&format!(".{domain}")))
+                })
+                && endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none(),
+            "A public HTTPS relay without credentials is required"
+        );
+        println!("cargo:rustc-env=RA_COMPILED_FEEDBACK_PROXY={endpoint}");
+    } else {
+        println!("cargo:rustc-env=RA_COMPILED_FEEDBACK_PROXY=");
+    }
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output"));
     let mut a = Zeroizing::new([0u8; 32]);
     let mut b = Zeroizing::new([0u8; 32]);
-    getrandom::fill(a.as_mut()).expect("key entropy");
-    getrandom::fill(b.as_mut()).expect("key entropy");
-    let key = secret::join(&a, &b);
-    std::fs::write(out.join("feedback-a.bin"), a.as_slice()).expect("key share");
-    std::fs::write(out.join("feedback-b.bin"), b.as_slice()).expect("key share");
     let data = if value.is_empty() {
         Vec::new()
     } else {
+        assert!(
+            proxy.is_empty()
+                && std::env::var(PRIVATE).as_deref() == Ok("1")
+                && std::env::var("CI").as_deref() != Ok("true"),
+            "Direct webhook embedding is forbidden. Use RA_FEEDBACK_PROXY_URL. The private opt-in is for local builds only."
+        );
         let plain = if value.starts_with("dpapi:") {
             user_secret(&value)
         } else {
             Some(value)
         }
-        .expect("Invalid protected feedback configuration. Run scripts/set-webhook.ps1");
-        let record = secret::seal(&key, &plain).expect("Invalid feedback URL");
+        .expect("Invalid private feedback configuration");
+        getrandom::fill(a.as_mut()).expect("key entropy");
+        getrandom::fill(b.as_mut()).expect("key entropy");
+        let key = secret::join(&a, &b);
+        let record = secret::seal(&key, &plain).expect("Invalid private webhook URL");
         assert!(
             secret::open(&key, &record).is_some_and(|p| subtle::ConstantTimeEq::ct_eq(
                 p.as_bytes(),
@@ -68,7 +102,8 @@ fn feedback() {
         );
         record
     };
-    println!("cargo:rerun-if-env-changed={var}");
+    std::fs::write(out.join("feedback-a.bin"), a.as_slice()).expect("key share");
+    std::fs::write(out.join("feedback-b.bin"), b.as_slice()).expect("key share");
     std::fs::write(out.join("feedback.bin"), data).expect("feedback build data");
 }
 fn main() {

@@ -8,7 +8,8 @@ use std::{
     time::Duration,
 };
 use zeroize::Zeroizing;
-pub const CONFIG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/feedback.bin"));
+const PROXY: &str = env!("RA_COMPILED_FEEDBACK_PROXY");
+const CONFIG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/feedback.bin"));
 pub const FILE_LIMIT: usize = 10 * 1024 * 1024;
 pub const TOTAL: usize = 25 * 1024 * 1024;
 pub const COUNT: usize = 10;
@@ -215,7 +216,7 @@ pub fn client() -> Result<Client, Error> {
         .map_err(|_| Error::Offline)
 }
 pub fn configured() -> bool {
-    !CONFIG.is_empty() || std::env::var_os("RA_FEEDBACK_WEBHOOK_URL").is_some()
+    !PROXY.is_empty() || !CONFIG.is_empty()
 }
 fn embedded_destination() -> Option<Zeroizing<String>> {
     let a = include_bytes!(concat!(env!("OUT_DIR"), "/feedback-a.bin"));
@@ -223,27 +224,18 @@ fn embedded_destination() -> Option<Zeroizing<String>> {
     secret::open(&secret::join(a, b), CONFIG)
 }
 fn destination() -> Option<Zeroizing<String>> {
-    if !CONFIG.is_empty() {
-        return embedded_destination();
+    if PROXY.is_empty() {
+        embedded_destination()
+    } else {
+        Some(Zeroizing::new(PROXY.into()))
     }
-    if let Ok(v) = std::env::var("RA_FEEDBACK_WEBHOOK_URL") {
-        use base64::Engine as _;
-        let v = Zeroizing::new(v);
-        let blob = base64::engine::general_purpose::STANDARD
-            .decode(v.strip_prefix("dpapi:")?)
-            .ok()?;
-        let secret = crate::sealed::protect(&blob, b"", false)?;
-        let value = std::str::from_utf8(&secret).ok()?;
-        return secret::valid_url(value).then(|| Zeroizing::new(value.into()));
-    }
-    None
 }
 pub(crate) fn protected_config() -> Option<bool> {
     configured().then(|| destination().is_some())
 }
 // Stream the executable, including matches across read boundaries. No process dump.
 pub fn binary_check() -> Option<bool> {
-    let secret = destination()?;
+    let secret = embedded_destination()?;
     let wide = Zeroizing::new(
         secret
             .encode_utf16()
@@ -269,8 +261,16 @@ pub fn binary_check() -> Option<bool> {
     }
 }
 pub async fn warm(c: Client) {
+    let endpoint = if PROXY.is_empty() {
+        if CONFIG.is_empty() {
+            return;
+        }
+        "https://discord.com/"
+    } else {
+        PROXY
+    };
     let _ = c
-        .head("https://discord.com/")
+        .head(endpoint)
         .timeout(Duration::from_secs(5))
         .send()
         .await;
@@ -281,9 +281,11 @@ pub async fn deliver(c: Client, r: Report) -> Result<(), Error> {
         .map_err(|_| Error::Busy)??;
     let stream = futures_util::stream::iter(p.parts.into_iter().map(Ok::<_, std::io::Error>));
     let url = destination().ok_or(Error::Setup)?;
-    let request = c
-        .post(url.as_str())
-        .query(&[("wait", true)])
+    let mut request = c.post(url.as_str());
+    if PROXY.is_empty() {
+        request = request.query(&[("wait", true)]);
+    }
+    let request = request
         .header(
             "Content-Type",
             format!("multipart/form-data; boundary={}", p.boundary),

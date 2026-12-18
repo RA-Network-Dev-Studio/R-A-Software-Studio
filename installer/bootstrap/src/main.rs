@@ -106,11 +106,98 @@ unsafe extern "system" {
     fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
     fn CloseHandle(handle: isize) -> i32;
 }
+#[link(name = "rstrtmgr")]
+unsafe extern "system" {
+    fn RmStartSession(session: *mut u32, flags: u32, key: *mut u16) -> u32;
+    fn RmRegisterResources(
+        session: u32,
+        count: u32,
+        files: *const *const u16,
+        apps_count: u32,
+        apps: *const std::ffi::c_void,
+        services_count: u32,
+        services: *const *const u16,
+    ) -> u32;
+    fn RmGetList(
+        session: u32,
+        needed: *mut u32,
+        count: *mut u32,
+        apps: *mut std::ffi::c_void,
+        reboot: *mut u32,
+    ) -> u32;
+    fn RmEndSession(session: u32) -> u32;
+}
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MessageBoxW(window: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
+}
+
+fn dialog(message: &str, error: bool) {
+    let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "R&A Studio Velocity".encode_utf16().chain([0]).collect();
+    // SAFETY: Both buffers are NUL-terminated and live until MessageBoxW returns.
+    unsafe {
+        MessageBoxW(
+            0,
+            text.as_ptr(),
+            title.as_ptr(),
+            if error { 0x30 } else { 0x40 },
+        );
+    }
+}
+
+fn check_not_running(app: &Path) -> io::Result<()> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        ptr::{null, null_mut},
+    };
+    if !app.try_exists()? {
+        return Ok(());
+    }
+    let file: Vec<u16> = app.as_os_str().encode_wide().chain([0]).collect();
+    let mut session = 0;
+    let mut key = [0; 33];
+    let check = |code: u32| {
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(code as i32))
+        }
+    };
+    // SAFETY: The session key and filename meet the Restart Manager API's size,
+    // termination and lifetime requirements. The zero-capacity query uses NULL.
+    unsafe {
+        check(RmStartSession(&mut session, 0, key.as_mut_ptr()))?;
+        let result = (|| {
+            check(RmRegisterResources(
+                session,
+                1,
+                &file.as_ptr(),
+                0,
+                null(),
+                0,
+                null(),
+            ))?;
+            let (mut needed, mut count, mut reboot) = (0, 0, 0);
+            let code = RmGetList(session, &mut needed, &mut count, null_mut(), &mut reboot);
+            if code == 234 || (code == 0 && needed != 0) {
+                return Err(io::Error::other(
+                    "Close R&A Studio Velocity from the system tray and try uninstalling again.",
+                ));
+            }
+            check(code)
+        })();
+        RmEndSession(session);
+        result
+    }
+}
+
 fn installed() -> io::Result<()> {
     let exe = env::current_exe()?;
     let folder = exe
         .parent()
         .ok_or_else(|| io::Error::other("Uninstall folder"))?;
+    check_not_running(&folder.join("RA-Studio.exe"))?;
     let tmp = tempfile::Builder::new()
         .prefix("Velocity-Remove-")
         .tempdir()?;
@@ -133,11 +220,14 @@ fn cleanup(folder: PathBuf, parent: u32) -> io::Result<()> {
             return Err(io::Error::other("Uninstaller is still running"));
         }
     }
+    check_not_running(&folder.join("RA-Studio.exe"))?;
     uninstall::remove(uninstall::REGISTRY, &folder)
 }
 fn main() {
     let mut args = env::args_os().skip(1);
-    let result = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+    let action = args.next();
+    let action = action.as_deref().and_then(|arg| arg.to_str());
+    let result = match action {
         Some("--uninstall") => installed().map(|_| 0),
         Some("--cleanup") => {
             let folder = args.next().map(PathBuf::from);
@@ -152,5 +242,25 @@ fn main() {
         None => env::current_exe().and_then(|exe| launch(&exe, false)),
         _ => Err(io::Error::other("Unknown installer option")),
     };
+    match (&result, action) {
+        (Err(error), Some("--uninstall" | "--cleanup")) => {
+            dialog(
+                &format!("Uninstall could not be completed.\n\n{error}"),
+                true,
+            );
+        }
+        (Ok(0), Some("--cleanup")) => dialog("R&A Studio Velocity was uninstalled.", false),
+        _ => {}
+    }
     std::process::exit(result.unwrap_or(1));
+}
+
+#[cfg(test)]
+#[test]
+fn restart_manager_detects_the_running_executable() -> io::Result<()> {
+    let missing = tempfile::tempdir()?;
+    check_not_running(&missing.path().join("RA-Studio.exe"))?;
+    let running = check_not_running(&env::current_exe()?).unwrap_err();
+    assert!(running.to_string().contains("Close R&A Studio Velocity"));
+    Ok(())
 }
