@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R&A Studio Velocity · דוח ביקורת מקצועי</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700&display=swap">
+<style>
+:root{--bg:#f2f4f7;--panel:#fff;--ink:#0e1b2c;--mute:#4a5a6e;--rule:#c9d1dc;--link:#1f5fa8;--high:#b3261e;--mid:#9a5a08;--low:#4b5d73;--code:#e8edf3}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--panel:#161d27;--ink:#e4e9f0;--mute:#9aa8ba;--rule:#2b3645;--link:#6cb0ff;--high:#ff8a80;--mid:#f0b45a;--low:#9fb0c4;--code:#1e2733}}
+*{box-sizing:border-box}
+html{scroll-padding-top:1rem}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.75 Heebo,"Segoe UI",Arial,sans-serif}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 15rem;gap:3rem;max-width:76rem;margin:0 auto;padding:2.5rem 1.25rem 5rem}
+nav{position:sticky;top:1.5rem;align-self:start;font-size:.95rem;border-inline-start:1px solid var(--rule);padding-inline-start:1rem}
+nav b{display:block;margin-bottom:.5rem;font-weight:700}
+nav ol{list-style:none;margin:0;padding:0} nav li{margin:.35rem 0}
+a{color:var(--link)} a:focus-visible,button:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+main{max-width:46rem}
+header h1{font-size:2.4rem;line-height:1.2;margin:0 0 .75rem;font-weight:700}
+header p{margin:0;color:var(--mute)}
+h2{font-size:1.55rem;margin:3.25rem 0 1rem;padding-bottom:.4rem;border-bottom:2px solid var(--ink)}
+.f{background:var(--panel);margin:1.25rem 0;padding:1rem 1.25rem;border-inline-start:5px solid var(--low)}
+.f.high{border-color:var(--high)} .f.mid{border-color:var(--mid)}
+.f h3{font-size:1.15rem;margin:0 0 .5rem;display:flex;justify-content:space-between;gap:1rem;align-items:baseline}
+.f.high h3{color:var(--high)} .f.mid h3{color:var(--mid)}
+.f p{margin:.45rem 0}
+.cp{font:inherit;font-size:.8rem;color:var(--mute);background:none;border:1px solid var(--rule);padding:.1rem .6rem;cursor:pointer;flex:none}
+.cp:hover{border-color:var(--ink);color:var(--ink)}
+code{font:.88em Consolas,"Cascadia Mono",monospace;background:var(--code);padding:.08rem .3rem;direction:ltr;unicode-bidi:isolate}
+pre{background:var(--code);padding:1rem;overflow-x:auto;direction:ltr;text-align:left} pre code{background:none;padding:0}
+.tb{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:.97rem}
+th,td{border-bottom:1px solid var(--rule);padding:.5rem .6rem;text-align:start;vertical-align:top} th{border-bottom:2px solid var(--ink)}
+li{margin:.25rem 0}
+@media(max-width:60rem){.wrap{display:block} nav{position:static;margin-bottom:2rem} header h1{font-size:1.9rem}}
+@media print{nav,.cp{display:none} body{background:#fff;color:#000} .wrap{display:block} .f{break-inside:avoid}}
+</style></head><body><div class="wrap">
+<main><header><h1>R&amp;A Studio Velocity · דוח ביקורת מקצועי</h1></header><p><strong>גרסת הדוח:</strong> 2026-12-18 (העדכנית ביותר בתיקיית <code>docs/</code>) · <strong>קוד שנסקר:</strong> <code>1.0.0-beta.1</code> (Rust 2024 · GPUI · Windows x64)
+<strong>מטרת המסמך:</strong> לשמש מפרט עבודה ל-AI (Codex). כל ממצא כולל מיקום, בעיה, תיקון ובדיקת קבלה.</p>
+<h2 id="s0">0. הוראות ל-AI שמבצע</h2>
+<ol>
+<li>תקשורת עם המפתח בעברית. קוד, שמות קבצים, הערות, לוגים והודעות commit באנגלית בלבד.</li>
+<li>עבוד לפי <code>docs/AI_CONTEXT_HANDOFF.md</code> ו-<code>docs/DESIGN_TOKENS.md</code>. אל תיגע ב-<code>studio-ui/</code>, <code>engine/</code>, <code>go-core/</code> (קוד Alpha ישן) אלא אם הממצא מציין זאת.</li>
+<li>ממצא אחד לכל commit. אחרי כל שינוי: <code>cargo fmt --check &amp;&amp; cargo clippy --locked --all-targets -- -D warnings &amp;&amp; cargo test --locked</code>.</li>
+<li>אסור לחסום את תהליכון התצוגה בקבצים, רשת או הצפנה. תקציב המשאבים (≈26 MB במנוחה) מחייב.</li>
+<li>ממצא שסומן <strong>[לאמת]</strong> נשען על קריאת קוד בלבד. שחזר אותו בבדיקה לפני שתשנה.</li>
+<li>אל תשבור פורמט קבצים קיים (<code>RA-STUDIO-VAULT-V3</code>, <code>RAKEYG1</code>, <code>RAV9GCM</code>). שינוי פורמט דורש גרסה חדשה, קריאה לאחור ובדיקת מיגרציה.</li>
+</ol>
+<h2 id="s1">1. היקף ומגבלות</h2>
+<p>סקירה סטטית בלבד. הפרויקט לא נבנה ולא הורץ (Windows בלבד), ולא בוצע מבחן חדירה. נקראו במלואם: <code>sealed</code>, <code>vault</code>, <code>auth</code>, <code>archive</code>, <code>engine/{channel,protocol,files,network}</code>, <code>repair</code>, <code>storage</code> (כתיבה), <code>feedback/secret</code>, <code>build.rs</code>, worker המשוב, תצורת CI. נסרקו בדגימה: <code>security</code>, <code>installer</code>, <code>media/rtc</code>, <code>locale</code>, <code>live</code>, <code>account</code>, <code>desktop</code>, Electron ו-Go הישנים. <code>live.rs</code>, <code>account.rs</code>, <code>media/*</code> ו-<code>desktop.rs</code> לא נקראו שורה-שורה, ולכן ייתכנו שם ממצאי UI נוספים.</p>
+<h2 id="s2">2. סיכום מנהלים</h2>
+<p>הבסיס הקריפטוגרפי <strong>טוב מהממוצע</strong>: Argon2id (64 MiB, t=3), AES-256-GCM עם AAD, הפרדת KEK/DEK, DPAPI, Noise XX עם הצמדת מפתח לפי node ID, ארכיון זרם מאומת עם רשומת סיום, מניעת path traversal ו-reparse points, ו-zeroize. הסיכונים העיקריים אינם באלגוריתמים אלא ב: (א) שרשרת האמון בהפצה (אין חתימת קוד), (ב) אמינות סנכרון קבצים גדולים ו-outbox, (ג) UX של זיווג ושחזור, (ד) הקשחת תהליך ו-supply chain.</p>
+<table>
+<thead>
+<tr>
+<th>חומרה</th>
+<th>כמות</th>
+<th>נושאים מרכזיים</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>גבוהה</td>
+<td>4</td>
+<td>S1 חתימה · S2 DLL · L1 timeout · L2 outbox</td>
+</tr>
+<tr>
+<td>בינונית</td>
+<td>9</td>
+<td>S3–S6, L3–L5, U1, U2</td>
+</tr>
+<tr>
+<td>נמוכה / מידע</td>
+<td>15</td>
+<td>שאר הממצאים</td>
+</tr>
+</tbody>
+</table>
+<h2 id="s3">3. ממצאי אבטחה והצפנה</h2>
+<section class="f high"><h3>S1 · גבוהה · אין חתימת קוד ו"בדיקת תקינות" היא checksum בלבד<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>src/security.rs:36</code>, <code>src/repair.rs</code>, <code>src/installer/payload.rs:205</code>, <code>README.md</code>.
+<strong>בעיה:</strong> התקינות נבדקת מול <code>RA-Studio.exe.sha256</code> שיושב ליד הקובץ. תוקף שמחליף את ה-exe מחליף גם את הקובץ. <code>repair::restore</code> מחדש אותו מול ערך שנשמר ב-DPAPI, שגם הוא נגיש לכל תהליך של אותו משתמש. הממשק מציג "מוגן"/"תקין", אך זו הגנה מפני שחיתות ולא מפני זדון.
+<strong>תיקון:</strong> חתימת Authenticode (Azure Trusted Signing או SignPath) ל-exe ול-Installer; manifest חתום ב-Ed25519 עם מפתח ציבורי מוטמע; <code>actions/attest-build-provenance</code> ב-release. בממשק: "אימות מקומי (ללא חתימה)" כל עוד אין חתימה.
+<strong>קבלה:</strong> <code>signtool verify /pa</code> עובר; החלפת exe ו-sidecar ביחד מייצרת סטטוס שאינו "מוגן".</p>
+</section><section class="f high"><h3>S2 · גבוהה · חטיפת DLL (search order) <strong>[לאמת]</strong><button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>src/main.rs</code> (אין <code>SetDefaultDllDirectories</code>), <code>README.md</code> (Portable ZIP עם DLLs ליד ה-exe).
+<strong>בעיה:</strong> לא נמצאה הקשחת טעינת ספריות. הרצה מתיקיית Downloads חושפת ל-DLL planting.
+<strong>תיקון:</strong> בראש <code>main()</code>: <code>SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)</code> ו-<code>SetDllDirectoryW("")</code>. הוסף <code>ProcessImageLoadPolicy</code> (NoRemoteImages, NoLowMandatoryLabelImages).
+<strong>קבלה:</strong> בדיקה שמניחה <code>version.dll</code> מזויף בתיקיית ההרצה ואינה נטענת.</p>
+</section><section class="f mid"><h3>S3 · בינונית · עמית מזווג יכול לכתוב קבצים שמריצים קוד<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>src/engine/files.rs</code> <code>ignored()</code> ו-<code>apply()</code>.
+<strong>בעיה:</strong> <code>.git</code> חסום (טוב, מונע hooks), אבל עמית יכול לכתוב <code>.vscode/tasks.json</code>, <code>.github/workflows/*</code>, <code>package.json</code>, <code>build.rs</code>, <code>.cargo/config.toml</code>, <code>*.ps1/.bat/.cmd/.lnk/.exe</code>. פירוש הדבר: עמית שנפרץ שווה הרצת קוד אצל מי שבונה את הפרויקט.
+<strong>תיקון:</strong> רשימת נתיבים רגישים שדורשת אישור מפורש לכל שינוי, מצב "קבלה בלבד לתיקייה" לכל workspace, ותיקיית quarantine לקבצים הרצים.
+<strong>קבלה:</strong> <code>FILE_SYNC_EVENT</code> ל-<code>.vscode/tasks.json</code> לא נכתב ללא אישור.</p>
+</section><section class="f mid"><h3>S4 · בינונית · ה-AAD תלוי בסדר מפתחות JSON <strong>[לאמת]</strong><button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>src/auth.rs</code> <code>decrypt()</code> / <code>seal()</code>: <code>format!("{V3}:{}:{}", username, self.kdf)</code>.
+<strong>בעיה:</strong> <code>kdf</code> הוא <code>serde_json::Value</code>. ב-<code>Cargo.lock</code> <code>serde_json</code> תלוי ב-<code>indexmap</code>, כלומר <code>preserve_order</code> כנראה פעיל. אם התלות שמפעילה אותו תוסר, הסדר הופך אלפביתי, ה-AAD משתנה וכל פרופיל קיים נעול לצמיתות.
+<strong>תיקון:</strong> AAD קנוני וקבוע: <code>V3 ‖ len(username) ‖ username ‖ algorithm ‖ m ‖ t ‖ p ‖ version ‖ salt</code>. מיגרציה שקוראת בשני הפורמטים וכותבת בחדש.
+<strong>קבלה:</strong> בדיקה שמקמפלת עם ובלי <code>preserve_order</code> ופותחת אותו פרופיל.</p>
+</section><section class="f mid"><h3>S5 · בינונית · זיווג עמיתים: אין SAS ואין "שכח מכשיר"<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>src/engine/channel.rs</code> (<code>trust</code>, <code>handshake</code>), <code>src/live.rs:974,1245</code>.
+<strong>בעיה:</strong> המשתמש מקבל 64 תווי hex להשוואה, ולא נמצא מסך לביטול pin. אחרי התקנה מחדש של Tailscale או ה-profile מתקבל "peer key changed" ללא מוצא.
+<strong>תיקון:</strong> SAS קצר (6 מילים או 6 ספרות) הנגזר מ-<code>h.get_handshake_hash()</code> ומוצג בשני הצדדים; פעולה "שכח מכשיר" באישור, עם תאריך ה-pin; הבחנה בין "מפתח השתנה" (אזהרה בולטת) לבין מכשיר חדש.
+<strong>קבלה:</strong> בדיקת אינטגרציה: שני צדדים מציגים SAS זהה; ביטול pin מאפשר זיווג מחדש.</p>
+</section><section class="f mid"><h3>S6 · בינונית · הצפת בקשות זיווג ותפיסת slots<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>engine/channel.rs</code> (<code>handshakes: Semaphore(4)</code>), <code>network.rs</code> (<code>timeout(70000)</code>).
+<strong>בעיה:</strong> כל מכשיר ב-tailnet מחזיק עד 4 חיבורים עד 70 שניות ויכול להציף חלונות אישור ולחסום עמיתים לגיטימיים.
+<strong>תיקון:</strong> timeout קצר (≈8s) לשלב ה-handshake ובנפרד המתנה למשתמש; בקשת זיווג אחת פתוחה לכל node; backoff לפי node.</p>
+</section><section class="f low"><h3>S7 · נמוכה · "זכור אותי" נשען על DPAPI עם entropy ציבורי<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>auth.rs</code> <code>REMEMBERED</code>, <code>sealed::protect</code>.
+<strong>בעיה:</strong> מפתח הסשן ו-DEK נפתחים על ידי כל תהליך של אותו משתמש (מודל האיום של DPAPI). לא נמצא auto-lock לפי חוסר פעילות או נעילת Windows.
+<strong>תיקון:</strong> Windows Hello (<code>KeyCredentialManager</code>) או מפתח TPM כגורם נוסף; נעילה אוטומטית ב-<code>WTS_SESSION_LOCK</code> ובחוסר פעילות.</p>
+</section><section class="f low"><h3>S8 · נמוכה · הגבלת ניחושים בזיכרון בלבד ופרמטרי KDF קבועים<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>auth.rs</code> (<code>failures</code>, <code>until</code>, <code>derive</code>).
+<strong>בעיה:</strong> המונה מתאפס עם הפעלה מחדש (חסם 30 שניות). <code>derive</code> דורש שוויון מדויק ל-64MiB/3/1, ולכן אי אפשר להעלות עלות בלי שינוי קוד. אין מדד חוזק סיסמה (מינימום 12 תווים בלבד).
+<strong>תיקון:</strong> שמור מונה חתום ב-DPAPI; פרמטרים בגרסה עם מינימום מותר ושדרוג בכניסה; כיול בהתקנה (יעד ≈0.5–1s); מדד חוזק מקומי (זהה ל-zxcvbn).</p>
+</section><section class="f low"><h3>S9 · נמוכה · גיבויי Snapshot ללא שחזור במכונה אחרת<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>archive.rs</code> <code>Writer::new</code> (<code>seal</code> ללא DEK) ו-<code>files.rs::snapshot</code>.
+<strong>בעיה:</strong> בלי סיסמת כספת, מפתח הארכיון עטוף ב-DPAPI. התקנה מחדש של Windows או משתמש אחר משמעם גיבוי שאינו ניתן לפתיחה. אין retention וגם אין תקרת גודל.
+<strong>תיקון:</strong> מפתח שחזור (256 ביט, קידוד base32 עם checksum) או מצב passphrase; שמירה תחת <code>%APPDATA%</code> ולא בתוך תיקיית הפרויקט; מחיקת ישנים לפי מדיניות.</p>
+</section><section class="f low"><h3>S10 · נמוכה · מאזין loopback על 8766 בגרסת Release<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>engine/mod.rs</code> <code>run()</code>, <code>network.rs</code> <code>endpoint()</code>.
+<strong>בעיה:</strong> <code>core</code> רץ בכל בנייה, מתיר Origin‏ <code>null</code> ו-<code>http://localhost:5173</code>, והטוקן לא נחשף לאף צד, כלומר משטח מת. תפקיד <code>ui</code> לא בודק שום Origin.
+<strong>תיקון:</strong> <code>#[cfg(debug_assertions)]</code> או feature; דחיית כל בקשה עם כותרת <code>Origin</code>.</p>
+</section><section class="f low"><h3>S11 · נמוכה · משוב: הסוואה במקום הצפנה, וה-worker ללא אימות<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>feedback/secret.rs</code> (<code>join</code> = XOR של שני חצאים בתוך ה-exe), <code>scripts/cloudflare-feedback-worker.js</code>.
+<strong>בעיה:</strong> ההערה בקוד מודה בכך. ה-build אוסר הטמעה ב-CI ומכוון ל-relay (טוב). ב-worker סוג הקובץ נקבע לפי <code>file.type</code> מהלקוח, ואין אימות אפליקציה מעבר ל-rate limit.
+<strong>תיקון:</strong> Turnstile או token חתום קצר טווח; בדיקת magic bytes; סריקת PII בצד הלקוח לפני שליחה.</p>
+</section><section class="f low"><h3>S12 · נמוכה · נוניסים אקראיים ארוכי טווח, ללא anti-rollback<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>sealed::seal_keyed</code>, <code>vault::save_with</code>, <code>storage.rs</code> marker.
+<strong>בעיה:</strong> AES-GCM עם nonce אקראי 96 ביט תחת DEK יחיד ו-outbox שנכתב כל הזמן. המרווח עדיין בטוח, אך ללא מרווח ביטחון. ה-marker מונע downgrade לטקסט גלוי בלבד; החלפה בגרסה ישנה מוצפנת תתקבל.
+<strong>תיקון:</strong> XChaCha20-Poly1305 או AES-GCM-SIV; מונה גרסה מונוטוני ב-AAD; החלפת DEK תקופתית.</p>
+</section><section class="f low"><h3>S13 · נמוכה · הקשחת תהליך ו-supply chain<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>Cargo.toml</code>, <code>.github/*</code>, <code>vendor/</code>.
+<strong>בעיה:</strong> נבדקים DEP ו-ASLR בלבד. אין <code>control-flow-guard</code> ב-<code>RUSTFLAGS</code>. ‏Dependabot לא מכסה <code>cargo</code> ולא <code>vendor/</code>. <code>alpha-stability.yml</code>, <code>codeql.yml</code> ו-<code>dependency-review</code> משתמשים ב-<code>@v4</code> ולא ב-SHA. אין <code>cargo-deny</code>/<code>cargo-vet</code>/SBOM, ואין <code>rust-toolchain.toml</code>. ‏<code>vendor/dtls</code> הוא fork של תלות קריפטוגרפית.
+<strong>תיקון:</strong> <code>-C control-flow-guard</code>, <code>/CETCOMPAT</code>; ecosystem <code>cargo</code> ב-dependabot; הצמדת SHA בכל ה-workflows; <code>deny.toml</code>; SBOM עם <code>cargo-cyclonedx</code>; בדיקות known-answer ל-DTLS המתוקן.</p>
+</section><section class="f info"><h3>נקודות נוספות (נמוכות)<button type="button" class="cp">העתק</button></h3>
+<ul>
+<li><strong>S14:</strong> <code>VOICE_PRESENCE</code> חושף מצב שיחה לכל עמית מזווג. הוסף מתג לכל עמית.</li>
+<li><strong>S15:</strong> <code>launch()</code> מוותר אחרי 4 ניסיונות. פורט תפוס (למשל Alpha פעיל) משאיר את ה-listener כבוי עד שה-IP משתנה.</li>
+<li><strong>S16:</strong> <code>bounded()</code> ו-<code>snapshot()</code> בודקים symlink ואז פותחים (TOCTOU צר). שקול <code>FILE_FLAG_OPEN_REPARSE_POINT</code> ובדיקה על ה-handle.</li>
+</ul>
+</section><h2 id="s4">4. ממצאי לוגיקה ואמינות</h2>
+<section class="f high"><h3>L1 · גבוהה · timeout של 2 שניות לשליחת frame עד 21 MB<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>network.rs</code> <code>session()</code>: <code>timeout(ms(2000), sock.send(out))</code> (בצד המאזין) מול 6000 בצד <code>dial</code>.
+<strong>בעיה:</strong> קובץ של 15 MB הופך ל-≈20 MB base64. ב-2 שניות נדרשים &gt;80 Mbps. בקישור איטי או דרך DERP החיבור נסגר, ה-outbox מנגן מחדש, והלולאה חוזרת. אסימטריה בין הצדדים.
+<strong>תיקון:</strong> פרוטוקול מקטעים <code>FILE_CHUNK</code> (256 KiB, offset, hash סופי, המשך אחרי ניתוק); timeout לפי גודל וקצב; הצגת התקדמות.
+<strong>קבלה:</strong> סנכרון 15 MB מעל קישור מוגבל ל-5 Mbps מסתיים בשני הכיוונים.</p>
+</section><section class="f high"><h3>L2 · גבוהה · ה-outbox שומר תוכן קבצים ונכתב מחדש בכל אירוע<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>files.rs</code> <code>Disk::local()</code> (<code>m["contentBase64"]</code>, <code>queue.save()</code>), <code>Queue::save</code>.
+<strong>בעיה:</strong> כל אירוע מצרף את הקובץ המלא (base64) ל-<code>events</code>, ואז כל התור מסריאליזציה, הצפנה וכתיבה אטומית מחדש. עלות O(n²), עד 512 MiB בזיכרון ובדיסק, בניגוד לתקציב 26 MB.
+<strong>תיקון:</strong> שמור metadata ו-hash בלבד, קרא את התוכן ברגע השליחה (חשב hash שוב; אם השתנה, צור אירוע חדש); מזג אירועים לאותו נתיב; יומן append-only עם debounce של 300–500ms.</p>
+</section><section class="f mid"><h3>L3 · בינונית · התנגשות: הגרסה המרוחקת נזרקת<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>files.rs</code> <code>apply()</code> (ענף <code>SYNC_CONFLICT_EVENT</code>), <code>live.rs:438</code>.
+<strong>בעיה:</strong> מוצג אירוע בלבד. ה-<code>synced</code> לא מתעדכן, ולכן כל שינוי עתידי יוצר התנגשות חוזרת. אין פעולת פתרון.
+<strong>תיקון:</strong> שמירת העותק המרוחק כ-<code>name.conflict-&lt;peer&gt;-&lt;ts&gt;.ext</code>; פעולות "השאר מקומי / קח מרוחק / פתח השוואה"; עדכון baseline אחרי פתרון.</p>
+</section><section class="f mid"><h3>L4 · בינונית · רשימת ההתעלמות קשיחה<button type="button" class="cp">העתק</button></h3>
+<p><strong>בעיה:</strong> <code>ignored()</code> מכיל <code>.git</code>, <code>node_modules</code>, <code>dist</code>, <code>.next</code>. אין <code>bin/obj/.venv/__pycache__/.idea/.vs/coverage/out</code>, ואין תמיכה ב-<code>.gitignore</code>.
+<strong>תיקון:</strong> ה-crate <code>ignore</code> עם <code>.gitignore</code> ו-<code>.rastudioignore</code>; ממשק לצפייה בקבצים שדולגו (כולל "גדול מ-15 MB").</p>
+</section><section class="f mid"><h3>L5 · בינונית · אין instance יחיד, אין panic hook, אין פיקוח על משימות <strong>[לאמת]</strong><button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>main.rs</code>, <code>Cargo.toml</code>.
+<strong>בעיה:</strong> לא נמצא mutex בשם. שתי הפעלות כותבות ל-<code>localStorage.json</code> (last-write-wins). אין <code>panic</code> hook, ו-<code>windows_subsystem = "windows"</code> מסתיר שגיאות. משימת tokio שנופלת משאירה UI במצב "מחובר" מטעה.
+<strong>תיקון:</strong> <code>CreateMutexW</code> + הפעלת החלון הקיים; panic hook לקובץ crash מנוקה; פיקוח על <code>JoinHandle</code> עם הפעלה מחדש והודעה בממשק.</p>
+</section><section class="f low"><h3>L6 · נמוכה · פירוט נוסף<button type="button" class="cp">העתק</button></h3>
+<ul>
+<li><strong>L6a:</strong> דיכוי הד לפי חלון 2.5 שניות (<code>suppressed</code>). הוסף רישום כתיבות לפי נתיב+hash.</li>
+<li><strong>L6b:</strong> שינוי שם נשלח כ-unlink+add עם תוכן מלא. הוסף אירוע <code>rename</code> לפי hash זהה.</li>
+<li><strong>L6c:</strong> <code>Store::persist</code> משכפל את כל ה-prefs ומסדר JSON יפה בכל <code>put</code>. עבור לדחוס ולפצל ל-records נפרדים (board / vault / timeline / avatars).</li>
+<li><strong>L6d:</strong> הודעות שגיאה חושפות <code>{e}</code> גולמי (<code>storage.rs</code>, <code>engine/mod.rs</code>). הוסף טקסונומיית שגיאות עם "פרטים טכניים" מתקפל והעתקת אבחון.</li>
+</ul>
+</section><h2 id="s5">5. UI ו-UX</h2>
+<section class="f mid"><h3>U1 · בינונית · תרגום לפי התאמת מחרוזת עברית<button type="button" class="cp">העתק</button></h3>
+<p><strong>מיקום:</strong> <code>locale.rs</code> <code>translate()</code> (≈244 הכללים).
+<strong>בעיה:</strong> עריכת טקסט משברת תרגום בשקט. מחרוזות דינמיות כמו <code>נסה שוב בעוד {secs} שניות</code> (<code>auth.rs:522</code>) לעולם לא יתאימו. נמצאו כ-100 מחרוזות עבריות מחוץ לטבלה (<code>live.rs</code>, <code>diagnostics.rs</code>, <code>account.rs</code>, <code>screens.rs</code>), ו"עברית (Hebrew)" קבועה. חלק מהן עשוי לעבור דרך <code>tr()</code>; אמת.
+<strong>תיקון:</strong> מפתחות טיפוסיים (Fluent או <code>rust-i18n</code>), פורמט מספרים וריבוי, ובדיקת CI שכל מפתח קיים בשתי השפות.</p>
+</section><section class="f mid"><h3>U2 · בינונית · נגישות<button type="button" class="cp">העתק</button></h3>
+<p><strong>בעיה:</strong> לא נמצא פרוביידר UI Automation ולא סדר Tab; יש <code>track_focus</code> אחד בלבד. קוראי מסך, ניווט מקלדת ו-High Contrast כנראה אינם נתמכים. ממשק מצויר מותאם הוא מגבלה של GPUI, ולכן נדרש לאמת.
+<strong>תיקון:</strong> מעבר מקלדת מלא ב-Installer ובכניסה; focus ring גלוי; בדיקת ניגודיות אוטומטית (WCAG AA) לשני ה-themes; מצב ניגודיות גבוהה.</p>
+</section><section class="f low"><h3>U3 · נמוכה · מערכת העיצוב והקוד<button type="button" class="cp">העתק</button></h3>
+<ul>
+<li><code>color()</code> ממפה כ-104 קודי hex גולמיים לערכי theme בהתאמה ידנית (<code>PANEL | 0x13161b | 0x090b0e =&gt; …</code>). עבור לטוקנים סמנטיים עם בדיקת ניגודיות.</li>
+<li>קבצי ענק: <code>live.rs</code> 2126 שורות, <code>account.rs</code> 1684, <code>desktop.rs</code> 1341. פצל לפי מסך.</li>
+<li>בטקסט RTL שמכיל אנגלית, נתיבים או IP השתמש ב-FSI/PDI (U+2068/2069) סביב קטעי LTR, לא רק ב-U+202B בתחילת מחרוזת.</li>
+<li>בסטטוסים "מוגן"/"תקין" ב-Security Center השתמש בניסוח "הבדיקה המקומית עברה". אותה מילה מבטיחה יותר ממה שנבדק.</li>
+</ul>
+</section><h2 id="s6">6. פיצ'רים מומלצים להוספה</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>פיצ'ר</th>
+<th>איך</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>F1</td>
+<td>מפתח שחזור לפרופיל ולגיבויים</td>
+<td>256 ביט, base32+checksum, ייצוא חד-פעמי</td>
+</tr>
+<tr>
+<td>F2</td>
+<td>נעילה אוטומטית וניקוי לוח</td>
+<td>idle timer, <code>WTS_SESSION_LOCK</code>, הסרה אחרי 30s עם <code>ExcludeClipboardContentFromMonitorProcessing</code></td>
+</tr>
+<tr>
+<td>F3</td>
+<td>Windows Hello כגורם נוסף ל"זכור אותי"</td>
+<td><code>KeyCredentialManager</code></td>
+</tr>
+<tr>
+<td>F4</td>
+<td>יומן אירועי אבטחה חסין-שינוי</td>
+<td>שרשרת HMAC מעל DEK: זיווג, mismatch, כניסות כושלות</td>
+</tr>
+<tr>
+<td>F5</td>
+<td>סורק סודות לפני סנכרון</td>
+<td>חסימת <code>.env</code>, <code>*.pem</code>, <code>*.pfx</code>, <code>id_rsa</code>, <code>.npmrc</code> עם טוקן</td>
+</tr>
+<tr>
+<td>F6</td>
+<td>הרשאות לכל עמית</td>
+<td>קריאה בלבד / כתיבה / צ'אט בלבד, לפי workspace</td>
+</tr>
+<tr>
+<td>F7</td>
+<td>החלפת מפתח זהות</td>
+<td>המפתח הישן חותם על החדש, והעמיתים מקבלים התראה</td>
+</tr>
+<tr>
+<td>F8</td>
+<td>בדיקות Known-Answer עצמיות</td>
+<td>AES-GCM, Argon2id, Noise בתוך Security Center</td>
+</tr>
+<tr>
+<td>F9</td>
+<td>הצפנה היברידית פוסט-קוונטית</td>
+<td>לבחון <code>snow</code> עם <code>hfs</code> (Kyber1024) כאופציה</td>
+</tr>
+<tr>
+<td>F10</td>
+<td>build ניתן לשחזור + SBOM</td>
+<td><code>cargo-cyclonedx</code>, <code>cargo vet</code>, attestation</td>
+</tr>
+</tbody>
+</table>
+<h2 id="s7">7. מה כבר טוב (לשמר)</h2>
+<p>KEK/DEK עם החלפת סיסמה בלי הצפנה מחדש של הנתונים; מפתח אקראי נפרד לכל ארכיון ואימות סיום; ICE מוגבל לכתובת ה-tailnet (אין STUN/TURN, אין דליפת IP) ו-SDP מאומת דרך Noise; <code>.git</code> חסום מכתיבה מרחוק; אימות hash קנוני ל-base64; הגנה על שינויים מקומיים בעת מחיקה מרוחקת; marker נגד downgrade; ה-worker מנקה את ה-payload לפני העברה ל-Discord; בדיקות יחידה לצפנה ולנתיבים; Electron הישן מוקשח (<code>sandbox</code>, <code>contextIsolation</code>).</p>
+<h2 id="s8">8. סדר עבודה מומלץ</h2>
+<ol>
+<li><strong>שבוע 1:</strong> S2, S4, L5, S10 (קטנים, ללא שינוי פורמט חיצוני).</li>
+<li><strong>שבוע 2–3:</strong> L1 + L2 (פרוטוקול מקטעים ו-outbox קל). דורש עדכון <code>PROTOCOL.md</code> ובדיקות <code>engine/tests.rs</code>.</li>
+<li><strong>שבוע 4:</strong> S5, S6, L3 (זיווג והתנגשויות).</li>
+<li><strong>לפני הפצה רחבה:</strong> S1, S13, S9.</li>
+<li><strong>אחר כך:</strong> U1, U2, פיצ'רים F1–F10.</li>
+</ol>
+<h2 id="s9">9. פקודות אימות</h2>
+<pre><code class="language-powershell">cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo audit
+./scripts/scan-secrets.ps1
+</code></pre></main>
+<nav aria-label="תוכן עניינים"><b>תוכן עניינים</b><ol><li><a href="#s1">היקף ומגבלות</a></li><li><a href="#s2">סיכום מנהלים</a></li><li><a href="#s3">ממצאי אבטחה והצפנה</a></li><li><a href="#s4">ממצאי לוגיקה ואמינות</a></li><li><a href="#s5">UI ו-UX</a></li><li><a href="#s6">פיצ'רים מומלצים להוספה</a></li><li><a href="#s7">מה כבר טוב (לשמר)</a></li><li><a href="#s8">סדר עבודה מומלץ</a></li><li><a href="#s9">פקודות אימות</a></li></ol></nav>
+</div>
+<script>
+document.querySelectorAll('table').forEach(t=>{const d=document.createElement('div');d.className='tb';t.replaceWith(d);d.append(t)});
+document.querySelectorAll('.cp').forEach(b=>b.addEventListener('click',async()=>{
+ const s=b.closest('.f').cloneNode(true);s.querySelector('.cp').remove();
+ try{await navigator.clipboard.writeText(s.innerText.trim());b.textContent='הועתק'}catch(e){b.textContent='נכשל'}
+ setTimeout(()=>b.textContent='העתק',1600)}));
+</script></body></html>
