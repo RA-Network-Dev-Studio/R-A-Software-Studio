@@ -922,19 +922,14 @@ async fn run(
             ..Default::default()
         },
     };
-    if let Some(home) = std::env::var_os("RA_STUDIO_DATA_DIR")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .or_else(|| std::env::var_os("HOME"))
-    {
-        match block_in_place(|| {
-            Queue::load(
-                PathBuf::from(home).join(".ra-studio-sync-outbox-v2.json"),
-                identity.data_key.clone(),
-            )
-        }) {
-            Ok(q) => h.disk.queue = q,
-            Err(e) => h.publish(error(e)),
-        }
+    match block_in_place(|| {
+        Queue::load(
+            crate::storage::outbox_path(&identity.dir),
+            identity.data_key.clone(),
+        )
+    }) {
+        Ok(q) => h.disk.queue = q,
+        Err(e) => h.publish(error(e)),
     }
     let mut tick = tokio::time::interval(ms(40));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

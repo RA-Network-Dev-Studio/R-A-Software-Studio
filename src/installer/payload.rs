@@ -105,9 +105,55 @@ fn install_from(
     source: &Path,
     registry: &str,
     link_name: &str,
+    progress: impl FnMut(u8),
+) -> Result<PathBuf> {
+    install_with(options, source, registry, link_name, progress, || Ok(()))
+}
+
+fn install_with(
+    options: &Options,
+    source: &Path,
+    registry: &str,
+    link_name: &str,
     mut progress: impl FnMut(u8),
+    finish: impl FnOnce() -> Result<()>,
 ) -> Result<PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
+    let mut links = Vec::new();
+    for (enabled, id, field) in [
+        (options.desktop, FOLDERID_Desktop, "DesktopLink"),
+        (options.menu, FOLDERID_Programs, "MenuLink"),
+    ] {
+        if enabled {
+            let link = known(&id)?.join(link_name);
+            ensure!(normal(&link), "Invalid shortcut path");
+            let previous = match fs::metadata(&link) {
+                Ok(m) => {
+                    ensure!(
+                        m.is_file() && m.len() <= 1 << 20,
+                        "Invalid existing shortcut"
+                    );
+                    Some(fs::read(&link)?)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            links.push((field, link, previous));
+        }
+    }
+    let hive = RegKey::predef(HKEY_CURRENT_USER);
+    let old_values = if options.registration {
+        match hive.open_subkey(registry) {
+            Ok(key) => Some(
+                key.enum_values()
+                    .collect::<std::io::Result<std::collections::BTreeMap<_, _>>>()?,
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
     let dest = &options.destination;
     ensure!(
         dest.is_absolute()
@@ -198,37 +244,94 @@ fn install_from(
     }
     let app = dest.join(APP);
     progress(94);
-    let mut links = Vec::with_capacity(2);
-    for (enable, id, field) in [
-        (options.desktop, FOLDERID_Desktop, "DesktopLink"),
-        (options.menu, FOLDERID_Programs, "MenuLink"),
-    ] {
-        if enable {
-            let link = known(&id)?.join(link_name);
-            shortcut(&link, &app)?;
-            links.push((field, link));
+    let mut attempted_links = 0;
+    let mut attempted_registry = false;
+    let result = (|| -> Result<()> {
+        for (_, link, _) in &links {
+            attempted_links += 1;
+            shortcut(link, &app)?;
         }
-    }
-    if options.registration {
-        let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(registry)?;
-        for (field, link) in links {
-            k.set_value(field, &link.as_os_str())?;
-            k.set_value(format!("{field}Hash"), &uninstall::digest_file(&link)?)?;
+        if options.registration {
+            attempted_registry = true;
+            let (k, _) = hive.create_subkey(registry)?;
+            for (field, link, _) in &links {
+                k.set_value(field, &link.as_os_str())?;
+                k.set_value(format!("{field}Hash"), &uninstall::digest_file(link)?)?;
+            }
+            k.set_value("DisplayName", &"R&A Studio Velocity")?;
+            k.set_value("DisplayVersion", &concat!("v", env!("CARGO_PKG_VERSION")))?;
+            k.set_value("Publisher", &"R&A Network Dev Studio")?;
+            k.set_value("InstallLocation", &dest.as_os_str())?;
+            k.set_value("DisplayIcon", &app.as_os_str())?;
+            k.set_value(
+                "UninstallString",
+                &format!("\"{}\" --uninstall", dest.join("Uninstall.exe").display()),
+            )?;
+            k.set_value("NoModify", &1u32)?;
+            k.set_value("NoRepair", &1u32)?;
         }
-        k.set_value("DisplayName", &"R&A Studio Velocity")?;
-        k.set_value("DisplayVersion", &concat!("v", env!("CARGO_PKG_VERSION")))?;
-        k.set_value("Publisher", &"R&A Network Dev Studio")?;
-        k.set_value("InstallLocation", &dest.as_os_str())?;
-        k.set_value("DisplayIcon", &app.as_os_str())?;
-        k.set_value(
-            "UninstallString",
-            &format!("\"{}\" --uninstall", dest.join("Uninstall.exe").display()),
-        )?;
-        k.set_value("NoModify", &1u32)?;
-        k.set_value("NoRepair", &1u32)?;
+        finish()
+    })();
+    if let Err(error) = result {
+        let mut failures = Vec::new();
+        let mut record = |result: std::io::Result<()>| {
+            if let Err(e) = result {
+                failures.push(e);
+            }
+        };
+        record(fs::rename(dest, stage.path()));
+        if previous.exists() {
+            record(fs::rename(&previous, dest));
+        }
+        for (_, link, content) in links.into_iter().take(attempted_links) {
+            record(match content {
+                Some(content) => fs::write(link, content),
+                None => {
+                    if link.exists() {
+                        fs::remove_file(link)
+                    } else {
+                        Ok(())
+                    }
+                }
+            });
+        }
+        if attempted_registry {
+            record(restore_registry(&hive, registry, old_values.as_ref()));
+        }
+        if !failures.is_empty() {
+            let retained = backup.keep();
+            anyhow::bail!(
+                "{error:#}; rollback errors: {failures:?}; backup: {}",
+                retained.display()
+            );
+        }
+        return Err(error);
     }
     progress(100);
     Ok(app)
+}
+
+fn restore_registry(
+    hive: &RegKey,
+    path: &str,
+    old: Option<&std::collections::BTreeMap<String, winreg::RegValue>>,
+) -> std::io::Result<()> {
+    let Some(old) = old else {
+        return match hive.delete_subkey(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    };
+    let (entry, _) = hive.create_subkey(path)?;
+    for (name, _) in entry.enum_values().collect::<std::io::Result<Vec<_>>>()? {
+        if !old.contains_key(&name) {
+            entry.delete_value(name)?;
+        }
+    }
+    for (name, value) in old {
+        entry.set_raw_value(name, value)?;
+    }
+    Ok(())
 }
 
 pub fn pack(input: &Path, output: &Path) -> Result<()> {
@@ -322,4 +425,62 @@ fn verify_shortcut(path: &Path) -> Result<()> {
         CoUninitialize();
         result
     }
+}
+
+#[cfg(test)]
+#[test]
+fn post_copy_failure_restores_directory_shortcut_and_registry() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("source");
+    let dest = root.path().join("installed");
+    fs::create_dir(&source)?;
+    fs::create_dir(&dest)?;
+    fs::write(dest.join(APP), b"old executable")?;
+    for file in FILES {
+        fs::write(source.join(file), b"new executable")?;
+    }
+    fs::write(
+        source.join("RA-Studio.exe.sha256"),
+        uninstall::digest_file(&source.join(APP))?,
+    )?;
+    fs::write(source.join("Uninstall.exe"), b"fixture")?;
+    let id = uuid::Uuid::new_v4();
+    let registry = format!("{REGISTRY}-QA-{id}");
+    let link = format!("Velocity rollback QA {id}.lnk");
+    let desktop = known(&windows::Win32::UI::Shell::FOLDERID_Desktop)?.join(&link);
+    let hive = RegKey::predef(HKEY_CURRENT_USER);
+    let (existing, _) = hive.create_subkey(&registry)?;
+    existing.set_value("DisplayName", &"old registration")?;
+    fs::write(&desktop, b"old shortcut")?;
+    let result = install_with(
+        &Options {
+            destination: dest.clone(),
+            desktop: true,
+            menu: false,
+            registration: true,
+        },
+        &source,
+        &registry,
+        &link,
+        |_| {},
+        || anyhow::bail!("injected post-copy failure"),
+    );
+    let restored_link = fs::read(&desktop);
+    fs::remove_file(&desktop)?;
+    let old_name = existing.get_value::<String, _>("DisplayName");
+    let new_entry_missing = existing.get_raw_value("UninstallString").is_err();
+    drop(existing);
+    hive.delete_subkey(&registry)?;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("injected post-copy failure")
+    );
+    assert_eq!(fs::read(dest.join(APP))?, b"old executable");
+    assert!(!dest.join("Uninstall.exe").exists());
+    assert_eq!(restored_link?, b"old shortcut");
+    assert_eq!(old_name?, "old registration");
+    assert!(new_entry_missing);
+    Ok(())
 }

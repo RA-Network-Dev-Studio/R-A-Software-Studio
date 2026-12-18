@@ -12,6 +12,9 @@ concurrency:
 
 jobs:
   package:
+    env:
+      RA_FEEDBACK_PROXY_URL: ${{ vars.RA_FEEDBACK_PROXY_URL }}
+      RA_ALLOW_PRIVATE_EMBEDDED_WEBHOOK: "0"
     runs-on: windows-latest
     timeout-minutes: 90
     outputs:

@@ -13,7 +13,7 @@ Use [private vulnerability reporting](https://github.com/RA-Network-Dev-Studio/R
 - V3 profiles use Argon2id and AES-256-GCM. A remembered login alone cannot upgrade old password derivation. Unlock with the password. Windows DPAPI protects session and storage keys for the Windows user. Other software running as that user may also decrypt data.
 - Workspace state, queued changes and new encrypted snapshots have separate authenticated contexts. Working source files, old archives and explicitly exported ZIPs remain readable. Keep an independent private backup. Do not roll back against migrated storage.
 - Noise XX protects peer messages and signaling over Tailscale. Initial key pinning trusts the first connection. Verify fingerprints independently, restrict the tailnet, and investigate any key change before reconnecting. Media uses DTLS/SRTP. Never expose the peer port publicly.
-- Optional reports go over HTTPS to a configured Discord webhook. Version and OS diagnostics accompany submitted content. Do not submit secrets. A DPAPI-wrapped endpoint is account-bound. Rotate any endpoint distributed with an old client. See [feedback setup](docs/FEEDBACK.md).
+- Optional reports go over HTTPS through a public relay. The relay holds the Discord webhook server-side. Rotate webhook credentials distributed in older builds. See [feedback relay setup](docs/FEEDBACK_RELAY_SETUP.md).
 - The [1.0.0.9 internal audit](docs/SECURITY_AUDIT_1.0.0.9.md) describes scope and residual risks. The beta changes are documented in [the PR notes](docs/PR_RELEASE_NOTES_v1.0.0-beta.md). No external certification or guarantee of an empty plaintext heap is implied.
 
 ## Verify a download

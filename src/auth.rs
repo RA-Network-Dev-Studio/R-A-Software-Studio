@@ -538,15 +538,13 @@ impl Auth {
             }
             Action::Delete => {
                 ensure!(self.session.is_some(), "locked");
-                let verified = Envelope::read(&path)?.unlock(password)?;
-                if verified.identity.data_key_hex.is_some() {
-                    atomic(
-                        &self.dir.join(format!("profile.rastudio.backup-{}", now())),
-                        &fs::read(&path)?,
-                    )?;
-                }
-                self.lock()?;
-                remove(&path)?;
+                Envelope::read(&path)?.unlock(password)?;
+                self.forget()?;
+                crate::storage::archive_workspace(
+                    self.dir.parent().context("workspace directory")?,
+                    now(),
+                )?;
+                self.session = None;
                 self.username = None;
                 self.failures = 0;
                 self.until = Instant::now();
@@ -712,5 +710,69 @@ fn v3_remembered_workspace_is_encrypted_and_revoked_on_lock() -> Result<()> {
     atomic(&path, b"invalid record")?;
     assert!(Auth::open(tmp.path())?.session.is_none());
     assert!(!path.exists());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn delete_rotates_protected_workspace_for_recreated_profile() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path();
+    let mut store = crate::storage::Store::open(folder.to_owned(), None)?;
+    let mut auth = Auth::open(folder)?;
+    let first = "test-original-password";
+    auth.run(Action::Register("Original".into()), first)?;
+    auth.protect_workspace(first)?;
+    let old = auth
+        .session
+        .as_ref()
+        .and_then(Session::data_key)
+        .context("old key")?;
+    store.enable_password(old.clone())?;
+    store.put(crate::storage::THEME, "light")?;
+    atomic(&folder.join("security/peer-pins.enc"), b"fixture pins")?;
+    atomic(&crate::storage::outbox_path(folder), b"fixture outbox")?;
+    store.park();
+    auth.run(Action::Delete, first)?;
+    let archives = folder.join("archived-profiles");
+    let archive = fs::read_dir(archives)?
+        .next()
+        .context("archive missing")??
+        .path();
+    assert_eq!(
+        fs::read(archive.join("security/peer-pins.enc"))?,
+        b"fixture pins"
+    );
+    assert!(archive.join("security/profile.rastudio").exists());
+    assert!(!folder.join("security/peer-pins.enc").exists());
+    assert!(!crate::storage::outbox_path(folder).exists());
+    let prior = crate::vault::read_with(
+        &archive.join("localStorage.json"),
+        crate::vault::WORK,
+        false,
+        Some(&old),
+    )?;
+    assert!(std::str::from_utf8(&prior)?.contains("light"));
+    let second = "test-replacement-password";
+    auth.run(Action::Register("Replacement".into()), second)?;
+    auth.protect_workspace(second)?;
+    for cycle in 0..2 {
+        let key = auth
+            .session
+            .as_ref()
+            .and_then(Session::data_key)
+            .context("new key")?;
+        assert_ne!(&*old, &*key);
+        let mut new_store = crate::storage::Store::open(folder.to_owned(), None)?;
+        new_store.enable_password(key)?;
+        if cycle == 0 {
+            assert_eq!(new_store.get(crate::storage::THEME, ""), "");
+            new_store.put(crate::storage::THEME, "dark")?;
+        } else {
+            assert_eq!(new_store.get(crate::storage::THEME, ""), "dark");
+        }
+        auth.lock()?;
+        auth.run(Action::Login, second)?;
+    }
     Ok(())
 }
