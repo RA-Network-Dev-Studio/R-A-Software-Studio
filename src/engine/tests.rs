@@ -390,6 +390,8 @@ fn hub(tx: Tx, ui: async_channel::Sender<V>) -> Hub {
         voice_watch: false,
         voice_jobs: HashMap::new(),
         pairing: None,
+        pairing_queue: VecDeque::new(),
+        pairing_backoff: HashMap::new(),
         identity: None,
         tx,
         ui,
@@ -854,6 +856,72 @@ async fn peer_approval_only_accepts_local_decisions() -> Result<()> {
     assert!(h.pairing.is_some());
     h.frame(Uuid::nil(), decision).await?;
     assert!(pending.await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_floods_are_deduplicated_and_other_nodes_remain_queued() -> Result<()> {
+    let (tx, _) = mpsc::channel(8);
+    let (ui, requests) = async_channel::bounded(8);
+    let mut hub = hub(tx, ui);
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+    hub.handle(Event::Pair(
+        json!({"type":"LOCAL_PAIR_REQUEST","node":"node-a"}),
+        first_tx,
+    ))
+    .await?;
+    let first = requests.recv().await?;
+    assert_eq!(text(&first, "node"), "node-a");
+
+    let (duplicate_tx, duplicate_rx) = tokio::sync::oneshot::channel();
+    hub.handle(Event::Pair(
+        json!({"type":"LOCAL_PAIR_REQUEST","node":"node-a"}),
+        duplicate_tx,
+    ))
+    .await?;
+    assert!(!duplicate_rx.await?);
+    assert!(requests.try_recv().is_err());
+
+    let (second_tx, second_rx) = tokio::sync::oneshot::channel();
+    hub.handle(Event::Pair(
+        json!({"type":"LOCAL_PAIR_REQUEST","node":"node-b"}),
+        second_tx,
+    ))
+    .await?;
+    assert!(requests.try_recv().is_err());
+
+    hub.frame(
+        Uuid::nil(),
+        json!({
+            "type":"LOCAL_PAIR_DECISION",
+            "request":first["request"],
+            "approve":false
+        }),
+    )
+    .await?;
+    assert!(!first_rx.await?);
+    let second = requests.recv().await?;
+    assert_eq!(text(&second, "node"), "node-b");
+
+    hub.frame(
+        Uuid::nil(),
+        json!({
+            "type":"LOCAL_PAIR_DECISION",
+            "request":second["request"],
+            "approve":true
+        }),
+    )
+    .await?;
+    assert!(second_rx.await?);
+
+    let (retry_tx, retry_rx) = tokio::sync::oneshot::channel();
+    hub.handle(Event::Pair(
+        json!({"type":"LOCAL_PAIR_REQUEST","node":"node-a"}),
+        retry_tx,
+    ))
+    .await?;
+    assert!(!retry_rx.await?);
+    assert!(requests.try_recv().is_err());
     Ok(())
 }
 

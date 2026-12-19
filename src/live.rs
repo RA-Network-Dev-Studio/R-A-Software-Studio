@@ -377,6 +377,18 @@ impl Studio {
             .detach();
             return Ok(());
         }
+        if kind == "PAIR_REQUEST_CANCELLED" {
+            if self
+                .live
+                .pairing
+                .as_ref()
+                .is_some_and(|pairing| pairing["request"] == v["request"])
+            {
+                self.live.pairing = None;
+                cx.notify();
+            }
+            return Ok(());
+        }
         if kind == "LOCAL_PEER_LATENCY" {
             if self.live.connected() {
                 self.live.peer_latency = v["micros"].as_u64();

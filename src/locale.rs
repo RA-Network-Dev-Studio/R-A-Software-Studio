@@ -70,6 +70,12 @@ pub fn message(key: &'static str) -> &'static str {
         (false, "peer.key_changed") => "מפתח המכשיר השתנה — חשד להתחזות (MITM); החיבור נחסם.",
         (true, "peer.trust_changed") => "Peer trust changed during pairing; connection cancelled.",
         (false, "peer.trust_changed") => "מפתח האמון השתנה במהלך האימות; החיבור בוטל.",
+        (true, "peer.pairing_declined") => {
+            "Peer pairing was declined or expired; reconnect manually to try again."
+        }
+        (false, "peer.pairing_declined") => {
+            "בקשת הצימוד נדחתה או פג תוקפה; יש לנסות להתחבר מחדש ידנית."
+        }
         (true, "device.pinned_on") => "Pinned on",
         (false, "device.pinned_on") => "תאריך הצמדה",
         (true, "device.date_unknown") => "date unavailable",

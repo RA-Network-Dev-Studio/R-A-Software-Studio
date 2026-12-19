@@ -10,7 +10,7 @@ use files::{Disk, Queue, Watch};
 use protocol::*;
 use serde_json::{Value as V, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -34,6 +34,9 @@ fn join_failure(task: &str, failure: tokio::task::JoinError) -> anyhow::Error {
 }
 type Tx = mpsc::Sender<Event>;
 type Client = mpsc::Sender<Arc<V>>;
+const MAX_PAIRING_QUEUE: usize = 16;
+const PAIRING_BACKOFF_MS: u64 = 1000;
+const MAX_PAIRING_BACKOFF_MS: u64 = 60000;
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum Role {
     Core,
@@ -214,10 +217,16 @@ struct Retry {
     failures: usize,
     next: Option<Instant>,
 }
+struct PairingBackoff {
+    failures: u32,
+    retry_at: Instant,
+}
 struct Hub {
     voice_watch: bool,
     voice_jobs: HashMap<String, tokio::task::JoinHandle<()>>,
     pairing: Option<(Uuid, String, tokio::sync::oneshot::Sender<bool>)>,
+    pairing_queue: VecDeque<(V, tokio::sync::oneshot::Sender<bool>)>,
+    pairing_backoff: HashMap<String, PairingBackoff>,
     identity: Option<Arc<channel::Identity>>,
     retry: Option<Retry>,
     tx: Tx,
@@ -273,6 +282,90 @@ impl Hub {
     }
     fn status(&self, status: &str, reason: &str) {
         self.publish(json!({"type":"PEER_STATUS","timestamp":now(),"status":status,"peer":self.peer.as_ref().map(|p|&p.1),"reason":reason}))
+    }
+    fn pairing_throttled(&self, node: &str) -> bool {
+        self.pairing_backoff
+            .get(node)
+            .is_some_and(|backoff| Instant::now() < backoff.retry_at)
+    }
+    fn record_pairing_failure(&mut self, node: &str) {
+        if node.is_empty() {
+            return;
+        }
+        let backoff = self
+            .pairing_backoff
+            .entry(node.to_owned())
+            .or_insert(PairingBackoff {
+                failures: 0,
+                retry_at: Instant::now(),
+            });
+        let multiplier = 1u64 << backoff.failures.min(6);
+        let delay = PAIRING_BACKOFF_MS
+            .saturating_mul(multiplier)
+            .min(MAX_PAIRING_BACKOFF_MS);
+        backoff.failures = backoff.failures.saturating_add(1);
+        backoff.retry_at = Instant::now() + ms(delay);
+    }
+    fn show_pairing(&mut self, mut info: V, decision: tokio::sync::oneshot::Sender<bool>) {
+        let id = Uuid::new_v4();
+        let node = text(&info, "node").to_owned();
+        info["request"] = json!(id);
+        if self.ui.try_send(info).is_ok() {
+            self.pairing = Some((id, node, decision));
+        } else {
+            let _ = decision.send(false);
+            self.record_pairing_failure(&node);
+        }
+    }
+    fn advance_pairing(&mut self) {
+        while self.pairing.is_none() {
+            let Some((info, decision)) = self.pairing_queue.pop_front() else {
+                break;
+            };
+            let node = text(&info, "node").to_owned();
+            if decision.is_closed() {
+                self.record_pairing_failure(&node);
+                let _ = decision.send(false);
+                continue;
+            }
+            if self.pairing_throttled(&node) {
+                let _ = decision.send(false);
+                continue;
+            }
+            self.show_pairing(info, decision);
+        }
+    }
+    fn finish_pairing(&mut self, approved: bool) {
+        if let Some((_, node, decision)) = self.pairing.take() {
+            if approved {
+                self.pairing_backoff.remove(&node);
+            } else {
+                self.record_pairing_failure(&node);
+            }
+            let _ = decision.send(approved);
+        }
+        self.advance_pairing();
+    }
+    fn cancel_pairing(&mut self, node: &str) {
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|(_, paired_node, _)| paired_node == node)
+            && let Some((request, _, decision)) = self.pairing.take()
+        {
+            let _ = decision.send(false);
+            self.publish(json!({"type":"PAIR_REQUEST_CANCELLED","request":request}));
+        }
+        let mut queued = VecDeque::new();
+        while let Some((info, decision)) = self.pairing_queue.pop_front() {
+            if text(&info, "node") == node {
+                let _ = decision.send(false);
+            } else {
+                queued.push_back((info, decision));
+            }
+        }
+        self.pairing_queue = queued;
+        self.advance_pairing();
     }
     fn connect(&mut self) {
         let Some(r) = self.retry.as_mut() else { return };
@@ -590,9 +683,8 @@ impl Hub {
                 .pairing
                 .as_ref()
                 .is_some_and(|(id, _, _)| Some(*id) == requested)
-                && let Some((_, _, decision)) = self.pairing.take()
             {
-                let _ = decision.send(v["approve"] == true);
+                self.finish_pairing(v["approve"] == true);
             }
             return Ok(());
         }
@@ -806,14 +898,8 @@ impl Hub {
                             self.retry = None;
                             self.attempt = None;
                         }
-                        if self
-                            .pairing
-                            .as_ref()
-                            .is_some_and(|(_, paired_node, _)| paired_node == &node)
-                            && let Some((_, _, decision)) = self.pairing.take()
-                        {
-                            let _ = decision.send(false);
-                        }
+                        self.pairing_backoff.remove(&node);
+                        self.cancel_pairing(&node);
                         if self
                             .peer
                             .as_ref()
@@ -933,17 +1019,21 @@ impl Hub {
                 if self.attempt == Some(id) {
                     self.attempt = None;
                     let trust_changed = e.starts_with("peer trust changed during");
+                    let pairing_declined = e == "peer approval declined or expired";
                     let reason = if e == "peer key changed" {
                         self.retry = None;
                         crate::locale::message("peer.key_changed")
                     } else if trust_changed {
                         self.retry = None;
                         crate::locale::message("peer.trust_changed")
+                    } else if pairing_declined {
+                        self.retry = None;
+                        crate::locale::message("peer.pairing_declined")
                     } else {
                         &e
                     };
                     self.status("error", reason);
-                    if e != "peer key changed" && !trust_changed {
+                    if e != "peer key changed" && !trust_changed && !pairing_declined {
                         self.schedule()
                     }
                 }
@@ -976,19 +1066,31 @@ impl Hub {
                     self.diagnose()
                 }
             }
-            Event::Pair(mut info, decision) => {
-                if self
+            Event::Pair(info, decision) => {
+                let node = text(&info, "node").to_owned();
+                if decision.is_closed() {
+                    return Ok(());
+                }
+                if self.pairing_throttled(&node) {
+                    let _ = decision.send(false);
+                } else if self
                     .pairing
                     .as_ref()
-                    .is_none_or(|(_, _, tx)| tx.is_closed())
-                    && !decision.is_closed()
+                    .is_some_and(|(_, pending_node, _)| pending_node == &node)
+                    || self
+                        .pairing_queue
+                        .iter()
+                        .any(|(pending, _)| text(pending, "node") == node)
                 {
-                    let id = Uuid::new_v4();
-                    let node = text(&info, "node").to_owned();
-                    info["request"] = json!(id);
-                    if self.ui.try_send(info).is_ok() {
-                        self.pairing = Some((id, node, decision));
-                    }
+                    let _ = decision.send(false);
+                    self.record_pairing_failure(&node);
+                } else if self.pairing.is_none() {
+                    self.show_pairing(info, decision);
+                } else if self.pairing_queue.len() < MAX_PAIRING_QUEUE {
+                    self.pairing_queue.push_back((info, decision));
+                } else {
+                    let _ = decision.send(false);
+                    self.record_pairing_failure(&node);
                 }
             }
             Event::Publish(v) => self.publish(v),
@@ -999,6 +1101,16 @@ impl Hub {
         Ok(())
     }
     fn tick(&mut self) {
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|(_, _, decision)| decision.is_closed())
+            && let Some((request, node, _)) = self.pairing.take()
+        {
+            self.record_pairing_failure(&node);
+            self.publish(json!({"type":"PAIR_REQUEST_CANCELLED","request":request}));
+            self.advance_pairing();
+        }
         if let Err(e) = self.disk.queue.flush_due() {
             self.publish(error(e));
         }
@@ -1132,6 +1244,8 @@ async fn run(
         voice_watch: false,
         voice_jobs: HashMap::new(),
         pairing: None,
+        pairing_queue: VecDeque::new(),
+        pairing_backoff: HashMap::new(),
         identity: Some(identity.clone()),
         tx,
         ui,

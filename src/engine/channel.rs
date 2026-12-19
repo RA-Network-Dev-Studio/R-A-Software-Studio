@@ -235,45 +235,52 @@ impl Identity {
         };
         let mut buf = [0; 512];
         let mut remote = String::new();
-        for turn in 0..3 {
-            if initiator
-                && turn == 2
-                && let Some(pin) = self.fingerprint(&node)
-            {
-                let fingerprint = hex::encode(Sha256::digest(
-                    h.get_remote_static().context("missing public key")?,
-                ));
-                ensure!(
-                    crate::vault::equal(pin.as_bytes(), fingerprint.as_bytes()),
-                    "peer key changed"
-                );
-            }
-            if (turn % 2 == 0) == initiator {
-                let n =
-                    h.write_message(if turn == 2 { display.as_bytes() } else { &[] }, &mut buf)?;
-                sock.send(M::packet(buf[..n].to_vec()))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("handshake write"))?;
-            } else {
-                let b = sock
-                    .next()
-                    .await
-                    .and_then(|r| r.ok())
-                    .and_then(Packet::bytes)
-                    .context("handshake")?;
-                ensure!(b.len() <= 512, "handshake size");
-                let n = h.read_message(&b, &mut buf)?;
-                if turn == 2 {
-                    remote = std::str::from_utf8(&buf[..n])?
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(80)
-                        .collect()
+        tokio::time::timeout(ms(8000), async {
+            for turn in 0..3 {
+                if initiator
+                    && turn == 2
+                    && let Some(pin) = self.fingerprint(&node)
+                {
+                    let fingerprint = hex::encode(Sha256::digest(
+                        h.get_remote_static().context("missing public key")?,
+                    ));
+                    ensure!(
+                        crate::vault::equal(pin.as_bytes(), fingerprint.as_bytes()),
+                        "peer key changed"
+                    );
+                }
+                if (turn % 2 == 0) == initiator {
+                    let n = h.write_message(
+                        if turn == 2 { display.as_bytes() } else { &[] },
+                        &mut buf,
+                    )?;
+                    sock.send(M::packet(buf[..n].to_vec()))
+                        .await
+                        .map_err(|_| anyhow::anyhow!("handshake write"))?;
                 } else {
-                    ensure!(n == 0, "handshake payload")
+                    let b = sock
+                        .next()
+                        .await
+                        .and_then(|r| r.ok())
+                        .and_then(Packet::bytes)
+                        .context("handshake")?;
+                    ensure!(b.len() <= 512, "handshake size");
+                    let n = h.read_message(&b, &mut buf)?;
+                    if turn == 2 {
+                        remote = std::str::from_utf8(&buf[..n])?
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(80)
+                            .collect()
+                    } else {
+                        ensure!(n == 0, "handshake payload")
+                    }
                 }
             }
-        }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("network handshake timed out")??;
         ensure!(self.node(ip)? == node, "node changed");
         let key = h.get_remote_static().context("missing public key")?;
         let fingerprint = hex::encode(Sha256::digest(key));
@@ -388,6 +395,31 @@ pub fn decode(t: &mut TransportState, data: &[u8]) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn network_handshake_times_out_without_peer_response() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let identity = Identity::new(Zeroizing::new([1; 32]), directory.path().to_owned(), None)?;
+        identity.refresh(&json!({
+            "peers":[{"id":"device","tailscaleIp":"127.0.0.1","online":true}]
+        }));
+        let (stream, _peer) = tokio::io::duplex(1024);
+        let mut socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            stream,
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None,
+        )
+        .await;
+        let (tx, _) = tokio::sync::mpsc::channel(1);
+        let started = tokio::time::Instant::now();
+        let failure = identity
+            .handshake(&mut socket, "127.0.0.1", true, "local", &tx, true)
+            .await
+            .expect_err("silent peer must time out");
+        assert_eq!(failure.to_string(), "network handshake timed out");
+        assert!(started.elapsed() < ms(10000));
+        Ok(())
+    }
+
     #[test]
     fn legacy_pin_records_migrate_with_unknown_pin_date() -> Result<()> {
         let directory = tempfile::tempdir()?;
