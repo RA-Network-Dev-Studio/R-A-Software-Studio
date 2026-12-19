@@ -19,6 +19,14 @@ async fn join_failure_does_not_expose_panic_payload() {
     assert_eq!(failure.to_string(), "Network listener task panicked");
 }
 #[test]
+fn legacy_loopback_listener_is_debug_only() {
+    assert_eq!(
+        legacy_core_addr(Some("127.0.0.1:8766")).is_some(),
+        cfg!(debug_assertions)
+    );
+    assert!(legacy_core_addr(Some("192.0.2.1:8766")).is_none());
+}
+#[test]
 fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     let (tmp, mut d) = folder()?;
     let root = tmp.path().join("repo");
@@ -333,8 +341,21 @@ async fn diagnostics_loopback_health_origin_and_watch_commands() -> Result<()> {
         let mut request = url.as_str().into_client_request()?;
         request
             .headers_mut()
-            .insert("Origin", "https://invalid.example".parse()?);
+            .insert("Origin", "http://localhost:5173".parse()?);
         assert!(connect_async(request).await.is_err());
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut health_request = tokio::net::TcpStream::connect(addr).await?;
+        health_request
+            .write_all(
+                format!(
+                    "GET /health HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://localhost:5173\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await?;
+        let mut health_response = Vec::new();
+        health_request.read_to_end(&mut health_response).await?;
+        assert!(String::from_utf8_lossy(&health_response).starts_with("HTTP/1.1 403"));
         let (mut client, _) = connect_async(&url).await?;
         let tmp = tempfile::tempdir()?;
         for v in [

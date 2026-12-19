@@ -901,6 +901,16 @@ fn launch(server: network::Server, addr: SocketAddr) -> tokio::task::JoinHandle<
         }
     })
 }
+fn legacy_core_addr(configured: Option<&str>) -> Option<SocketAddr> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    configured
+        .unwrap_or("127.0.0.1:8766")
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|addr| addr.ip().is_loopback())
+}
 async fn run(
     tx: Tx,
     mut rx: mpsc::Receiver<Event>,
@@ -912,16 +922,7 @@ async fn run(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8765);
-    let core_addr = std::env::var("RA_CORE_ADDR")
-        .unwrap_or_else(|_| {
-            format!(
-                "127.0.0.1:{}",
-                std::env::var("RA_CORE_PORT").unwrap_or_else(|_| "8766".into())
-            )
-        })
-        .parse::<SocketAddr>()
-        .ok()
-        .filter(|a| a.ip().is_loopback());
+    let core_addr = legacy_core_addr(std::env::var("RA_CORE_ADDR").ok().as_deref());
     let mut key = zeroize::Zeroizing::new([0; 32]);
     if getrandom::fill(key.as_mut()).is_err() {
         let _ = ui.try_send(error("token"));

@@ -159,6 +159,9 @@ fn reply(v: V) -> Response {
         .into_response()
 }
 async fn health(State(s): State<Server>, headers: HeaderMap) -> Response {
+    if headers.contains_key("origin") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if s.identity.is_some()
         && !headers
             .get("authorization")
@@ -184,6 +187,9 @@ async fn endpoint(
     Query(q): Query<HashMap<String, String>>,
     upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    if headers.contains_key("origin") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let ip = addr.ip().to_canonical();
     let local = ip.is_loopback();
     let Ok(ws) = upgrade else {
@@ -200,7 +206,6 @@ async fn endpoint(
             return StatusCode::FORBIDDEN.into_response();
         };
         if (!tailnet_ip(ip) && !(cfg!(test) && local))
-            || headers.contains_key("origin")
             || keys
                 .node(&ip.to_string())
                 .ok()
@@ -216,17 +221,7 @@ async fn endpoint(
         );
     }
     let role = if s.core {
-        let origin = headers
-            .get("origin")
-            .map_or("", |h| h.to_str().unwrap_or("invalid"))
-            .trim()
-            .to_lowercase();
-        if !local
-            || !matches!(
-                origin.as_str(),
-                "" | "null" | "file://" | "http://127.0.0.1:5173" | "http://localhost:5173"
-            )
-        {
+        if !local {
             return StatusCode::FORBIDDEN.into_response();
         }
         Role::Core
@@ -239,9 +234,7 @@ async fn endpoint(
     } else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if role == Role::Peer
-        && (headers.contains_key("origin") || (!cfg!(test) && s.identity.is_none()))
-    {
+    if role == Role::Peer && !cfg!(test) && s.identity.is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let limit = if s.core {
