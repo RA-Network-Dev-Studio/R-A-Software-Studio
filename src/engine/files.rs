@@ -62,6 +62,68 @@ fn sensitive_path(path: &str) -> bool {
     }
     false
 }
+fn is_conflict_copy_path(path: &str) -> bool {
+    path.replace('\\', "/")
+        .split('/')
+        .any(|component| component.contains(".conflict-"))
+}
+fn preserve_conflict<F>(root: &Path, relative_path: &str, peer: &str, write: F) -> Result<String>
+where
+    F: Fn(&mut fs::File) -> Result<()>,
+{
+    let original = Path::new(relative_path);
+    let parent = original.parent().unwrap_or_else(|| Path::new(""));
+    let stem = original
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .context(crate::locale::message("sync.conflict_invalid"))?;
+    let extension = original
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let sanitized_peer: String = peer
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .take(32)
+        .collect();
+    let sanitized_peer = if sanitized_peer.is_empty() {
+        "peer"
+    } else {
+        &sanitized_peer
+    };
+    let timestamp = now();
+    for attempt in 0..32 {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let conflict_name = match extension {
+            Some(extension) => {
+                format!("{stem}.conflict-{sanitized_peer}-{timestamp}{suffix}.{extension}")
+            }
+            None => format!("{stem}.conflict-{sanitized_peer}-{timestamp}{suffix}"),
+        };
+        let conflict_path = parent.join(conflict_name);
+        let conflict_relative = conflict_path.to_string_lossy().replace('\\', "/");
+        let destination = target(root, &conflict_relative, false)?;
+        let Some(destination_parent) = destination.parent() else {
+            bail!("{}", crate::locale::message("sync.conflict_invalid"));
+        };
+        let mut staged = tempfile::Builder::new()
+            .prefix(".ra-part-")
+            .tempfile_in(destination_parent)?;
+        write(staged.as_file_mut())?;
+        staged.as_file().sync_all()?;
+        match staged.persist_noclobber(&destination) {
+            Ok(_) => return Ok(conflict_relative),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!("{}", crate::locale::message("sync.conflict_copy_failed"))
+}
 fn link(md: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -1330,7 +1392,7 @@ impl Disk {
     }
     pub fn local(&mut self, rel: &str, action: &str, host: &str) -> Result<Option<V>> {
         let root = self.root.as_deref().context("no folder")?;
-        if self.receive_only {
+        if self.receive_only || is_conflict_copy_path(rel) {
             return Ok(None);
         }
         self.suppressed
@@ -1384,6 +1446,10 @@ impl Disk {
     pub fn apply(&mut self, m: &V) -> Result<Option<V>> {
         let root = self.root.as_deref().context("no folder")?;
         let rel = text(m, "relativePath");
+        ensure!(
+            !is_conflict_copy_path(rel),
+            "conflict copies cannot be synchronized"
+        );
         let p = target(root, rel, false)?;
         let action = text(m, "action");
         let requires_approval = self.requires_approval(rel);
@@ -1405,10 +1471,27 @@ impl Disk {
                     None
                 };
                 if !same(local.as_ref(), Some(&h)) {
-                    if !same(local.as_ref(), self.synced.get(rel)) && !requires_approval {
-                        return Ok(Some(
-                            json!({"type":"SYNC_CONFLICT_EVENT","timestamp":now(),"detectedAt":now(),"relativePath":rel,"originHost":m["originHost"],"localHash":local.unwrap_or_default(),"remoteHash":h}),
-                        ));
+                    if !same(local.as_ref(), self.synced.get(rel))
+                        && !requires_approval
+                        && !self.receive_only
+                    {
+                        let conflict_path =
+                            preserve_conflict(root, rel, text(m, "originHost"), |file| {
+                                file.write_all(b.as_slice())?;
+                                Ok(())
+                            })?;
+                        return Ok(Some(json!({
+                            "type":"SYNC_CONFLICT_EVENT",
+                            "timestamp":now(),
+                            "detectedAt":now(),
+                            "relativePath":rel,
+                            "originHost":m["originHost"],
+                            "syncId":text(m, "syncId"),
+                            "localHash":local.unwrap_or_default(),
+                            "remoteHash":h,
+                            "conflictPath":conflict_path,
+                            "resolutionAvailable":!text(m, "syncId").is_empty()
+                        })));
                     }
                     if requires_approval {
                         return Ok(Some(self.store_approval(
@@ -1519,12 +1602,138 @@ impl Disk {
         self.save_baseline()?;
         Ok(None)
     }
+    pub fn resolve_conflict(
+        &mut self,
+        relative_path: &str,
+        conflict_path: &str,
+        expected_local_hash: &str,
+        expected_remote_hash: &str,
+        resolution: &str,
+        host: &str,
+    ) -> Result<Option<V>> {
+        let root = self.root.clone().context("no folder")?;
+        ensure!(
+            matches!(resolution, "keep-local" | "accept-remote"),
+            "{}",
+            crate::locale::message("sync.conflict_invalid")
+        );
+        ensure!(
+            is_conflict_copy_path(conflict_path)
+                && !is_conflict_copy_path(relative_path)
+                && Path::new(relative_path).parent() == Path::new(conflict_path).parent(),
+            "{}",
+            crate::locale::message("sync.conflict_invalid")
+        );
+        ensure!(
+            expected_remote_hash.len() == 64
+                && expected_remote_hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+                && (expected_local_hash.is_empty()
+                    || (expected_local_hash.len() == 64
+                        && expected_local_hash
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit()))),
+            "{}",
+            crate::locale::message("sync.conflict_invalid")
+        );
+        let destination = target(&root, relative_path, false)?;
+        let conflict = target(&root, conflict_path, false)?;
+        ensure!(
+            conflict.is_file(),
+            "{}",
+            crate::locale::message("sync.conflict_unavailable")
+        );
+        let current_local_hash = if destination.try_exists()? {
+            Some(hash_path(&destination)?)
+        } else {
+            None
+        };
+        let expected_local =
+            (!expected_local_hash.is_empty()).then(|| expected_local_hash.to_owned());
+        ensure!(
+            same(current_local_hash.as_ref(), expected_local.as_ref()),
+            "{}",
+            crate::locale::message("sync.conflict_changed")
+        );
+        ensure!(
+            crate::vault::equal(
+                hash_path(&conflict)?.as_bytes(),
+                expected_remote_hash.as_bytes()
+            ),
+            "{}",
+            crate::locale::message("sync.conflict_changed")
+        );
+        if resolution == "accept-remote" {
+            let parent = destination.parent().context("parent")?;
+            fs::create_dir_all(parent)?;
+            let mut staged = tempfile::Builder::new()
+                .prefix(".ra-part-")
+                .tempfile_in(parent)?;
+            let mut source = fs::File::open(&conflict)?;
+            std::io::copy(&mut source, &mut staged)?;
+            staged.as_file().sync_all()?;
+            let current = if destination.try_exists()? {
+                Some(hash_path(&destination)?)
+            } else {
+                None
+            };
+            ensure!(
+                same(current.as_ref(), expected_local.as_ref()),
+                "{}",
+                crate::locale::message("sync.conflict_changed")
+            );
+            ensure!(
+                crate::vault::equal(
+                    hash_path(staged.path())?.as_bytes(),
+                    expected_remote_hash.as_bytes()
+                ),
+                "{}",
+                crate::locale::message("sync.conflict_changed")
+            );
+            target(&root, relative_path, false)?;
+            if current.is_some() {
+                staged.persist(&destination)?;
+            } else {
+                staged.persist_noclobber(&destination)?;
+            }
+            self.known
+                .insert(relative_path.into(), expected_remote_hash.into());
+            self.synced
+                .insert(relative_path.into(), expected_remote_hash.into());
+            self.suppressed
+                .insert(relative_path.into(), (Instant::now(), false));
+            self.save_baseline()?;
+            Ok(None)
+        } else {
+            ensure!(
+                !self.receive_only,
+                "{}",
+                crate::locale::message("sync.conflict_receive_only")
+            );
+            self.known.remove(relative_path);
+            self.suppressed.remove(relative_path);
+            self.local(
+                relative_path,
+                if destination.try_exists()? {
+                    "change"
+                } else {
+                    "unlink"
+                },
+                host,
+            )
+        }
+    }
     pub fn apply_chunk(&mut self, m: &V) -> Result<ChunkOutcome> {
         let root = self.root.clone().context("no folder")?;
         let id = Uuid::parse_str(text(m, "transferId"))?.to_string();
         match text(m, "phase") {
             "begin" => {
                 let relative_path = text(m, "relativePath").to_owned();
+                ensure!(
+                    !is_conflict_copy_path(&relative_path),
+                    "conflict copies cannot be synchronized"
+                );
                 let target_path = target(&root, &relative_path, false)?;
                 ensure!(!target_path.is_dir(), "cannot replace a directory");
                 let total_bytes = m["totalBytes"].as_u64().context("missing total bytes")?;
@@ -1584,25 +1793,6 @@ impl Disk {
                             total_bytes,
                             total_bytes,
                         ),
-                    });
-                }
-                if !same(current_hash.as_ref(), self.synced.get(&relative_path))
-                    && !requires_approval
-                {
-                    return Ok(ChunkOutcome {
-                        acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":0,"error":"conflict"}),
-                        sync_acknowledgement: None,
-                        conflict: Some(json!({
-                            "type":"SYNC_CONFLICT_EVENT",
-                            "timestamp":now(),
-                            "detectedAt":now(),
-                            "relativePath":relative_path,
-                            "originHost":text(m,"originHost"),
-                            "localHash":current_hash.unwrap_or_default(),
-                            "remoteHash":expected_hash
-                        })),
-                        approval: None,
-                        progress: transfer_progress(&id, &relative_path, "inbound", 0, total_bytes),
                     });
                 }
                 let pending = PendingTransfer {
@@ -1762,14 +1952,27 @@ impl Disk {
                         || self.receive_only
                         || sensitive_path(&transfer.relative_path))
                 {
+                    let conflict_path = preserve_conflict(
+                        &root,
+                        &transfer.relative_path,
+                        &transfer.origin_host,
+                        |file| {
+                            let mut source = fs::File::open(&transfer.path)?;
+                            std::io::copy(&mut source, file)?;
+                            Ok(())
+                        },
+                    )?;
                     Some(json!({
                         "type":"SYNC_CONFLICT_EVENT",
                         "timestamp":now(),
                         "detectedAt":now(),
                         "relativePath":transfer.relative_path,
                         "originHost":transfer.origin_host,
+                        "syncId":transfer.sync_id,
                         "localHash":current_hash.as_deref().unwrap_or_default(),
-                        "remoteHash":transfer.sha256
+                        "remoteHash":transfer.sha256,
+                        "conflictPath":conflict_path,
+                        "resolutionAvailable":true
                     }))
                 } else {
                     None
@@ -1841,11 +2044,7 @@ impl Disk {
                     None
                 };
                 Ok(ChunkOutcome {
-                    acknowledgement: if conflict.is_some() {
-                        json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":transfer.total_bytes,"error":"conflict"})
-                    } else {
-                        json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":transfer.total_bytes,"complete":true})
-                    },
+                    acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":transfer.total_bytes,"complete":true}),
                     sync_acknowledgement,
                     conflict,
                     approval,

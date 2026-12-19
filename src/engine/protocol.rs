@@ -37,6 +37,14 @@ pub fn valid(v: &V) -> bool {
             s("peerIp", 64) && opt("peerHostName", 255) && opt("localDisplayName", 80)
         }
         "WATCH_FOLDER" => s("folderPath", 4096) && !text(v, "folderPath").is_empty(),
+        "RESOLVE_CONFLICT" => {
+            s("relativePath", 4096)
+                && s("conflictPath", 4096)
+                && s("syncId", 128)
+                && s("localHash", 64)
+                && s("remoteHash", 64)
+                && matches!(text(v, "resolution"), "keep-local" | "accept-remote")
+        }
         "BOARD_SYNC" => {
             host && opt("cardId", 128)
                 && match text(v, "action") {
@@ -148,6 +156,10 @@ pub fn valid(v: &V) -> bool {
                 && s("originHost", 255)
                 && s("localHash", 64)
                 && s("remoteHash", 64)
+                && opt("syncId", 128)
+                && opt("conflictPath", 4096)
+                && v.get("resolutionAvailable")
+                    .is_none_or(|value| value.is_boolean())
                 && v["detectedAt"].is_number()
         }
         "FILE_SYNC_EVENT" => {

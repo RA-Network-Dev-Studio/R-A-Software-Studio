@@ -44,6 +44,38 @@ pub fn message(key: &'static str) -> &'static str {
         (false, "sync.approve") => "אישור",
         (true, "sync.reject") => "Reject",
         (false, "sync.reject") => "דחייה",
+        (true, "sync.keep_local") => "Keep local",
+        (false, "sync.keep_local") => "השאר מקומי",
+        (true, "sync.accept_remote") => "Accept remote",
+        (false, "sync.accept_remote") => "קבל מרוחק",
+        (true, "sync.compare") => "Compare",
+        (false, "sync.compare") => "פתח השוואה",
+        (true, "sync.compare_title") => "Conflict comparison",
+        (false, "sync.compare_title") => "השוואת קבצים",
+        (true, "sync.compare_local") => "Local version",
+        (false, "sync.compare_local") => "הגרסה המקומית",
+        (true, "sync.compare_remote") => "Remote version",
+        (false, "sync.compare_remote") => "הגרסה המרוחקת",
+        (true, "sync.close_compare") => "Close comparison",
+        (false, "sync.close_compare") => "סגור השוואה",
+        (true, "sync.compare_text_only") => "Comparison is available for text files only.",
+        (false, "sync.compare_text_only") => "השוואה זמינה לקובצי טקסט בלבד.",
+        (true, "sync.conflict_invalid") => "The conflict details are invalid.",
+        (false, "sync.conflict_invalid") => "פרטי ההתנגשות אינם תקינים.",
+        (true, "sync.conflict_changed") => {
+            "A file changed during conflict resolution; review it and try again."
+        }
+        (false, "sync.conflict_changed") => "קובץ השתנה במהלך פתרון ההתנגשות; בדקו אותו ונסו שוב.",
+        (true, "sync.conflict_unavailable") => "The preserved remote copy is unavailable.",
+        (false, "sync.conflict_unavailable") => "העותק המרוחק שנשמר אינו זמין.",
+        (true, "sync.conflict_copy_failed") => "Could not create a unique conflict copy.",
+        (false, "sync.conflict_copy_failed") => "לא ניתן ליצור עותק התנגשות ייחודי.",
+        (true, "sync.conflict_receive_only") => {
+            "Receive-only mode cannot publish a local conflict resolution."
+        }
+        (false, "sync.conflict_receive_only") => {
+            "במצב קבלה בלבד אי אפשר להפיץ פתרון מקומי להתנגשות."
+        }
         (true, "sync.update") => "Update",
         (false, "sync.update") => "עדכון",
         (true, "sync.remove") => "Remove",

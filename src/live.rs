@@ -14,6 +14,7 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct Live {
     pub preview: Option<(String, Vec<u8>)>,
+    pub conflict_compare: Option<(String, Vec<u8>, Vec<u8>)>,
     pub preview_id: u64,
     pub own: V,
     peer_latency: Option<u64>,
@@ -489,6 +490,7 @@ impl Studio {
             "HEALTH" => l.health = v["payload"].clone(),
             "WATCH_STATUS" => {
                 l.preview = None;
+                l.conflict_compare = None;
                 l.preview_id += 1;
                 if v["error"].is_string() {
                     l.folder.clear();
@@ -522,6 +524,13 @@ impl Studio {
             "SYNC_CONFLICT_EVENT" => {
                 alert = Some(format!("הקובץ המקומי נשמר · {detail}"));
                 prepend(&mut l.conflicts, v, 50)
+            }
+            "SYNC_CONFLICT_RESOLVED" => {
+                let sync_id = text(&v, "syncId");
+                l.conflicts
+                    .retain(|conflict| text(conflict, "syncId") != sync_id);
+                l.conflict_compare = None;
+                l.preview_id += 1;
             }
             "FILE_SYNC_EVENT" => prepend(&mut l.activity, v, 50),
             "CHAT_MESSAGE" => {
@@ -1344,6 +1353,48 @@ impl Studio {
         })
         .detach()
     }
+    fn compare_conflict(&mut self, path: String, conflict_path: String, cx: &mut Context<Self>) {
+        let root = std::path::PathBuf::from(&self.live.folder);
+        self.live.preview_id += 1;
+        let id = self.live.preview_id;
+        let job = cx.background_spawn(async move {
+            let local = crate::engine::files::preview(&root, &path)?;
+            let remote = crate::engine::files::preview(&root, &conflict_path)?;
+            anyhow::ensure!(
+                std::str::from_utf8(&local).is_ok() && std::str::from_utf8(&remote).is_ok(),
+                "{}",
+                crate::locale::message("sync.compare_text_only")
+            );
+            Ok::<_, anyhow::Error>((path, local, remote))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.live.preview_id != id || s.state.locked() {
+                    return;
+                }
+                match result {
+                    Ok((name, local, remote)) => {
+                        s.live.conflict_compare = Some((name, local, remote))
+                    }
+                    Err(error) => s.state.status = error.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach()
+    }
+    fn resolve_conflict(&mut self, event: V, resolution: &'static str) {
+        self.send(json!({
+            "type":"RESOLVE_CONFLICT",
+            "relativePath":event["relativePath"],
+            "conflictPath":event["conflictPath"],
+            "syncId":event["syncId"],
+            "localHash":event["localHash"],
+            "remoteHash":event["remoteHash"],
+            "resolution":resolution
+        }));
+    }
     fn snapshot_row(&self, cx: &Context<Self>) -> Div {
         row()
             .w_full()
@@ -1590,6 +1641,74 @@ impl Studio {
                             ))
                         })
                     });
+                if let Some((name, local, remote)) = &l.conflict_compare {
+                    list = list.child(
+                        group()
+                            .flex_shrink_0()
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(mono(
+                                        crate::locale::message("sync.compare_title"),
+                                        12.,
+                                        TEXT,
+                                    ))
+                                    .child(self.action(
+                                        "close-conflict-compare",
+                                        crate::locale::message("sync.close_compare"),
+                                        cx,
+                                        |s, _| s.live.conflict_compare = None,
+                                    )),
+                            )
+                            .child(
+                                row()
+                                    .w_full()
+                                    .gap(px(10.))
+                                    .child(
+                                        group()
+                                            .w(px(360.))
+                                            .child(label(
+                                                crate::locale::message("sync.compare_local"),
+                                                11.,
+                                                MUTED,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("conflict-local")
+                                                    .max_h(px(240.))
+                                                    .overflow_y_scroll()
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.))
+                                                    .child(
+                                                        String::from_utf8_lossy(local).into_owned(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        group()
+                                            .w(px(360.))
+                                            .child(label(
+                                                crate::locale::message("sync.compare_remote"),
+                                                11.,
+                                                MUTED,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("conflict-remote")
+                                                    .max_h(px(240.))
+                                                    .overflow_y_scroll()
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.))
+                                                    .child(
+                                                        String::from_utf8_lossy(remote)
+                                                            .into_owned(),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(mono(name.clone(), 10., MUTED)),
+                    );
+                }
                 if let Some((name, bytes)) = &l.preview {
                     let mut preview = group().flex_shrink_0().child(
                         row()
@@ -1719,8 +1838,12 @@ impl Studio {
                 }
                 for (idx, e) in l.conflicts.iter().chain(&l.activity).enumerate() {
                     let file = text(e, "relativePath").to_string();
-
                     let conflict = e["type"] == "SYNC_CONFLICT_EVENT";
+                    let conflict_path = text(e, "conflictPath").to_string();
+                    let compare_file = file.clone();
+                    let compare_copy = conflict_path.clone();
+                    let keep_event = e.clone();
+                    let accept_event = e.clone();
                     list = list.child(
                         row()
                             .flex_shrink_0()
@@ -1731,7 +1854,8 @@ impl Studio {
                             .bg(paint(PANEL))
                             .rounded(px(8.))
                             .when(
-                                !l.folder.is_empty()
+                                !conflict
+                                    && !l.folder.is_empty()
                                     && !matches!(
                                         text(e, "action"),
                                         "unlink" | "unlinkDir" | "addDir"
@@ -1745,6 +1869,36 @@ impl Studio {
                                     ))
                                 },
                             )
+                            .when(conflict && e["resolutionAvailable"] == true, |row| {
+                                row.child(self.action(
+                                    ("compare-conflict", idx),
+                                    crate::locale::message("sync.compare"),
+                                    cx,
+                                    move |s, cx| {
+                                        s.compare_conflict(
+                                            compare_file.clone(),
+                                            compare_copy.clone(),
+                                            cx,
+                                        )
+                                    },
+                                ))
+                                .child(self.action(
+                                    ("keep-local", idx),
+                                    crate::locale::message("sync.keep_local"),
+                                    cx,
+                                    move |s, _| {
+                                        s.resolve_conflict(keep_event.clone(), "keep-local")
+                                    },
+                                ))
+                                .child(self.action(
+                                    ("accept-remote", idx),
+                                    crate::locale::message("sync.accept_remote"),
+                                    cx,
+                                    move |s, _| {
+                                        s.resolve_conflict(accept_event.clone(), "accept-remote")
+                                    },
+                                ))
+                            })
                             .child(mono(text(e, "relativePath").to_string(), 12., TEXT).truncate())
                             .child(label(
                                 format!(

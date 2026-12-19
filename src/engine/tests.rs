@@ -334,6 +334,173 @@ fn apply_conflict_tamper_and_traversal() -> Result<()> {
     Ok(())
 }
 #[test]
+fn conflict_copies_are_preserved_and_resolutions_are_explicit() -> Result<()> {
+    let (_sender_temp, mut sender) = folder()?;
+    let (_receiver_temp, mut receiver) = folder()?;
+    let sender_root = sender.root.clone().context("sender root")?;
+    let receiver_root = receiver.root.clone().context("receiver root")?;
+    let source = sender_root.join("shared.txt");
+    let destination = receiver_root.join("shared.txt");
+    sender.bind("receiver")?;
+    receiver.bind("sender")?;
+
+    fs::write(&source, "baseline")?;
+    let baseline = sender
+        .local("shared.txt", "add", "sender")?
+        .context("baseline event")?;
+    assert!(receiver.apply(&baseline)?.is_none());
+
+    fs::write(&destination, "local edit")?;
+    fs::write(&source, "remote edit")?;
+    let remote = sender
+        .local("shared.txt", "change", "sender")?
+        .context("remote event")?;
+    let conflict = receiver.apply(&remote)?.context("conflict event")?;
+    assert_eq!(conflict["type"], "SYNC_CONFLICT_EVENT");
+    assert_eq!(fs::read_to_string(&destination)?, "local edit");
+    let conflict_path = text(&conflict, "conflictPath");
+    assert!(conflict_path.contains(".conflict-sender-"));
+    assert_eq!(fs::read(receiver_root.join(conflict_path))?, b"remote edit");
+    assert!(receiver.local(conflict_path, "add", "receiver")?.is_none());
+
+    receiver.resolve_conflict(
+        text(&conflict, "relativePath"),
+        conflict_path,
+        text(&conflict, "localHash"),
+        text(&conflict, "remoteHash"),
+        "accept-remote",
+        "receiver",
+    )?;
+    assert_eq!(fs::read(&destination)?, b"remote edit");
+
+    fs::write(&source, "next remote edit")?;
+    let next = sender
+        .local("shared.txt", "change", "sender")?
+        .context("next remote event")?;
+    assert!(receiver.apply(&next)?.is_none());
+    assert_eq!(fs::read(&destination)?, b"next remote edit");
+
+    fs::write(&destination, "keep this edit")?;
+    fs::write(&source, "conflicting remote edit")?;
+    let remote = sender
+        .local("shared.txt", "change", "sender")?
+        .context("second conflict event")?;
+    let conflict = receiver.apply(&remote)?.context("second conflict")?;
+    let outbound = receiver
+        .resolve_conflict(
+            text(&conflict, "relativePath"),
+            text(&conflict, "conflictPath"),
+            text(&conflict, "localHash"),
+            text(&conflict, "remoteHash"),
+            "keep-local",
+            "receiver",
+        )?
+        .context("outbound local version")?;
+    assert_eq!(fs::read(&destination)?, b"keep this edit");
+    let outbound_content = STANDARD.decode(text(&outbound, "contentBase64"))?;
+    assert_eq!(outbound_content, b"keep this edit");
+
+    let mut stale = conflict.clone();
+    stale["localHash"] = json!(hex::encode(Sha256::digest(b"stale")));
+    assert!(
+        receiver
+            .resolve_conflict(
+                text(&stale, "relativePath"),
+                text(&stale, "conflictPath"),
+                text(&stale, "localHash"),
+                text(&stale, "remoteHash"),
+                "accept-remote",
+                "receiver",
+            )
+            .is_err()
+    );
+
+    fs::remove_file(&destination)?;
+    fs::write(&source, "remote after local deletion")?;
+    let remote = sender
+        .local("shared.txt", "change", "sender")?
+        .context("remote event after local deletion")?;
+    let conflict = receiver
+        .apply(&remote)?
+        .context("conflict after local deletion")?;
+    assert!(text(&conflict, "localHash").is_empty());
+    let outbound = receiver
+        .resolve_conflict(
+            text(&conflict, "relativePath"),
+            text(&conflict, "conflictPath"),
+            text(&conflict, "localHash"),
+            text(&conflict, "remoteHash"),
+            "keep-local",
+            "receiver",
+        )?
+        .context("outbound unlink")?;
+    assert_eq!(outbound["action"], "unlink");
+    assert!(!destination.exists());
+    Ok(())
+}
+#[test]
+fn chunked_conflict_receives_and_preserves_remote_content() -> Result<()> {
+    let (_sender_temp, mut sender) = folder()?;
+    let (_receiver_temp, mut receiver) = folder()?;
+    let sender_root = sender.root.clone().context("sender root")?;
+    let receiver_root = receiver.root.clone().context("receiver root")?;
+    let source = sender_root.join("chunked.txt");
+    let destination = receiver_root.join("chunked.txt");
+
+    fs::write(&source, "baseline")?;
+    let baseline = sender
+        .local("chunked.txt", "add", "sender")?
+        .context("baseline event")?;
+    assert!(receiver.apply(&baseline)?.is_none());
+    fs::write(&destination, "local edit")?;
+
+    let content = b"remote chunked version";
+    let transfer_id = Uuid::new_v4().to_string();
+    let sync_id = Uuid::new_v4().to_string();
+    let sha256 = hex::encode(Sha256::digest(content));
+    let begin = json!({
+        "type":"FILE_CHUNK",
+        "phase":"begin",
+        "timestamp":now(),
+        "transferId":transfer_id,
+        "syncId":sync_id,
+        "relativePath":"chunked.txt",
+        "action":"change",
+        "originHost":"chunk-peer",
+        "totalBytes":content.len(),
+        "totalChunks":1,
+        "sha256":sha256
+    });
+    assert_eq!(
+        receiver.apply_chunk(&begin)?.acknowledgement["nextOffset"],
+        0
+    );
+    receiver.apply_chunk(&json!({
+        "type":"FILE_CHUNK",
+        "phase":"data",
+        "timestamp":now(),
+        "transferId":transfer_id,
+        "chunkIndex":0,
+        "totalChunks":1,
+        "offset":0,
+        "contentBase64":STANDARD.encode(content)
+    }))?;
+    let outcome = receiver.apply_chunk(&json!({
+        "type":"FILE_CHUNK",
+        "phase":"end",
+        "timestamp":now(),
+        "transferId":transfer_id,
+        "sha256":sha256
+    }))?;
+    let conflict = outcome.conflict.context("chunk conflict")?;
+    assert_eq!(outcome.acknowledgement["complete"], true);
+    assert!(outcome.sync_acknowledgement.is_none());
+    let conflict_path = text(&conflict, "conflictPath");
+    assert_eq!(fs::read(receiver_root.join(conflict_path))?, content);
+    assert_eq!(fs::read(&destination)?, b"local edit");
+    Ok(())
+}
+#[test]
 fn archive_filters_and_metadata() -> Result<()> {
     let (t, _) = folder()?;
     let dir = t.path().join("repo");

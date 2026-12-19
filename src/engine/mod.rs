@@ -491,6 +491,15 @@ impl Hub {
             self.publish(error("תור השליחה מלא. התחבר מחדש כדי לחדש את הסנכרון"))
         }
     }
+    fn publish_conflict(&mut self, event: V) {
+        let mut peer_event = event.clone();
+        if let Some(fields) = peer_event.as_object_mut() {
+            fields.remove("conflictPath");
+            fields.insert("resolutionAvailable".into(), json!(false));
+        }
+        self.peer_send(peer_event);
+        self.publish(event);
+    }
     async fn resume(&mut self, ready: bool) -> Result<()> {
         let Some((id, p)) = &self.peer else {
             return Ok(());
@@ -727,7 +736,14 @@ impl Hub {
                 }
                 self.relay(v, Some(id))
             }
-            "SYNC_CONFLICT_EVENT" if role == Role::Peer => self.publish(v),
+            "SYNC_CONFLICT_EVENT" if role == Role::Peer => {
+                let mut event = v;
+                if let Some(fields) = event.as_object_mut() {
+                    fields.remove("conflictPath");
+                    fields.insert("resolutionAvailable".into(), json!(false));
+                }
+                self.publish(event);
+            }
             "SYNC_READY" if role == Role::Peer => self.resume(false).await?,
             "SYNC_ACK" if role == Role::Peer => {
                 if let Some((_, peer)) = &self.peer {
@@ -743,8 +759,7 @@ impl Hub {
             "FILE_SYNC_EVENT" if role == Role::Peer => {
                 match block_in_place(|| self.disk.apply(&v)) {
                     Ok(Some(event)) if event["type"] == "SYNC_CONFLICT_EVENT" => {
-                        self.peer_send(event.clone());
-                        self.publish(event)
+                        self.publish_conflict(event)
                     }
                     Ok(Some(event)) if event["type"] == "PENDING_FILE_APPROVAL" => {
                         if !text(&v, "syncId").is_empty() {
@@ -780,8 +795,7 @@ impl Hub {
                 self.peer_send(result.acknowledgement);
                 self.publish(result.progress);
                 if let Some(conflict) = result.conflict {
-                    self.peer_send(conflict.clone());
-                    self.publish(conflict);
+                    self.publish_conflict(conflict);
                 }
                 if let Some(approval) = result.approval {
                     self.publish(approval);
@@ -879,6 +893,46 @@ impl Hub {
                     Ok(()) => self.publish(
                         json!({"type":"PENDING_FILE_APPROVAL_REMOVED","id":id,"timestamp":now()}),
                     ),
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "RESOLVE_CONFLICT" if role == Role::Ui => {
+                let relative_path = text(&v, "relativePath").to_owned();
+                let conflict_path = text(&v, "conflictPath").to_owned();
+                let sync_id = text(&v, "syncId").to_owned();
+                let local_hash = text(&v, "localHash").to_owned();
+                let remote_hash = text(&v, "remoteHash").to_owned();
+                let resolution = text(&v, "resolution").to_owned();
+                let host = text(&self.main.scan["self"], "hostName").to_owned();
+                match block_in_place(|| {
+                    self.disk.resolve_conflict(
+                        &relative_path,
+                        &conflict_path,
+                        &local_hash,
+                        &remote_hash,
+                        &resolution,
+                        &host,
+                    )
+                }) {
+                    Ok(outbound) => {
+                        if !sync_id.is_empty() {
+                            self.peer_send(json!({
+                                "type":"SYNC_ACK",
+                                "syncId":sync_id,
+                                "hash":remote_hash,
+                                "timestamp":now()
+                            }));
+                        }
+                        if let Some(event) = outbound {
+                            self.peer_send(event);
+                        }
+                        self.publish(json!({
+                            "type":"SYNC_CONFLICT_RESOLVED",
+                            "syncId":sync_id,
+                            "relativePath":relative_path,
+                            "timestamp":now()
+                        }));
+                    }
                     Err(failure) => self.publish(error(failure)),
                 }
             }
