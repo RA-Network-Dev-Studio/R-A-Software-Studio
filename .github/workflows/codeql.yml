@@ -2,7 +2,7 @@ name: CodeQL
 
 on:
   push:
-    branches: [main, Roy, "beta/**"]
+    branches: [main, Roy, "beta/**", "pref1x-1-beta-v1-0-1-hardened"]
   pull_request:
     branches: [main, "beta/**"]
   schedule:

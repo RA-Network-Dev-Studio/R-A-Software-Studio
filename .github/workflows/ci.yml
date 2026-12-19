@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, "beta/**"]
   push:
-    branches: [main, "beta/**"]
+    branches: [main, "beta/**", "pref1x-1-beta-v1-0-1-hardened"]
   workflow_dispatch:
 
 permissions:
