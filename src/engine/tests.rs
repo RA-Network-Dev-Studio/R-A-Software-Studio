@@ -683,6 +683,8 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
         let dest = b.path().join("repo/actual.txt");
         let mut sent = false;
         let mut saw_progress = false;
+        let mut sas_left = None;
+        let mut sas_right = None;
         let mut tick = tokio::time::interval(ms(40));
         loop {
             tokio::select! {
@@ -690,6 +692,13 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
                 Some(e)=rx2.recv()=>right.handle(e).await?,
                 Ok(v)=messages_left.recv()=>{
                     if v["type"] == "LOCAL_PAIR_REQUEST" {
+                        let sas = text(&v, "sas");
+                        assert_eq!(sas.len(), 6);
+                        assert!(sas.bytes().all(|byte| byte.is_ascii_digit()));
+                        sas_left = Some(sas.to_owned());
+                        if let Some(other) = &sas_right {
+                            assert_eq!(sas, other);
+                        }
                         left.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?;
                     }
                     if v["type"] == "FILE_TRANSFER_PROGRESS" {
@@ -703,7 +712,18 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
                         assert!(v.get("_sourceRoot").is_none());
                     }
                 },
-                Ok(v)=messages_right.recv()=>if v["type"] == "LOCAL_PAIR_REQUEST" { right.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?; },
+                Ok(v)=messages_right.recv()=>{
+                    if v["type"] == "LOCAL_PAIR_REQUEST" {
+                        let sas = text(&v, "sas");
+                        assert_eq!(sas.len(), 6);
+                        assert!(sas.bytes().all(|byte| byte.is_ascii_digit()));
+                        sas_right = Some(sas.to_owned());
+                        if let Some(other) = &sas_left {
+                            assert_eq!(sas, other);
+                        }
+                        right.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?;
+                    }
+                },
                 _=tick.tick()=>left.tick(),
             }
             if !sent && left.peer.is_some() && right.peer.is_some() {
@@ -716,6 +736,7 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
         }
         assert_eq!(fs::read(&path)?, fs::read(&dest)?);
         assert!(saw_progress, "UI did not receive transfer progress");
+        assert!(sas_left.is_some() && sas_left == sas_right);
         assert!(left.peer.as_ref().is_some_and(|(_, peer)| {
             peer["fingerprint"]
                 .as_str()

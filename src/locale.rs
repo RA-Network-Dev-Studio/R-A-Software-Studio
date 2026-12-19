@@ -52,6 +52,46 @@ pub fn message(key: &'static str) -> &'static str {
         (false, "sync.create_directory") => "יצירת תיקייה",
         (true, "sync.remove_directory") => "Remove directory",
         (false, "sync.remove_directory") => "מחיקת תיקייה",
+        (true, "pair.new_device") => "New unpinned device",
+        (false, "pair.new_device") => "מכשיר חדש שטרם אומת",
+        (true, "pair.compare_codes") => {
+            "Compare this six-digit code on both devices before approving."
+        }
+        (false, "pair.compare_codes") => "השוו את הקוד בן שש הספרות בשני המכשירים לפני האישור.",
+        (true, "pair.fingerprint") => "Peer public-key fingerprint (SHA-256)",
+        (false, "pair.fingerprint") => "טביעת מפתח ציבורי של העמית (SHA-256)",
+        (true, "pair.approve") => "Approve device",
+        (false, "pair.approve") => "אישור מכשיר",
+        (true, "pair.reject") => "Reject",
+        (false, "pair.reject") => "דחייה",
+        (true, "peer.key_changed") => {
+            "Device key changed — possible MITM impersonation; connection blocked."
+        }
+        (false, "peer.key_changed") => "מפתח המכשיר השתנה — חשד להתחזות (MITM); החיבור נחסם.",
+        (true, "peer.trust_changed") => "Peer trust changed during pairing; connection cancelled.",
+        (false, "peer.trust_changed") => "מפתח האמון השתנה במהלך האימות; החיבור בוטל.",
+        (true, "device.pinned_on") => "Pinned on",
+        (false, "device.pinned_on") => "תאריך הצמדה",
+        (true, "device.date_unknown") => "date unavailable",
+        (false, "device.date_unknown") => "התאריך אינו ידוע",
+        (true, "device.unpinned") => "Not yet trusted",
+        (false, "device.unpinned") => "טרם אומת",
+        (true, "device.forget") => "Forget device",
+        (false, "device.forget") => "שכח מכשיר",
+        (true, "device.forget_title") => "Forget this device?",
+        (false, "device.forget_title") => "לשכוח את המכשיר הזה?",
+        (true, "device.forget_confirm") => "This removes its trust pin:",
+        (false, "device.forget_confirm") => "פעולה זו תסיר את מפתח האמון של:",
+        (true, "device.cancel") => "Cancel",
+        (false, "device.cancel") => "ביטול",
+        (true, "device.forgotten") => "Device trust pin removed.",
+        (false, "device.forgotten") => "מפתח האמון של המכשיר הוסר.",
+        (true, "device.identity_unavailable") => "Peer identity is unavailable.",
+        (false, "device.identity_unavailable") => "זהות המכשיר אינה זמינה.",
+        (true, "device.not_pinned") => "This device has no trust pin.",
+        (false, "device.not_pinned") => "למכשיר זה אין מפתח אמון שמור.",
+        (true, "device.connect") => "Connect",
+        (false, "device.connect") => "חיבור",
         _ => key,
     }
 }

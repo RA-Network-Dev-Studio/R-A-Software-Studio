@@ -49,6 +49,7 @@ pub struct Live {
     pub alerts: Vec<crate::desktop::Notice>,
     pub suggested: Option<V>,
     pub pairing: Option<V>,
+    pub forget_confirmation: Option<V>,
     pub voice_peers: HashSet<String>,
     pub voice_peer: bool,
     pub pulse: Option<std::time::Instant>,
@@ -431,11 +432,36 @@ impl Studio {
                     self.media.rebind()
                 }
                 l.peer = v["peer"].clone();
+                if let Some(peer) = v["peer"].as_object() {
+                    let node = text(&v["peer"], "id");
+                    if let Some(existing) = l.peers.iter_mut().find(|item| text(item, "id") == node)
+                    {
+                        *existing = V::Object(peer.clone());
+                    }
+                }
                 if l.connected() {
                     l.suggested = None;
                 }
                 l.status = text(&v, "status").into();
                 alert = Some(format!("{}  {}", l.display(), detail))
+            }
+            "PEER_KEY_CHANGED" => {
+                let warning = crate::locale::message("peer.key_changed").to_owned();
+                l.issue = warning.clone();
+                alert = Some(warning);
+            }
+            "DEVICE_FORGOTTEN" => {
+                let node = text(&v, "node");
+                for peer in &mut l.peers {
+                    if text(peer, "id") == node {
+                        peer["pinned"] = json!(false);
+                        peer["fingerprint"] = V::Null;
+                        peer["pinnedAt"] = V::Null;
+                    }
+                }
+                l.issue.clear();
+                l.forget_confirmation = None;
+                alert = Some(crate::locale::message("device.forgotten").to_owned());
             }
             "PEER_ONLINE_EVENT" => {
                 if !l.connected() && !self.state.locked() && v["peer"]["tailscaleIp"].is_string() {
@@ -1027,8 +1053,59 @@ impl Studio {
             g = g.child(label("אין כרגע חברים מחוברים", 13., MUTED))
         }
         for (i, p) in self.live.peers.iter().enumerate() {
-            let ip = text(p, "tailscaleIp").to_string();
-            g=g.child(row().gap(px(12.)).child(label(format!("{}  ·  {}",text(p,"hostName"),ip),13.,TEXT)).when(self.live.peer["id"]!=p["id"],|r|r.child(self.action(("connect",i),"חיבור",cx,move|s,_|s.send(json!({"type":"CONNECT_PEER","peerIp":ip,"localDisplayName":s.state.name()}))))))
+            let ip = text(p, "tailscaleIp").to_owned();
+            let node = text(p, "id").to_owned();
+            let name = text(p, "hostName").to_owned();
+            let pinned = p["pinned"] == true;
+            let pin_date = p["pinnedAt"]
+                .as_i64()
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|date| {
+                    date.with_timezone(&chrono::Local)
+                        .format("%d/%m/%Y")
+                        .to_string()
+                })
+                .unwrap_or_else(|| crate::locale::message("device.date_unknown").to_owned());
+            let mut device = row()
+                .gap(px(12.))
+                .child(label(format!("{name}  ·  {ip}"), 13., TEXT));
+            if pinned {
+                device = device
+                    .child(label(
+                        format!("{}: {pin_date}", crate::locale::message("device.pinned_on")),
+                        11.,
+                        MUTED,
+                    ))
+                    .child(self.action(
+                        ("forget-device", i),
+                        crate::locale::message("device.forget"),
+                        cx,
+                        move |s, _| {
+                            s.live.forget_confirmation = Some(json!({"id":node,"hostName":name}));
+                        },
+                    ));
+            } else {
+                device = device.child(label(
+                    crate::locale::message("device.unpinned"),
+                    11.,
+                    SUBTLE,
+                ));
+            }
+            if self.live.peer["id"] != p["id"] {
+                device = device.child(self.action(
+                    ("connect", i),
+                    crate::locale::message("device.connect"),
+                    cx,
+                    move |s, _| {
+                        s.send(json!({
+                            "type":"CONNECT_PEER",
+                            "peerIp":ip,
+                            "localDisplayName":s.state.name()
+                        }))
+                    },
+                ));
+            }
+            g = g.child(device);
         }
         g
     }
@@ -1276,7 +1353,6 @@ impl Studio {
             )
     }
     pub fn pair_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
-        let en = crate::locale::english();
         let ip = text(peer, "ip");
         let name = self
             .live
@@ -1286,20 +1362,64 @@ impl Studio {
             .map_or_else(|| text(peer, "name"), |p| text(p, "hostName"));
         panel().absolute().bottom(px(20.)).left(px(20.)).w(px(450.))
             .p(px(16.)).gap(px(10.)).border_color(paint(BLUE)).shadow_lg().occlude()
-            .child(bold(if en {"Peer connection request"} else {"בקשת חיבור ממכשיר"}, 16., TEXT))
+            .child(bold(crate::locale::message("pair.new_device"), 16., TEXT))
             .child(label(format!("{name} · {ip}"), 13., MUTED).whitespace_normal())
+            .child(label(crate::locale::message("pair.compare_codes"), 12., AMBER).whitespace_normal())
+            .child(center().w_full().py(px(8.)).child(mono(text(peer, "sas").to_owned(), 30., BLUE)))
+            .child(label(crate::locale::message("pair.fingerprint"), 11., MUTED))
             .child(mono(text(peer, "fingerprint").to_owned(), 10., TEXT).text_left().whitespace_normal())
             .child(row().gap(px(8.)).children([false,true].map(|approve| {
                 let request = text(peer, "request").to_owned();
-                let title = match (en,approve) {
-                    (true,true) => "Approve Peer", (true,false) => "Reject",
-                    (false,true) => "אשר חיבור", (false,false) => "דחה"
-                };
+                let title = crate::locale::message(if approve {
+                    "pair.approve"
+                } else {
+                    "pair.reject"
+                });
                 self.styled_action(("pair", usize::from(approve)), title, approve, cx, move |s,_| {
                     s.live.pairing = None;
                     s.send(json!({"type":"LOCAL_PAIR_DECISION","request":request,"approve":approve}));
                 })
             })))
+    }
+    pub fn forget_device_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
+        let node = text(peer, "id").to_owned();
+        let name = text(peer, "hostName").to_owned();
+        panel()
+            .absolute()
+            .bottom(px(20.))
+            .left(px(20.))
+            .w(px(420.))
+            .p(px(16.))
+            .gap(px(12.))
+            .border_color(paint(AMBER))
+            .shadow_lg()
+            .occlude()
+            .child(bold(crate::locale::message("device.forget_title"), 16., TEXT))
+            .child(label(
+                format!("{} · {}", crate::locale::message("device.forget_confirm"), name),
+                13.,
+                MUTED,
+            ))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(self.action(
+                        "forget-cancel",
+                        crate::locale::message("device.cancel"),
+                        cx,
+                        |s, _| s.live.forget_confirmation = None,
+                    ))
+                    .child(self.styled_action(
+                        "forget-confirm",
+                        crate::locale::message("device.forget"),
+                        true,
+                        cx,
+                        move |s, _| {
+                            s.live.forget_confirmation = None;
+                            s.send(json!({"type":"FORGET_DEVICE","node":node,"timestamp":crate::engine::protocol::now()}));
+                        },
+                    )),
+            )
     }
     pub fn peer_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
         let ip = text(peer, "tailscaleIp").to_string();

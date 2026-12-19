@@ -609,6 +609,16 @@ async fn session(
                 display_name = name;
                 Some(t)
             }
+            Ok(Err(failure)) if failure.to_string() == "peer key changed" => {
+                let _ =
+                    s.tx.send(Event::Publish(json!({
+                        "type":"PEER_KEY_CHANGED",
+                        "ip":ip,
+                        "timestamp":now()
+                    })))
+                    .await;
+                return;
+            }
             _ => return,
         }
     } else {

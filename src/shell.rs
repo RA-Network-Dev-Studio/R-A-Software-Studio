@@ -952,6 +952,13 @@ impl Render for Studio {
                 self.live.pairing.as_ref().filter(|_| !self.state.locked()),
                 |s, p| s.child(self.pair_prompt(p, cx)),
             )
+            .when_some(
+                self.live
+                    .forget_confirmation
+                    .as_ref()
+                    .filter(|_| !self.state.locked()),
+                |s, p| s.child(self.forget_device_prompt(p, cx)),
+            )
             .when_some(picker, |s, p| s.child(p))
             .when_some(self.feedback.as_deref(), |s, f| s.child(f.view(window, cx)))
     }

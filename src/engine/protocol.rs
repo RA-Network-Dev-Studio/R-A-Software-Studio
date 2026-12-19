@@ -29,6 +29,7 @@ pub fn valid(v: &V) -> bool {
     match text(v, "type") {
         "PING" | "PONG" | "SYNC_READY" | "PEER_LIST_REQUEST" | "DISCONNECT_PEER"
         | "UNWATCH_FOLDER" | "SNAPSHOT_CREATE" => true,
+        "FORGET_DEVICE" => s("node", 255) && !text(v, "node").is_empty(),
         "ENGINE_CONFIG" => v
             .get("pollIntervalMs")
             .is_none_or(|x| x.as_f64().is_some_and(|n| (5000.0..=60000.0).contains(&n))),

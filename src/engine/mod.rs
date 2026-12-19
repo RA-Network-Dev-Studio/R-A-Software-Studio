@@ -217,7 +217,7 @@ struct Retry {
 struct Hub {
     voice_watch: bool,
     voice_jobs: HashMap<String, tokio::task::JoinHandle<()>>,
-    pairing: Option<(Uuid, tokio::sync::oneshot::Sender<bool>)>,
+    pairing: Option<(Uuid, String, tokio::sync::oneshot::Sender<bool>)>,
     identity: Option<Arc<channel::Identity>>,
     retry: Option<Retry>,
     tx: Tx,
@@ -484,7 +484,20 @@ impl Hub {
         self.initial = true;
         let mut out = msg("PEER_LIST_RESPONSE");
         match result {
-            Ok(v) => {
+            Ok(mut v) => {
+                if let (Some(keys), Some(peers)) = (&self.identity, v["peers"].as_array_mut()) {
+                    for peer in peers {
+                        if let Some((fingerprint, pinned_at)) = keys.pin_info(text(peer, "id")) {
+                            peer["pinned"] = json!(true);
+                            peer["fingerprint"] = json!(fingerprint);
+                            peer["pinnedAt"] = json!(pinned_at);
+                        } else {
+                            peer["pinned"] = json!(false);
+                            peer["fingerprint"] = V::Null;
+                            peer["pinnedAt"] = V::Null;
+                        }
+                    }
+                }
                 if self.main.scan.is_object() {
                     for p in v["peers"].as_array().into_iter().flatten() {
                         if self.known(text(p, "tailscaleIp")).is_none()
@@ -576,8 +589,8 @@ impl Hub {
             if self
                 .pairing
                 .as_ref()
-                .is_some_and(|(id, _)| Some(*id) == requested)
-                && let Some((_, decision)) = self.pairing.take()
+                .is_some_and(|(id, _, _)| Some(*id) == requested)
+                && let Some((_, _, decision)) = self.pairing.take()
             {
                 let _ = decision.send(v["approve"] == true);
             }
@@ -777,6 +790,53 @@ impl Hub {
                     Err(failure) => self.publish(error(failure)),
                 }
             }
+            "FORGET_DEVICE" if role == Role::Ui => {
+                let node = text(&v, "node").to_owned();
+                let Some(keys) = self.identity.clone() else {
+                    self.publish(error(crate::locale::message("device.identity_unavailable")));
+                    return Ok(());
+                };
+                match keys.forget(&node) {
+                    Ok(true) => {
+                        if self
+                            .retry
+                            .as_ref()
+                            .is_some_and(|retry| retry.peer_id == node)
+                        {
+                            self.retry = None;
+                            self.attempt = None;
+                        }
+                        if self
+                            .pairing
+                            .as_ref()
+                            .is_some_and(|(_, paired_node, _)| paired_node == &node)
+                            && let Some((_, _, decision)) = self.pairing.take()
+                        {
+                            let _ = decision.send(false);
+                        }
+                        if self
+                            .peer
+                            .as_ref()
+                            .is_some_and(|(_, peer)| text(peer, "id") == node)
+                        {
+                            self.detach();
+                            self.status("disconnected", "");
+                        }
+                        if let Some(peers) = self.main.scan["peers"].as_array_mut() {
+                            for peer in peers.iter_mut().filter(|peer| text(peer, "id") == node) {
+                                peer["pinned"] = json!(false);
+                                peer["fingerprint"] = V::Null;
+                                peer["pinnedAt"] = V::Null;
+                            }
+                        }
+                        self.publish(
+                            json!({"type":"DEVICE_FORGOTTEN","node":node,"timestamp":now()}),
+                        );
+                    }
+                    Ok(false) => self.publish(error(crate::locale::message("device.not_pinned"))),
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
             "SNAPSHOT_CREATE" => {
                 let root = self.disk.root.clone();
                 let key = self.identity.as_ref().and_then(|i| i.data_key.clone());
@@ -838,10 +898,12 @@ impl Hub {
                     }
                     self.detach();
                     if let Some(keys) = &self.identity {
-                        let Some(fingerprint) = keys.fingerprint(text(&p, "id")) else {
+                        let Some((fingerprint, pinned_at)) = keys.pin_info(text(&p, "id")) else {
                             return Ok(());
                         };
                         p["fingerprint"] = json!(fingerprint);
+                        p["pinned"] = json!(true);
+                        p["pinnedAt"] = json!(pinned_at);
                     }
                     self.peer = Some((id, p));
                 }
@@ -870,8 +932,20 @@ impl Hub {
             Event::Failed(id, e) => {
                 if self.attempt == Some(id) {
                     self.attempt = None;
-                    self.status("error", &e);
-                    self.schedule()
+                    let trust_changed = e.starts_with("peer trust changed during");
+                    let reason = if e == "peer key changed" {
+                        self.retry = None;
+                        crate::locale::message("peer.key_changed")
+                    } else if trust_changed {
+                        self.retry = None;
+                        crate::locale::message("peer.trust_changed")
+                    } else {
+                        &e
+                    };
+                    self.status("error", reason);
+                    if e != "peer key changed" && !trust_changed {
+                        self.schedule()
+                    }
                 }
             }
             Event::Health(reply) => {
@@ -903,13 +977,17 @@ impl Hub {
                 }
             }
             Event::Pair(mut info, decision) => {
-                if self.pairing.as_ref().is_none_or(|(_, tx)| tx.is_closed())
+                if self
+                    .pairing
+                    .as_ref()
+                    .is_none_or(|(_, _, tx)| tx.is_closed())
                     && !decision.is_closed()
                 {
                     let id = Uuid::new_v4();
+                    let node = text(&info, "node").to_owned();
                     info["request"] = json!(id);
                     if self.ui.try_send(info).is_ok() {
-                        self.pairing = Some((id, decision));
+                        self.pairing = Some((id, node, decision));
                     }
                 }
             }
