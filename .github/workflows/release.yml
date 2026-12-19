@@ -17,6 +17,10 @@ jobs:
       RA_ALLOW_PRIVATE_EMBEDDED_WEBHOOK: "0"
     runs-on: windows-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -41,6 +45,15 @@ jobs:
             if ($LASTEXITCODE) { throw 'NSIS installation failed' }
           }
       - run: ./installer/package.ps1
+        env:
+          RA_MANIFEST_SIGNING_KEY_HEX: ${{ secrets.RA_MANIFEST_SIGNING_KEY_HEX }}
+          RA_REQUIRE_MANIFEST_SIGNATURE: "1"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Installer.exe
+            target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Setup.exe
+            target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Portable.zip
       - run: ./scripts/scan-secrets.ps1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

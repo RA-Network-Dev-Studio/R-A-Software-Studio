@@ -10,6 +10,7 @@ mod editor;
 mod engine;
 mod feedback;
 mod installer;
+mod integrity;
 mod live;
 mod locale;
 mod measure;
@@ -216,6 +217,16 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     match command.as_ref().and_then(|s| s.to_str()) {
+        Some("--sign-manifest") => {
+            let Some(path) = args.next() else {
+                std::process::exit(2)
+            };
+            if let Err(error) = integrity::sign_from_environment(std::path::Path::new(&path)) {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
         Some("--installer") => {
             installer::run();
             return;

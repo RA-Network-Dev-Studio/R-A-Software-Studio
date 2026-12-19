@@ -66,12 +66,35 @@ fn launch(exe: &Path, verify: bool) -> io::Result<i32> {
         .tempdir()?;
     let (payload, stub) = archive(exe)?;
     let mut zip = zip::ZipArchive::new(Cursor::new(payload)).map_err(io::Error::other)?;
-    if zip.len() != uninstall::FILES.len()
+    let names: Vec<String> = zip
+        .file_names()
+        .map(|entry| entry.map(|name| name.into_owned()))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(io::Error::other)?;
+    let has_manifest = names
+        .iter()
+        .any(|name| name == uninstall::OPTIONAL_FILES[0]);
+    let has_signature = names
+        .iter()
+        .any(|name| name == uninstall::OPTIONAL_FILES[1]);
+    if has_manifest != has_signature
+        || zip.len()
+            != uninstall::FILES.len()
+                + if has_manifest {
+                    uninstall::OPTIONAL_FILES.len()
+                } else {
+                    0
+                }
         || !zip.decompressed_size().is_some_and(|n| n <= LIMIT.into())
     {
         return Err(io::Error::other("Unexpected installer payload"));
     }
-    for name in uninstall::FILES {
+    let names = uninstall::FILES.iter().chain(if has_manifest {
+        uninstall::OPTIONAL_FILES
+    } else {
+        &[]
+    });
+    for name in names {
         let mut data = zip.by_name(name).map_err(io::Error::other)?;
         if !data.is_file() || data.is_symlink() || data.size() > LIMIT {
             return Err(io::Error::other("Invalid installer file"));

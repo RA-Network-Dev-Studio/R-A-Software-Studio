@@ -2,6 +2,38 @@
 mod secret;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use zeroize::{Zeroize, Zeroizing};
+fn manifest_public_key() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    println!("cargo:rerun-if-env-changed=RA_MANIFEST_SIGNING_KEY_HEX");
+    let secret = Zeroizing::new(if std::env::var("PROFILE").as_deref() == Ok("release") {
+        std::env::var("RA_MANIFEST_SIGNING_KEY_HEX").unwrap_or_default()
+    } else {
+        String::new()
+    });
+    let public = if secret.is_empty() {
+        String::new()
+    } else {
+        assert!(
+            secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "RA_MANIFEST_SIGNING_KEY_HEX must contain a 32-byte hexadecimal seed"
+        );
+        let seed: Zeroizing<Vec<u8>> = Zeroizing::new(
+            (0..secret.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&secret[index..index + 2], 16).unwrap())
+                .collect(),
+        );
+        let pair =
+            Ed25519KeyPair::from_seed_unchecked(&seed).expect("Invalid manifest signing seed");
+        pair.public_key()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    println!("cargo:rustc-env=RA_MANIFEST_PUBLIC_KEY_HEX={public}");
+}
 fn user_secret(value: &str) -> Option<Zeroizing<String>> {
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let mut bytes = STANDARD.decode(value.strip_prefix("dpapi:")?).ok()?;
@@ -107,6 +139,7 @@ fn feedback() {
     std::fs::write(out.join("feedback.bin"), data).expect("feedback build data");
 }
 fn main() {
+    manifest_public_key();
     feedback();
     println!("cargo:rerun-if-changed=assets/velocity-dark.ico");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {

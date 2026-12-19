@@ -175,6 +175,10 @@ Section "Studio"
   Call CheckDestination
   IfFileExists "$INSTDIR\RA-Studio.exe" existing
   IfFileExists "$INSTDIR\RA-Studio.exe.sha256" collision
+!ifdef HAS_MANIFEST
+  IfFileExists "$INSTDIR\manifest.json" collision
+  IfFileExists "$INSTDIR\manifest.sig" collision
+!endif
   IfFileExists "$INSTDIR\Uninstall.exe" collision
   IfFileExists "$INSTDIR\Heebo-LICENSE.txt" collision
   IfFileExists "$INSTDIR\Lucide-LICENSE.txt" collision
@@ -193,6 +197,10 @@ Section "Studio"
   install:
   !insertmacro CheckFile "RA-Studio.exe"
   !insertmacro CheckFile "RA-Studio.exe.sha256"
+!ifdef HAS_MANIFEST
+  !insertmacro CheckFile "manifest.json"
+  !insertmacro CheckFile "manifest.sig"
+!endif
   !insertmacro CheckFile "Uninstall.exe"
   !insertmacro CheckFile "Heebo-LICENSE.txt"
   !insertmacro CheckFile "Lucide-LICENSE.txt"
@@ -205,6 +213,10 @@ Section "Studio"
   DetailPrint "התקנת הסטודיו והמשאבים"
   File /oname=RA-Studio.exe.sha256 "..\target\release\ra-studio.exe.sha256"
   File /oname=RA-Studio.exe "..\target\release\ra-studio.exe"
+!ifdef HAS_MANIFEST
+  File "..\target\release\manifest.json"
+  File "..\target\release\manifest.sig"
+!endif
   File /oname=RA-Studio-License.txt "..\assets\LICENSE.txt"
   File "..\assets\Heebo-LICENSE.txt"
   File "..\assets\Lucide-LICENSE.txt"
@@ -250,6 +262,8 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\RA-Studio.exe"
   Delete "$INSTDIR\RA-Studio.exe.sha256"
+  Delete "$INSTDIR\manifest.json"
+  Delete "$INSTDIR\manifest.sig"
   IfErrors 0 removed
     MessageBox MB_ICONSTOP "יש לסגור את הסטודיו ממגש המערכת ולנסות שוב." /SD IDOK
     SetErrorLevel 4

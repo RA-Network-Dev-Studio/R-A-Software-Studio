@@ -1,4 +1,4 @@
-use crate::{locale::english, shell::Studio, ui::*};
+use crate::{integrity, locale::english, shell::Studio, ui::*};
 use gpui::{prelude::*, *};
 use sha2::{Digest, Sha256};
 use std::{
@@ -34,38 +34,86 @@ impl Scan {
     }
 }
 fn binary(path: &Path, backup: Option<&Path>) -> Status {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".sha256");
-    let Ok(ref_file) = crate::vault::bounded(Path::new(&name), 128) else {
-        return Status::Unknown;
-    };
-    let mut expected = String::new();
-    if ref_file
-        .as_slice()
-        .take(128)
-        .read_to_string(&mut expected)
-        .is_err()
-        || expected.trim().len() != 64
-        || !expected.trim().bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Status::Unknown;
-    }
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return Status::Unknown;
-    };
-    let mut hash = Sha256::new();
-    if std::io::copy(&mut f, &mut hash).is_err() {
-        return Status::Unknown;
-    }
-    let digest = hash.finalize();
-    if hex::decode(expected.trim()).is_ok_and(|v| crate::vault::equal(&v, &digest)) {
-        if let Some(dir) = backup {
-            let _ = crate::repair::remember(dir, &digest);
+    binary_with_verification(
+        path,
+        backup,
+        integrity::verify(path),
+        integrity::authenticode_status(path),
+    )
+}
+fn binary_with_verification(
+    path: &Path,
+    backup: Option<&Path>,
+    verification: anyhow::Result<Option<integrity::VerifiedManifest>>,
+    authenticode: integrity::AuthenticodeStatus,
+) -> Status {
+    let signed_manifest_verified = matches!(&verification, Ok(Some(_)));
+    let digest = match verification {
+        Ok(Some(manifest)) => match hex::decode(manifest.sha256) {
+            Ok(digest) if digest.len() == 32 => digest,
+            _ => return Status::Failed,
+        },
+        Err(_) => return Status::Failed,
+        Ok(None) => {
+            if authenticode == integrity::AuthenticodeStatus::Valid {
+                let mut file = match std::fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(_) => return Status::Unknown,
+                };
+                let mut hash = Sha256::new();
+                if std::io::copy(&mut file, &mut hash).is_err() {
+                    return Status::Unknown;
+                }
+                hash.finalize().to_vec()
+            } else {
+                let mut name = path.as_os_str().to_owned();
+                name.push(".sha256");
+                let Ok(ref_file) = crate::vault::bounded(Path::new(&name), 128) else {
+                    return Status::Unknown;
+                };
+                let mut expected = String::new();
+                if ref_file
+                    .as_slice()
+                    .take(128)
+                    .read_to_string(&mut expected)
+                    .is_err()
+                    || expected.trim().len() != 64
+                    || !expected.trim().bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Status::Unknown;
+                }
+                let Ok(expected) = hex::decode(expected.trim()) else {
+                    return Status::Unknown;
+                };
+                let Ok(mut file) = std::fs::File::open(path) else {
+                    return Status::Unknown;
+                };
+                let mut hash = Sha256::new();
+                if std::io::copy(&mut file, &mut hash).is_err() {
+                    return Status::Unknown;
+                }
+                let digest = hash.finalize();
+                if !crate::vault::equal(&expected, &digest) {
+                    return Status::Failed;
+                }
+                digest.to_vec()
+            }
         }
-        Status::Ok
-    } else {
-        Status::Failed
+    };
+    match authenticode {
+        integrity::AuthenticodeStatus::Invalid => return Status::Failed,
+        integrity::AuthenticodeStatus::Unsigned => {
+            if signed_manifest_verified && let Some(dir) = backup {
+                let _ = crate::repair::remember(dir, &digest);
+            }
+            return Status::Review;
+        }
+        integrity::AuthenticodeStatus::Valid => {}
     }
+    if let Some(dir) = backup {
+        let _ = crate::repair::remember(dir, &digest);
+    }
+    Status::Ok
 }
 fn memory() -> Status {
     let mut dep = [0u32; 2];
@@ -405,8 +453,13 @@ impl Studio {
             (tr("סריקה בתהליך", "Scanning"), BLUE)
         } else if checks.len() != COUNT {
             (tr("טרם בוצעה סריקה", "Not scanned yet"), MUTED)
+        } else if fix != Some(false)
+            && checks.first() == Some(&Status::Review)
+            && checks.iter().skip(1).all(|c| *c == Status::Ok)
+        {
+            (crate::locale::message("security.local_unsigned"), AMBER)
         } else if fix != Some(false) && checks.iter().all(|c| *c == Status::Ok) {
-            (tr("מוגן", "Protected"), GREEN)
+            (crate::locale::message("security.verified_signed"), GREEN)
         } else if checks.contains(&Status::Failed) {
             (tr("נמצאה בעיית תקינות", "Integrity check failed"), RED)
         } else {
@@ -422,10 +475,7 @@ impl Studio {
         for (i, (name, detail)) in [
             (
                 tr("תקינות היישום", "Application integrity"),
-                tr(
-                    "השוואת SHA-256 של קובץ ההרצה לערך המקומי שנוצר בבנייה",
-                    "Compare the executable to the local build SHA-256",
-                ),
+                crate::locale::message("security.integrity_detail"),
             ),
             (
                 tr("הצפנת הפרופיל", "Profile encryption"),
@@ -483,6 +533,9 @@ impl Studio {
             let (status, c) = match checks.get(i) {
                 Some(Status::Ok) => (tr("תקין", "Passed"), GREEN),
                 Some(Status::Failed) => (tr("נכשל", "Failed"), RED),
+                Some(Status::Review) if i == 0 => {
+                    (crate::locale::message("security.local_unsigned"), AMBER)
+                }
                 Some(Status::Review) => (tr("נדרשת בדיקה", "Review"), AMBER),
                 Some(Status::Unknown) => (tr("לא ניתן לאמת", "Unavailable"), AMBER),
                 None if running && checks.len() == i => (tr("בודק…", "Checking…"), BLUE),
@@ -511,6 +564,9 @@ impl Studio {
                     continue;
                 }
                 let advice = match i {
+                    0 if *result == Status::Review => {
+                        crate::locale::message("security.unsigned_advice")
+                    }
                     0 => tr(
                         "סגרו את היישום. אמתו את חבילת ההפצה והתקינו ממנה מחדש את היישום וקובץ האימות.",
                         "Exit the app. Verify the release package and reinstall the app with its checksum.",
@@ -685,10 +741,7 @@ impl Studio {
             })
             .child(list.flex_shrink_0())
             .child(align().child(label(
-                tr(
-                    "בדיקה מקומית בלבד. חתימת המפיץ ותוכן הזיכרון אינם נבדקים.",
-                    "Local checks only. Publisher signature and heap contents are outside scope.",
-                ),
+                crate::locale::message("security.scan_scope"),
                 12.,
                 MUTED,
             )))
@@ -697,19 +750,80 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn unsigned_binary(path: &Path) -> Status {
+        binary_with_verification(
+            path,
+            None,
+            integrity::verify(path),
+            integrity::AuthenticodeStatus::Unsigned,
+        )
+    }
     #[core::prelude::v1::test]
     fn digest_detects_changes() -> std::io::Result<()> {
         let d = tempfile::tempdir()?;
         let p = d.path().join("studio.exe");
         std::fs::write(&p, b"original")?;
-        assert_eq!(binary(&p, None), Status::Unknown);
+        assert_eq!(unsigned_binary(&p), Status::Unknown);
         std::fs::write(
             d.path().join("studio.exe.sha256"),
             hex::encode(Sha256::digest(b"original")),
         )?;
-        assert_eq!(binary(&p, None), Status::Ok);
+        assert_eq!(unsigned_binary(&p), Status::Review);
         std::fs::write(&p, b"changed")?;
-        assert_eq!(binary(&p, None), Status::Failed);
+        assert_eq!(unsigned_binary(&p), Status::Failed);
+        Ok(())
+    }
+    #[core::prelude::v1::test]
+    fn signed_manifest_integrity_is_not_replaced_by_a_new_checksum() -> anyhow::Result<()> {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("studio.exe");
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9u8; 32])
+            .map_err(|_| anyhow::anyhow!("test key"))?;
+        std::fs::write(&executable, b"signed executable")?;
+        let digest = Sha256::digest(b"signed executable");
+        let manifest = format!(
+            r#"{{"format":"ra-studio-integrity-v1","version":"{}","sha256":"{}"}}"#,
+            env!("CARGO_PKG_VERSION"),
+            hex::encode(digest)
+        );
+        let signature = pair.sign(manifest.as_bytes());
+        std::fs::write(dir.path().join("manifest.json"), manifest)?;
+        std::fs::write(
+            dir.path().join("manifest.sig"),
+            hex::encode(signature.as_ref()),
+        )?;
+        std::fs::write(dir.path().join("studio.exe.sha256"), hex::encode(digest))?;
+
+        let verification =
+            integrity::verify_with_public_key(&executable, pair.public_key().as_ref()).map(Some);
+        assert_eq!(
+            binary_with_verification(
+                &executable,
+                None,
+                verification,
+                integrity::AuthenticodeStatus::Unsigned
+            ),
+            Status::Review
+        );
+
+        std::fs::write(&executable, b"replacement")?;
+        std::fs::write(
+            dir.path().join("studio.exe.sha256"),
+            hex::encode(Sha256::digest(b"replacement")),
+        )?;
+        let verification =
+            integrity::verify_with_public_key(&executable, pair.public_key().as_ref()).map(Some);
+        assert_eq!(
+            binary_with_verification(
+                &executable,
+                None,
+                verification,
+                integrity::AuthenticodeStatus::Unsigned
+            ),
+            Status::Failed
+        );
         Ok(())
     }
     #[core::prelude::v1::test]

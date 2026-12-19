@@ -5422,6 +5422,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "rfd",
+ "ring",
  "ringbuf",
  "rusty-leveldb",
  "scrypt",

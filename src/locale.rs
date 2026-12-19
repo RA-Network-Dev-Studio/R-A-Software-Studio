@@ -138,6 +138,26 @@ pub fn message(key: &'static str) -> &'static str {
         (false, "device.not_pinned") => "למכשיר זה אין מפתח אמון שמור.",
         (true, "device.connect") => "Connect",
         (false, "device.connect") => "חיבור",
+        (true, "security.local_unsigned") => "Local Verification (Unsigned)",
+        (false, "security.local_unsigned") => "אימות מקומי (ללא חתימת Authenticode)",
+        (true, "security.verified_signed") => "Verified & Signed",
+        (false, "security.verified_signed") => "מאומת וחתום",
+        (true, "security.integrity_detail") => {
+            "Verify the signed Ed25519 manifest and the Authenticode publisher signature"
+        }
+        (false, "security.integrity_detail") => {
+            "אימות מניפסט Ed25519 חתום וחתימת המפיץ של Authenticode"
+        }
+        (true, "security.unsigned_advice") => {
+            "This build has local integrity data but no trusted publisher signature. Install a signed release for publisher verification."
+        }
+        (false, "security.unsigned_advice") => {
+            "לבנייה זו יש נתוני תקינות מקומיים אך אין חתימת מפיץ מהימנה. התקינו גרסה חתומה לאימות המפיץ."
+        }
+        (true, "security.scan_scope") => {
+            "Local checks only. Runtime memory contents are outside scope."
+        }
+        (false, "security.scan_scope") => "בדיקות מקומיות בלבד. תוכן הזיכרון בזמן ריצה אינו נבדק.",
         _ => key,
     }
 }
