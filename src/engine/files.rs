@@ -7,12 +7,13 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 const MAX: u64 = 15 * 1024 * 1024;
+const MAX_ACTIVE_CHUNK_TRANSFERS: usize = 4;
 const OUTBOX_DEBOUNCE: Duration = Duration::from_millis(350);
 const OUTBOX_COMPACT_BYTES: u64 = 1 << 20;
 const OUTBOX_MAX_JOURNAL_BYTES: u64 = 64 << 20;
@@ -110,12 +111,118 @@ fn same(a: Option<&String>, b: Option<&String>) -> bool {
 fn hash(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
+fn hash_path(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)?;
+    let before = file.metadata()?;
+    ensure!(before.is_file() && before.len() <= MAX, "oversized file");
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        ensure!(total <= MAX, "oversized file");
+        digest.update(&buffer[..count]);
+    }
+    let after = file.metadata()?;
+    ensure!(
+        total == before.len()
+            && before.len() == after.len()
+            && before.modified()? == after.modified()?,
+        "file changed during hash"
+    );
+    Ok(hex::encode(digest.finalize()))
+}
+pub(super) fn source_for_transfer(
+    root: &Path,
+    relative_path: &str,
+) -> Result<(PathBuf, u64, String)> {
+    let path = target(root, relative_path, false)?;
+    let metadata = fs::metadata(&path)?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= MAX,
+        "invalid transfer source"
+    );
+    let sha256 = hash_path(&path)?;
+    let after = fs::metadata(&path)?;
+    ensure!(
+        metadata.len() == after.len() && metadata.modified()? == after.modified()?,
+        "transfer source changed"
+    );
+    Ok((path, after.len(), sha256))
+}
+fn transfer_path(root: &Path, id: &str) -> Result<PathBuf> {
+    let id = Uuid::parse_str(id)?.to_string();
+    let root = root.canonicalize()?;
+    let snapshots = root.join(".studio-snapshots");
+    if !snapshots.exists() {
+        fs::create_dir(&snapshots)?;
+    }
+    let metadata = fs::symlink_metadata(&snapshots)?;
+    ensure!(
+        !link(&metadata) && metadata.is_dir(),
+        "invalid transfer directory"
+    );
+    let snapshots = snapshots.canonicalize()?;
+    ensure!(
+        snapshots.starts_with(&root),
+        "transfer directory outside root"
+    );
+    let transfers = snapshots.join(".transfers");
+    if !transfers.exists() {
+        fs::create_dir(&transfers)?;
+    }
+    let metadata = fs::symlink_metadata(&transfers)?;
+    ensure!(
+        !link(&metadata) && metadata.is_dir(),
+        "invalid transfer directory"
+    );
+    let transfers = transfers.canonicalize()?;
+    ensure!(
+        transfers.starts_with(&root),
+        "transfer directory outside root"
+    );
+    Ok(transfers.join(format!(".ra-part-{id}.bin")))
+}
+fn validate_partial(root: &Path, path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        !link(&metadata) && metadata.is_file(),
+        "invalid partial file"
+    );
+    ensure!(
+        path.canonicalize()?.starts_with(root.canonicalize()?),
+        "partial file outside root"
+    );
+    Ok(())
+}
+#[derive(Clone)]
+struct PendingTransfer {
+    relative_path: String,
+    action: String,
+    origin_host: String,
+    sync_id: String,
+    total_bytes: u64,
+    total_chunks: u64,
+    sha256: String,
+    path: PathBuf,
+}
+pub struct ChunkOutcome {
+    pub acknowledgement: V,
+    pub sync_acknowledgement: Option<V>,
+    pub conflict: Option<V>,
+    pub progress: V,
+}
 #[derive(Default)]
 pub struct Disk {
     pub root: Option<PathBuf>,
     known: HashMap<String, String>,
     synced: HashMap<String, String>,
     suppressed: HashMap<String, (Instant, bool)>,
+    transfers: HashMap<String, PendingTransfer>,
     pub queue: Queue,
 }
 #[derive(Default)]
@@ -460,7 +567,7 @@ fn metadata_message(message: &V) -> Result<V> {
     Ok(V::Object(
         fields
             .iter()
-            .filter(|(key, _)| key.as_str() != "contentBase64")
+            .filter(|(key, _)| !matches!(key.as_str(), "contentBase64" | "_sourceRoot"))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     ))
@@ -475,6 +582,7 @@ impl Disk {
     pub fn set(&mut self, root: Option<PathBuf>) {
         self.root = root;
         self.known.clear();
+        self.transfers.clear();
         self.restore_baseline();
         self.suppressed.clear()
     }
@@ -582,14 +690,23 @@ impl Disk {
                 fields.remove("contentBase64");
             }
         } else if path.try_exists()? {
-            let data = zeroize::Zeroizing::new(bytes(&path)?);
             message["action"] = json!(if matches!(original_action.as_str(), "add" | "addDir") {
                 "add"
             } else {
                 "change"
             });
-            message["hash"] = json!(hash(&data));
-            message["contentBase64"] = json!(STANDARD.encode(data.as_slice()));
+            let (source, size, sha256) = source_for_transfer(root, text(&message, "relativePath"))?;
+            message["hash"] = json!(sha256);
+            if size > FILE_CHUNK_BYTES as u64 {
+                if let Some(fields) = message.as_object_mut() {
+                    fields.remove("contentBase64");
+                }
+                message["_sourceRoot"] = json!(root);
+            } else {
+                let data = zeroize::Zeroizing::new(bytes(&source)?);
+                message["hash"] = json!(hash(&data));
+                message["contentBase64"] = json!(STANDARD.encode(data.as_slice()));
+            }
         } else {
             message["action"] = json!(if original_action == "unlinkDir" {
                 "unlinkDir"
@@ -611,7 +728,12 @@ impl Disk {
         }
         Ok(Some(message))
     }
-    pub fn ack(&mut self, id: &str, sync: &str) -> Result<()> {
+    pub fn ack_with_hash(
+        &mut self,
+        id: &str,
+        sync: &str,
+        transmitted_hash: Option<&str>,
+    ) -> Result<()> {
         if let Some(i) = self.queue.events.iter().position(|e| {
             self.root.as_deref() == Some(Path::new(text(e, "workspace")))
                 && e["peerId"] == id
@@ -627,7 +749,12 @@ impl Disk {
             });
             match text(m, "action") {
                 "add" | "change" => {
-                    self.synced.insert(rel.into(), text(m, "hash").into());
+                    let hash = transmitted_hash.unwrap_or_else(|| text(m, "hash"));
+                    ensure!(
+                        hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                        "invalid acknowledged hash"
+                    );
+                    self.synced.insert(rel.into(), hash.into());
                 }
                 "unlink" | "unlinkDir" => {
                     self.synced.retain(|k, _| !Path::new(k).starts_with(rel));
@@ -661,16 +788,21 @@ impl Disk {
         if p.is_dir() {
             m["action"] = json!("addDir")
         } else if p.try_exists()? {
-            let data = zeroize::Zeroizing::new(bytes(&p)?);
-            let h = hash(&data);
+            let (source, size, mut h) = source_for_transfer(root, rel)?;
             if same(self.known.get(rel), Some(&h)) {
                 return Ok(None);
             }
             if action != "add" {
                 m["action"] = json!("change")
             }
+            if size > FILE_CHUNK_BYTES as u64 {
+                m["_sourceRoot"] = json!(root);
+            } else {
+                let data = zeroize::Zeroizing::new(bytes(&source)?);
+                h = hash(&data);
+                m["contentBase64"] = json!(STANDARD.encode(data.as_slice()));
+            }
             m["hash"] = json!(h);
-            m["contentBase64"] = json!(STANDARD.encode(data.as_slice()));
             self.known.insert(rel.into(), h);
         } else {
             self.known.remove(rel);
@@ -762,6 +894,300 @@ impl Disk {
         self.save_baseline()?;
         Ok(None)
     }
+    pub fn apply_chunk(&mut self, m: &V) -> Result<ChunkOutcome> {
+        let root = self.root.clone().context("no folder")?;
+        let id = Uuid::parse_str(text(m, "transferId"))?.to_string();
+        match text(m, "phase") {
+            "begin" => {
+                let relative_path = text(m, "relativePath").to_owned();
+                let target_path = target(&root, &relative_path, false)?;
+                ensure!(!target_path.is_dir(), "cannot replace a directory");
+                let total_bytes = m["totalBytes"].as_u64().context("missing total bytes")?;
+                let total_chunks = m["totalChunks"].as_u64().context("missing total chunks")?;
+                let expected_hash = text(m, "sha256").to_owned();
+                let current_hash = if target_path.try_exists()? {
+                    Some(hash_path(&target_path)?)
+                } else {
+                    None
+                };
+                if same(current_hash.as_ref(), Some(&expected_hash)) {
+                    self.known
+                        .insert(relative_path.clone(), expected_hash.clone());
+                    self.synced
+                        .insert(relative_path.clone(), expected_hash.clone());
+                    self.save_baseline()?;
+                    return Ok(ChunkOutcome {
+                        acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":total_bytes,"complete":true}),
+                        sync_acknowledgement: Some(
+                            json!({"type":"SYNC_ACK","timestamp":now(),"syncId":text(m,"syncId"),"hash":expected_hash}),
+                        ),
+                        conflict: None,
+                        progress: transfer_progress(
+                            &id,
+                            &relative_path,
+                            "inbound",
+                            total_bytes,
+                            total_bytes,
+                        ),
+                    });
+                }
+                if !same(current_hash.as_ref(), self.synced.get(&relative_path)) {
+                    return Ok(ChunkOutcome {
+                        acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":0,"error":"conflict"}),
+                        sync_acknowledgement: None,
+                        conflict: Some(json!({
+                            "type":"SYNC_CONFLICT_EVENT",
+                            "timestamp":now(),
+                            "detectedAt":now(),
+                            "relativePath":relative_path,
+                            "originHost":text(m,"originHost"),
+                            "localHash":current_hash.unwrap_or_default(),
+                            "remoteHash":expected_hash
+                        })),
+                        progress: transfer_progress(&id, &relative_path, "inbound", 0, total_bytes),
+                    });
+                }
+                let pending = PendingTransfer {
+                    relative_path,
+                    action: text(m, "action").to_owned(),
+                    origin_host: text(m, "originHost").to_owned(),
+                    sync_id: text(m, "syncId").to_owned(),
+                    total_bytes,
+                    total_chunks,
+                    sha256: expected_hash,
+                    path: transfer_path(&root, &id)?,
+                };
+                let matches_existing = self.transfers.get(&id).is_some_and(|existing| {
+                    existing.relative_path == pending.relative_path
+                        && existing.action == pending.action
+                        && existing.total_bytes == pending.total_bytes
+                        && existing.total_chunks == pending.total_chunks
+                        && existing.sha256 == pending.sha256
+                        && existing.sync_id == pending.sync_id
+                        && existing.path == pending.path
+                });
+                if !matches_existing {
+                    ensure!(
+                        self.transfers.contains_key(&id)
+                            || self.transfers.len() < MAX_ACTIVE_CHUNK_TRANSFERS,
+                        "too many active file transfers"
+                    );
+                    if pending.path.exists() {
+                        let metadata = fs::symlink_metadata(&pending.path)?;
+                        ensure!(
+                            !link(&metadata) && metadata.is_file(),
+                            "invalid partial file"
+                        );
+                        fs::remove_file(&pending.path)?;
+                    }
+                    let file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&pending.path)?;
+                    file.sync_all()?;
+                    self.transfers.insert(id.clone(), pending.clone());
+                }
+                let current = self.transfers.get(&id).context("transfer state missing")?;
+                let metadata = fs::symlink_metadata(&current.path)?;
+                ensure!(
+                    !link(&metadata) && metadata.is_file(),
+                    "invalid partial file"
+                );
+                let next_offset = metadata.len();
+                ensure!(
+                    next_offset <= total_bytes
+                        && (next_offset == total_bytes
+                            || next_offset % FILE_CHUNK_BYTES as u64 == 0),
+                    "invalid partial offset"
+                );
+                Ok(ChunkOutcome {
+                    acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":next_offset}),
+                    sync_acknowledgement: None,
+                    conflict: None,
+                    progress: transfer_progress(
+                        &id,
+                        &current.relative_path,
+                        "inbound",
+                        next_offset,
+                        total_bytes,
+                    ),
+                })
+            }
+            "data" => {
+                let transfer = self.transfers.get(&id).context("unknown transfer")?.clone();
+                ensure!(
+                    m["totalChunks"].as_u64() == Some(transfer.total_chunks),
+                    "chunk count changed"
+                );
+                let index = m["chunkIndex"].as_u64().context("missing chunk index")?;
+                let offset = m["offset"].as_u64().context("missing chunk offset")?;
+                ensure!(
+                    offset == index * FILE_CHUNK_BYTES as u64
+                        && index < transfer.total_chunks
+                        && offset < transfer.total_bytes,
+                    "invalid chunk offset"
+                );
+                let encoded = text(m, "contentBase64");
+                let data = zeroize::Zeroizing::new(STANDARD.decode(encoded)?);
+                let expected_len =
+                    (transfer.total_bytes - offset).min(FILE_CHUNK_BYTES as u64) as usize;
+                ensure!(
+                    data.len() == expected_len && STANDARD.encode(data.as_slice()) == encoded,
+                    "invalid chunk payload"
+                );
+                validate_partial(&root, &transfer.path)?;
+                let mut file = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&transfer.path)?;
+                let current_len = file.metadata()?.len();
+                let next_offset = if offset < current_len {
+                    ensure!(
+                        offset + data.len() as u64 <= current_len,
+                        "partial chunk overlap"
+                    );
+                    file.seek(SeekFrom::Start(offset))?;
+                    let mut existing = vec![0; data.len()];
+                    file.read_exact(&mut existing)?;
+                    ensure!(existing == *data, "duplicate chunk differs");
+                    current_len
+                } else {
+                    ensure!(offset == current_len, "out-of-order chunk");
+                    file.seek(SeekFrom::End(0))?;
+                    file.write_all(&data)?;
+                    file.sync_all()?;
+                    current_len + data.len() as u64
+                };
+                Ok(ChunkOutcome {
+                    acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":next_offset}),
+                    sync_acknowledgement: None,
+                    conflict: None,
+                    progress: transfer_progress(
+                        &id,
+                        &transfer.relative_path,
+                        "inbound",
+                        next_offset,
+                        transfer.total_bytes,
+                    ),
+                })
+            }
+            "end" => {
+                let transfer = self.transfers.get(&id).context("unknown transfer")?.clone();
+                validate_partial(&root, &transfer.path)?;
+                ensure!(
+                    text(m, "sha256") == transfer.sha256
+                        && fs::metadata(&transfer.path)?.len() == transfer.total_bytes,
+                    "incomplete transfer"
+                );
+                let actual_hash = hash_path(&transfer.path)?;
+                if !crate::vault::equal(actual_hash.as_bytes(), transfer.sha256.as_bytes()) {
+                    self.transfers.remove(&id);
+                    fs::remove_file(&transfer.path)?;
+                    bail!("file transfer digest mismatch");
+                }
+                let target_path = target(&root, &transfer.relative_path, false)?;
+                ensure!(!target_path.is_dir(), "cannot replace a directory");
+                let current_hash = if target_path.try_exists()? {
+                    Some(hash_path(&target_path)?)
+                } else {
+                    None
+                };
+                let conflict = if !same(current_hash.as_ref(), Some(&transfer.sha256))
+                    && !same(
+                        current_hash.as_ref(),
+                        self.synced.get(&transfer.relative_path),
+                    ) {
+                    Some(json!({
+                        "type":"SYNC_CONFLICT_EVENT",
+                        "timestamp":now(),
+                        "detectedAt":now(),
+                        "relativePath":transfer.relative_path,
+                        "originHost":transfer.origin_host,
+                        "localHash":current_hash.as_deref().unwrap_or_default(),
+                        "remoteHash":transfer.sha256
+                    }))
+                } else {
+                    None
+                };
+                if conflict.is_none() && !same(current_hash.as_ref(), Some(&transfer.sha256)) {
+                    let parent = target_path.parent().context("parent")?;
+                    fs::create_dir_all(parent)?;
+                    target(&root, &transfer.relative_path, false)?;
+                    let mut staged = tempfile::Builder::new()
+                        .prefix(".ra-part-")
+                        .tempfile_in(parent)?;
+                    let mut partial = fs::File::open(&transfer.path)?;
+                    std::io::copy(&mut partial, &mut staged)?;
+                    staged.as_file().sync_all()?;
+                    let check = if target_path.try_exists()? {
+                        Some(hash_path(&target_path)?)
+                    } else {
+                        None
+                    };
+                    ensure!(
+                        same(check.as_ref(), current_hash.as_ref()),
+                        "file changed during transfer commit"
+                    );
+                    target(&root, &transfer.relative_path, false)?;
+                    if current_hash.is_some() {
+                        staged.persist(&target_path)?;
+                    } else {
+                        staged.persist_noclobber(&target_path)?;
+                    }
+                }
+                self.transfers.remove(&id);
+                fs::remove_file(&transfer.path)?;
+                let sync_acknowledgement = if conflict.is_none() {
+                    self.known
+                        .insert(transfer.relative_path.clone(), transfer.sha256.clone());
+                    self.synced
+                        .insert(transfer.relative_path.clone(), transfer.sha256.clone());
+                    self.save_baseline()?;
+                    self.suppressed
+                        .insert(transfer.relative_path.clone(), (Instant::now(), false));
+                    Some(
+                        json!({"type":"SYNC_ACK","timestamp":now(),"syncId":transfer.sync_id,"hash":transfer.sha256}),
+                    )
+                } else {
+                    None
+                };
+                Ok(ChunkOutcome {
+                    acknowledgement: if conflict.is_some() {
+                        json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":transfer.total_bytes,"error":"conflict"})
+                    } else {
+                        json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":transfer.total_bytes,"complete":true})
+                    },
+                    sync_acknowledgement,
+                    conflict,
+                    progress: transfer_progress(
+                        &id,
+                        &transfer.relative_path,
+                        "inbound",
+                        transfer.total_bytes,
+                        transfer.total_bytes,
+                    ),
+                })
+            }
+            _ => bail!("invalid transfer phase"),
+        }
+    }
+}
+fn transfer_progress(id: &str, path: &str, direction: &str, done: u64, total: u64) -> V {
+    let progress_percent = if total == 0 {
+        100.0
+    } else {
+        ((done as f64 / total as f64) * 100.0).round()
+    };
+    json!({
+        "type":"FILE_TRANSFER_PROGRESS",
+        "timestamp":now(),
+        "transferId":id,
+        "relativePath":path,
+        "direction":direction,
+        "bytesTransferred":done,
+        "totalBytes":total,
+        "progressPercent":progress_percent
+    })
 }
 pub type Change = (String, &'static str);
 pub struct Watch {

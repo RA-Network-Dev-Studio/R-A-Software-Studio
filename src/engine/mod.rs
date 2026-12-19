@@ -626,7 +626,13 @@ impl Hub {
             "SYNC_READY" if role == Role::Peer => self.resume(false).await?,
             "SYNC_ACK" if role == Role::Peer => {
                 if let Some((_, peer)) = &self.peer {
-                    block_in_place(|| self.disk.ack(text(peer, "id"), text(&v, "syncId")))?
+                    block_in_place(|| {
+                        self.disk.ack_with_hash(
+                            text(peer, "id"),
+                            text(&v, "syncId"),
+                            v["hash"].as_str(),
+                        )
+                    })?
                 }
             }
             "FILE_SYNC_EVENT" if role == Role::Peer => {
@@ -640,6 +646,18 @@ impl Hub {
                         )
                     }
                     self.activity(v, "inbound");
+                }
+            }
+            "FILE_CHUNK" if role == Role::Peer => {
+                let result = block_in_place(|| self.disk.apply_chunk(&v))?;
+                self.peer_send(result.acknowledgement);
+                self.publish(result.progress);
+                if let Some(conflict) = result.conflict {
+                    self.peer_send(conflict.clone());
+                    self.publish(conflict);
+                }
+                if let Some(acknowledgement) = result.sync_acknowledgement {
+                    self.peer_send(acknowledgement);
                 }
             }
             _ if role != Role::Ui => {}
@@ -708,6 +726,7 @@ impl Hub {
     fn activity(&self, mut v: V, direction: &str) {
         if let Some(obj) = v.as_object_mut() {
             obj.remove("contentBase64");
+            obj.remove("_sourceRoot");
             v["direction"] = json!(direction);
             self.publish(v)
         }

@@ -41,13 +41,13 @@ fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     d.queue.flush()?;
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
     assert_eq!(d.replay_event("peer", 0)?, Some(m));
-    d.ack("other", &id)?;
+    d.ack_with_hash("other", &id, None)?;
     d.set(Some(tmp.path().into()));
-    d.ack("peer", &id)?;
+    d.ack_with_hash("peer", &id, None)?;
     assert_eq!(d.replay("peer").count(), 0);
     d.set(Some(root));
     assert_eq!(d.replay("peer").count(), 1);
-    d.ack("peer", &id)?;
+    d.ack_with_hash("peer", &id, None)?;
     d.queue.flush()?;
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
     assert_eq!(d.replay("peer").count(), 0);
@@ -59,12 +59,17 @@ fn outbox_coalesces_repeated_changes_for_one_path() -> Result<()> {
     disk.bind("peer")?;
     let path = tmp.path().join("repo/large.bin");
     fs::write(&path, vec![b'a'; 1024 * 1024])?;
-    disk.local("large.bin", "add", "host")?;
+    let first = disk
+        .local("large.bin", "add", "host")?
+        .context("first event")?;
+    assert!(first.get("contentBase64").is_none());
+    assert!(first["_sourceRoot"].is_string());
     fs::write(&path, vec![b'b'; 1024 * 1024])?;
     disk.local("large.bin", "change", "host")?;
     assert_eq!(disk.replay("peer").count(), 1);
     let queued = disk.replay("peer").next().context("queued event")?;
     assert!(queued.get("contentBase64").is_none());
+    assert!(queued.get("_sourceRoot").is_none());
     Ok(())
 }
 #[test]
@@ -86,7 +91,7 @@ fn outbox_replay_reads_latest_file_contents() -> Result<()> {
         "replay did not read the latest file state"
     );
     let sync_id = text(&queued, "syncId").to_owned();
-    disk.ack("peer", &sync_id)?;
+    disk.ack_with_hash("peer", &sync_id, None)?;
     let (_remote_tmp, mut remote) = folder()?;
     fs::write(
         remote
@@ -114,7 +119,7 @@ fn outbox_replay_converts_a_deleted_file_to_unlink() -> Result<()> {
     let event = disk.replay_event("peer", 0)?.context("queued event")?;
     assert_eq!(event["action"], "unlink");
     assert!(event.get("contentBase64").is_none());
-    disk.ack("peer", text(&event, "syncId"))?;
+    disk.ack_with_hash("peer", text(&event, "syncId"), None)?;
     let (_remote_tmp, mut remote) = folder()?;
     fs::write(
         remote
@@ -577,7 +582,7 @@ async fn outbound_dial_reconnect_and_explicit_stop() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
-    timeout(ms(8000), async {
+    timeout(ms(30000), async {
         let (a, source) = folder()?;
         let (b, target) = folder()?;
         let (tx1, mut rx1) = mpsc::channel(32);
@@ -622,17 +627,32 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
         let path = a.path().join("repo/actual.txt");
         let dest = b.path().join("repo/actual.txt");
         let mut sent = false;
+        let mut saw_progress = false;
         let mut tick = tokio::time::interval(ms(40));
         loop {
             tokio::select! {
                 Some(e)=rx1.recv()=>left.handle(e).await?,
                 Some(e)=rx2.recv()=>right.handle(e).await?,
-                Ok(v)=messages_left.recv()=>if v["type"] == "LOCAL_PAIR_REQUEST" { left.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?; },
+                Ok(v)=messages_left.recv()=>{
+                    if v["type"] == "LOCAL_PAIR_REQUEST" {
+                        left.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?;
+                    }
+                    if v["type"] == "FILE_TRANSFER_PROGRESS" {
+                        saw_progress = true;
+                        assert!(v.get("contentBase64").is_none());
+                        assert!(v.get("_sourceRoot").is_none());
+                        assert!(v["progressPercent"].as_f64().is_some());
+                    }
+                    if v["type"] == "FILE_SYNC_EVENT" {
+                        assert!(v.get("contentBase64").is_none());
+                        assert!(v.get("_sourceRoot").is_none());
+                    }
+                },
                 Ok(v)=messages_right.recv()=>if v["type"] == "LOCAL_PAIR_REQUEST" { right.frame(Uuid::nil(),json!({"type":"LOCAL_PAIR_DECISION","request":v["request"],"approve":true})).await?; },
                 _=tick.tick()=>left.tick(),
             }
             if !sent && left.peer.is_some() && right.peer.is_some() {
-                fs::write(&path, "בדיקת קצה לקצה")?;
+                fs::write(&path, vec![b'x'; 15 * 1024 * 1024])?;
                 sent = true;
             }
             if sent && dest.exists() && left.disk.replay("other").count() == 0 {
@@ -640,11 +660,13 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
             }
         }
         assert_eq!(fs::read(&path)?, fs::read(&dest)?);
+        assert!(saw_progress, "UI did not receive transfer progress");
         assert!(left.peer.as_ref().is_some_and(|(_, peer)| {
             peer["fingerprint"]
                 .as_str()
                 .is_some_and(|fp| fp.len() == 64)
         }));
+        left.disk.queue.flush()?;
         left.disk.queue = Queue::load(a.path().join("queue"), None)?;
         assert_eq!(left.disk.replay("other").count(), 0);
         task.abort();

@@ -1,6 +1,8 @@
 use crate::storage::{Card, Snippet};
 use serde_json::{Value as V, json};
 use std::time::Instant;
+pub const FILE_CHUNK_BYTES: usize = 256 * 1024;
+const MAX_FILE_BYTES: u64 = 15 * 1024 * 1024;
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -9,6 +11,12 @@ pub fn msg(kind: &str) -> V {
 }
 pub fn text<'a>(v: &'a V, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
+}
+fn valid_transfer_id(v: &V) -> bool {
+    uuid::Uuid::parse_str(text(v, "transferId")).is_ok()
+}
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 pub fn valid(v: &V) -> bool {
     if !v["timestamp"].is_number() {
@@ -84,7 +92,56 @@ pub fn valid(v: &V) -> bool {
                         && uuid::Uuid::parse_str(text(v, "cameraId")).is_ok()
                 })
         }
-        "SYNC_ACK" => s("syncId", 128),
+        "SYNC_ACK" => {
+            s("syncId", 128) && v.get("hash").is_none_or(|_| valid_sha256(text(v, "hash")))
+        }
+        "FILE_CHUNK" => {
+            let transfer = valid_transfer_id(v);
+            match text(v, "phase") {
+                "begin" => {
+                    let total_bytes = v["totalBytes"].as_u64().unwrap_or(0);
+                    let total_chunks = v["totalChunks"].as_u64().unwrap_or(0);
+                    transfer
+                        && matches!(text(v, "action"), "add" | "change")
+                        && s("relativePath", 4096)
+                        && s("originHost", 255)
+                        && s("syncId", 128)
+                        && total_bytes <= MAX_FILE_BYTES
+                        && total_chunks == total_bytes.div_ceil(FILE_CHUNK_BYTES as u64)
+                        && valid_sha256(text(v, "sha256"))
+                }
+                "data" => {
+                    transfer
+                        && v["chunkIndex"].as_u64().is_some()
+                        && v["totalChunks"].as_u64().is_some_and(|count| count > 0)
+                        && v["offset"]
+                            .as_u64()
+                            .is_some_and(|offset| offset < MAX_FILE_BYTES)
+                        && s("contentBase64", 350000)
+                        && !text(v, "contentBase64").is_empty()
+                }
+                "end" => transfer && valid_sha256(text(v, "sha256")),
+                _ => false,
+            }
+        }
+        "FILE_CHUNK_ACK" => {
+            valid_transfer_id(v)
+                && v["nextOffset"]
+                    .as_u64()
+                    .is_some_and(|offset| offset <= MAX_FILE_BYTES)
+                && opt("error", 64)
+                && v.get("complete").is_none_or(|value| value.is_boolean())
+        }
+        "FILE_TRANSFER_PROGRESS" => {
+            valid_transfer_id(v)
+                && s("relativePath", 4096)
+                && matches!(text(v, "direction"), "inbound" | "outbound")
+                && v["bytesTransferred"].as_u64().is_some()
+                && v["totalBytes"].as_u64().is_some()
+                && v["progressPercent"]
+                    .as_f64()
+                    .is_some_and(|value| (0.0..=100.0).contains(&value))
+        }
         "SYNC_CONFLICT_EVENT" => {
             s("relativePath", 4096)
                 && s("originHost", 255)
@@ -100,10 +157,7 @@ pub fn valid(v: &V) -> bool {
                 && s("originHost", 255)
                 && opt("syncId", 128)
                 && opt("contentBase64", 20971520)
-                && v.get("hash").is_none_or(|_| {
-                    let h = text(v, "hash");
-                    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
-                })
+                && v.get("hash").is_none_or(|_| valid_sha256(text(v, "hash")))
         }
         _ => false,
     }
