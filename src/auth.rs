@@ -132,6 +132,34 @@ fn derive(kdf: &Value, password: &str) -> Result<Key> {
     }
     Ok(key)
 }
+fn canonical_v3_aad(username: &str, kdf: &Value) -> Result<Vec<u8>> {
+    ensure!(kdf["algorithm"] == "Argon2id", INVALID);
+    let mut aad = V3.as_bytes().to_vec();
+    let username_len = u32::try_from(username.len())?;
+    aad.extend_from_slice(&username_len.to_be_bytes());
+    aad.extend_from_slice(username.as_bytes());
+    aad.extend_from_slice(b"Argon2id");
+    for name in ["memoryKiB", "iterations", "parallelism", "version"] {
+        let value = u32::try_from(kdf[name].as_u64().context("KDF parameter")?)?;
+        aad.extend_from_slice(&value.to_be_bytes());
+    }
+    let salt = hex::decode(kdf["saltHex"].as_str().context("KDF salt")?)?;
+    ensure!(salt.len() == 32, INVALID);
+    aad.extend_from_slice(&salt);
+    Ok(aad)
+}
+fn historical_v3_aad(username: &str, kdf: &Value) -> Result<Vec<u8>> {
+    let ordered_kdf = format!(
+        "{{\"algorithm\":{},\"version\":{},\"memoryKiB\":{},\"iterations\":{},\"parallelism\":{},\"saltHex\":{}}}",
+        serde_json::to_string(&kdf["algorithm"])?,
+        serde_json::to_string(&kdf["version"])?,
+        serde_json::to_string(&kdf["memoryKiB"])?,
+        serde_json::to_string(&kdf["iterations"])?,
+        serde_json::to_string(&kdf["parallelism"])?,
+        serde_json::to_string(&kdf["saltHex"])?
+    );
+    Ok(format!("{V3}:{username}:{ordered_kdf}").into_bytes())
+}
 fn fresh(password: &str) -> Result<(Key, Value)> {
     ensure!(
         (12..=1024).contains(&password.encode_utf16().count()),
@@ -160,24 +188,44 @@ impl Envelope {
         Ok(v)
     }
     fn decrypt(self, key: Key) -> Result<Session> {
-        let aad = if self.format == V3 {
-            format!("{V3}:{}:{}", self.username, self.kdf)
-        } else if self.format == V2 {
-            format!("{V2}:{}", self.username)
-        } else {
-            String::new()
-        };
-        let mut plain = Zeroizing::new(hex::decode(self.ciphertext_hex)?);
+        let iv = hex::decode(&self.iv_hex)?;
+        let tag = hex::decode(&self.auth_tag_hex)?;
+        let ciphertext = hex::decode(&self.ciphertext_hex)?;
         let cipher =
             Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| anyhow::anyhow!("invalid key"))?;
-        cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&hex::decode(self.iv_hex)?),
-                aad.as_bytes(),
-                plain.as_mut_slice(),
-                Tag::from_slice(&hex::decode(self.auth_tag_hex)?),
-            )
-            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let decrypt = |aad: &[u8]| -> Result<Zeroizing<Vec<u8>>> {
+            let mut plain = Zeroizing::new(ciphertext.clone());
+            cipher
+                .decrypt_in_place_detached(
+                    Nonce::from_slice(&iv),
+                    aad,
+                    plain.as_mut_slice(),
+                    Tag::from_slice(&tag),
+                )
+                .map_err(|_| anyhow::anyhow!(INVALID))?;
+            Ok(plain)
+        };
+        let (plain, needs_canonical_reseal) = if self.format == V3 {
+            let canonical = canonical_v3_aad(&self.username, &self.kdf)?;
+            match decrypt(&canonical) {
+                Ok(plain) => (plain, false),
+                Err(_) => {
+                    let historical = historical_v3_aad(&self.username, &self.kdf)?;
+                    let current = format!("{V3}:{}:{}", self.username, self.kdf);
+                    (
+                        decrypt(&historical).or_else(|_| decrypt(current.as_bytes()))?,
+                        true,
+                    )
+                }
+            }
+        } else {
+            let aad = if self.format == V2 {
+                format!("{V2}:{}", self.username)
+            } else {
+                String::new()
+            };
+            (decrypt(aad.as_bytes())?, true)
+        };
         let identity: Identity = serde_json::from_slice(&plain)?;
         ensure!(
             identity.username == self.username
@@ -192,6 +240,7 @@ impl Envelope {
             identity,
             key,
             kdf: self.kdf,
+            needs_canonical_reseal,
         })
     }
     fn unlock(self, password: &str) -> Result<Session> {
@@ -203,6 +252,7 @@ pub struct Session {
     pub identity: Identity,
     key: Key,
     kdf: Value,
+    needs_canonical_reseal: bool,
 }
 impl Session {
     pub fn peer_key(&self) -> Result<Key> {
@@ -228,14 +278,14 @@ impl Session {
             V2
         };
         let aad = if version == V3 {
-            format!("{V3}:{}:{}", self.identity.username, self.kdf)
+            canonical_v3_aad(&self.identity.username, &self.kdf)?
         } else {
-            format!("{V2}:{}", self.identity.username)
+            format!("{V2}:{}", self.identity.username).into_bytes()
         };
         let cipher = Aes256Gcm::new_from_slice(self.key.as_ref())
             .map_err(|_| anyhow::anyhow!("invalid key"))?;
         let tag = cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&iv), aad.as_bytes(), data.as_mut_slice())
+            .encrypt_in_place_detached(Nonce::from_slice(&iv), &aad, data.as_mut_slice())
             .map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(data.len() <= 10 * 1024 * 1024, INVALID);
         Ok(serde_json::to_vec_pretty(&Envelope {
@@ -484,7 +534,7 @@ impl Auth {
         );
         let path = self.profile();
         let mut write = false;
-        let s = match action {
+        let mut s = match action {
             Action::Register(name) => {
                 ensure!(!path.try_exists()?, "כבר קיים פרופיל");
                 let username = user(&name)?;
@@ -493,6 +543,7 @@ impl Auth {
                 Session {
                     key,
                     kdf,
+                    needs_canonical_reseal: false,
                     identity: Identity {
                         username,
                         created_at: now(),
@@ -510,6 +561,8 @@ impl Auth {
                     Ok(mut s) => {
                         if s.kdf["algorithm"] != "Argon2id" {
                             (s.key, s.kdf) = fresh_key(password)?;
+                            write = true;
+                        } else if s.needs_canonical_reseal {
                             write = true;
                         }
                         s
@@ -533,6 +586,7 @@ impl Auth {
                 Session {
                     key,
                     kdf,
+                    needs_canonical_reseal: false,
                     identity: old.identity,
                 }
             }
@@ -595,6 +649,7 @@ impl Auth {
             if s.data_key().is_some() {
                 self.forget()?;
             }
+            s.needs_canonical_reseal = false;
             atomic(&path, &s.seal()?)?;
         }
         self.username = Some(s.identity.username.clone());
@@ -614,6 +669,108 @@ impl Auth {
 #[cfg(test)]
 mod password_vault_tests {
     use super::*;
+
+    #[test]
+    fn legacy_v3_aad_changes_with_kdf_json_key_order() -> Result<()> {
+        let username = "Fixture";
+        let first: Value = serde_json::from_str(
+            r#"{"algorithm":"Argon2id","version":19,"memoryKiB":65536,"iterations":3,"parallelism":1,"saltHex":"0101010101010101010101010101010101010101010101010101010101010101"}"#,
+        )?;
+        let reordered: Value = serde_json::from_str(
+            r#"{"saltHex":"0101010101010101010101010101010101010101010101010101010101010101","parallelism":1,"iterations":3,"memoryKiB":65536,"version":19,"algorithm":"Argon2id"}"#,
+        )?;
+        assert_eq!(first, reordered);
+        assert_ne!(
+            format!("{V3}:{username}:{first}"),
+            format!("{V3}:{username}:{reordered}")
+        );
+        Ok(())
+    }
+
+    fn reorder_kdf(profile: &mut Value) -> Result<()> {
+        let kdf = profile["kdf"].clone();
+        let mut reordered = serde_json::Map::new();
+        for name in [
+            "saltHex",
+            "parallelism",
+            "iterations",
+            "memoryKiB",
+            "version",
+            "algorithm",
+        ] {
+            reordered.insert(name.to_owned(), kdf.get(name).context("KDF field")?.clone());
+        }
+        profile["kdf"] = Value::Object(reordered);
+        Ok(())
+    }
+
+    fn legacy_v3_profile(session: &Session) -> Result<Vec<u8>> {
+        let iv = random::<12>()?;
+        let mut data = Zeroizing::new(serde_json::to_vec(&session.identity)?);
+        let aad = format!("{V3}:{}:{}", session.identity.username, session.kdf);
+        let cipher = Aes256Gcm::new_from_slice(session.key.as_ref())
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&iv), aad.as_bytes(), data.as_mut_slice())
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        Ok(serde_json::to_vec(&Envelope {
+            format: V3.into(),
+            username: session.identity.username.clone(),
+            kdf: session.kdf.clone(),
+            cipher: "AES-256-GCM".into(),
+            iv_hex: hex::encode(iv),
+            auth_tag_hex: hex::encode(tag),
+            ciphertext_hex: hex::encode(&*data),
+            updated_at: now(),
+        })?)
+    }
+
+    #[test]
+    fn canonical_v3_profiles_ignore_kdf_json_key_order() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut auth = Auth::open(tmp.path())?;
+        let password = "fixture-canonical-password";
+        auth.run(Action::Register("Fixture".into()), password)?;
+        let mut envelope: Value = serde_json::from_slice(&fs::read(auth.profile())?)?;
+        reorder_kdf(&mut envelope)?;
+        atomic(&auth.profile(), &serde_json::to_vec(&envelope)?)?;
+        auth.lock()?;
+        auth.run(Action::Login, password)?;
+        assert_eq!(
+            auth.session.as_ref().context("session")?.identity.username,
+            "Fixture"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_v3_profiles_migrate_to_canonical_aad() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut auth = Auth::open(tmp.path())?;
+        let password = "fixture-legacy-password";
+        auth.run(Action::Register("Fixture".into()), password)?;
+        let bytes = legacy_v3_profile(auth.session.as_ref().context("session")?)?;
+        let mut envelope: Value = serde_json::from_slice(&bytes)?;
+        reorder_kdf(&mut envelope)?;
+        atomic(&auth.profile(), &serde_json::to_vec(&envelope)?)?;
+        auth.lock()?;
+
+        auth.run(Action::Login, password)?;
+        assert_eq!(
+            auth.session.as_ref().context("session")?.identity.username,
+            "Fixture"
+        );
+        let mut migrated: Value = serde_json::from_slice(&fs::read(auth.profile())?)?;
+        reorder_kdf(&mut migrated)?;
+        atomic(&auth.profile(), &serde_json::to_vec(&migrated)?)?;
+        auth.lock()?;
+        auth.run(Action::Login, password)?;
+        assert_eq!(
+            auth.session.as_ref().context("session")?.identity.username,
+            "Fixture"
+        );
+        Ok(())
+    }
 
     #[test]
     fn workspace_key_survives_password_change_and_is_unavailable_while_locked() -> Result<()> {
