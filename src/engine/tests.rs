@@ -1,5 +1,7 @@
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use sha2::{Digest, Sha256};
 use std::fs;
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -8,9 +10,62 @@ fn folder() -> Result<(tempfile::TempDir, Disk)> {
     let root = tmp.path().join("repo");
     fs::create_dir(&root)?;
     let mut d = Disk::default();
-    d.set(Some(root));
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
+    d.set(Some(root))?;
     Ok((tmp, d))
+}
+fn incoming_file(relative_path: &str, content: &[u8], sync_id: &str) -> V {
+    json!({
+        "type":"FILE_SYNC_EVENT",
+        "timestamp":now(),
+        "syncId":sync_id,
+        "action":"add",
+        "relativePath":relative_path,
+        "originHost":"remote-peer",
+        "hash":hex::encode(Sha256::digest(content)),
+        "contentBase64":STANDARD.encode(content)
+    })
+}
+#[test]
+fn sensitive_remote_file_is_quarantined_until_approved() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    let root = disk.root.clone().context("workspace root")?;
+    let content = br#"{"version":"2","tasks":[]}"#;
+    let event = incoming_file(".vscode/tasks.json", content, "sensitive-task-file");
+    let approval = disk.apply(&event)?.context("approval event")?;
+    assert_eq!(text(&approval, "type"), "PENDING_FILE_APPROVAL");
+    assert!(!root.join(".vscode/tasks.json").exists());
+    assert!(!root.join(".studio-snapshots").exists());
+    assert!(tmp.path().join(".ra-studio-quarantine").is_dir());
+    assert_eq!(disk.pending_approvals().len(), 1);
+    disk.approve_pending(text(&approval, "id"))?;
+    assert_eq!(fs::read(root.join(".vscode/tasks.json"))?, content);
+    assert!(disk.pending_approvals().is_empty());
+    Ok(())
+}
+#[test]
+fn receive_only_is_workspace_scoped_and_holds_incoming_files() -> Result<()> {
+    let (_tmp, mut disk) = folder()?;
+    let root = disk.root.clone().context("workspace root")?;
+    disk.set_receive_only(true)?;
+    assert!(disk.receive_only());
+    fs::write(root.join("local.txt"), "local-only")?;
+    assert!(disk.local("local.txt", "add", "local-host")?.is_none());
+    let event = incoming_file("incoming.txt", b"remote", "receive-only-file");
+    let approval = disk.apply(&event)?.context("approval event")?;
+    assert!(!root.join("incoming.txt").exists());
+    let mut reopened = Disk::default();
+    reopened.queue = Queue::load(_tmp.path().join("queue"), None)?;
+    reopened.set(Some(root.clone()))?;
+    assert!(reopened.receive_only());
+    assert_eq!(reopened.pending_approvals().len(), 1);
+    reopened.approve_pending(text(&approval, "id"))?;
+    assert_eq!(fs::read(root.join("incoming.txt"))?, b"remote");
+    let second_root = _tmp.path().join("other-workspace");
+    fs::create_dir(&second_root)?;
+    reopened.set(Some(second_root))?;
+    assert!(!reopened.receive_only());
+    Ok(())
 }
 #[tokio::test]
 async fn join_failure_does_not_expose_panic_payload() {
@@ -42,10 +97,10 @@ fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
     assert_eq!(d.replay_event("peer", 0)?, Some(m));
     d.ack_with_hash("other", &id, None)?;
-    d.set(Some(tmp.path().into()));
+    d.set(Some(tmp.path().into()))?;
     d.ack_with_hash("peer", &id, None)?;
     assert_eq!(d.replay("peer").count(), 0);
-    d.set(Some(root));
+    d.set(Some(root))?;
     assert_eq!(d.replay("peer").count(), 1);
     d.ack_with_hash("peer", &id, None)?;
     d.queue.flush()?;
@@ -179,7 +234,7 @@ fn outbox_persistence_is_debounced() -> Result<()> {
     let restored = Queue::load(outbox, None)?;
     let mut reopened = Disk::default();
     reopened.queue = restored;
-    reopened.set(Some(tmp.path().join("repo")));
+    reopened.set(Some(tmp.path().join("repo")))?;
     assert_eq!(reopened.replay("peer").count(), 1);
     Ok(())
 }
@@ -854,7 +909,7 @@ fn immediate_edit_after_remote_write_and_baseline_after_reopen() -> Result<()> {
     fs::write(&destination, "remote")?;
     let mut reopened = Disk::default();
     reopened.queue = Queue::load(receiver.path().join("queue"), None)?;
-    reopened.set(Some(root.clone()));
+    reopened.set(Some(root.clone()))?;
     reopened.bind("second-peer")?;
     assert!(
         reopened

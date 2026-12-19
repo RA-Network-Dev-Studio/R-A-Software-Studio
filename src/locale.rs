@@ -28,6 +28,33 @@ pub fn light() -> bool {
 pub fn english() -> bool {
     EN.get()
 }
+pub fn message(key: &'static str) -> &'static str {
+    match (english(), key) {
+        (true, "sync.receive_only") => "Receive only",
+        (false, "sync.receive_only") => "קבלה בלבד",
+        (true, "sync.receive_only_active") => "Receive-only mode is active",
+        (false, "sync.receive_only_active") => "מצב קבלה בלבד פעיל",
+        (true, "sync.two_way_active") => "Two-way sync is active",
+        (false, "sync.two_way_active") => "הסנכרון הדו־כיווני פעיל",
+        (true, "sync.approval_notice") => "Changes from peers wait for your approval",
+        (false, "sync.approval_notice") => "שינויים מעמיתים ממתינים לאישורך",
+        (true, "sync.pending_approvals") => "Incoming changes awaiting approval",
+        (false, "sync.pending_approvals") => "שינויים נכנסים ממתינים לאישור",
+        (true, "sync.approve") => "Approve",
+        (false, "sync.approve") => "אישור",
+        (true, "sync.reject") => "Reject",
+        (false, "sync.reject") => "דחייה",
+        (true, "sync.update") => "Update",
+        (false, "sync.update") => "עדכון",
+        (true, "sync.remove") => "Remove",
+        (false, "sync.remove") => "מחיקה",
+        (true, "sync.create_directory") => "Create directory",
+        (false, "sync.create_directory") => "יצירת תיקייה",
+        (true, "sync.remove_directory") => "Remove directory",
+        (false, "sync.remove_directory") => "מחיקת תיקייה",
+        _ => key,
+    }
+}
 pub fn color(token: u32) -> u32 {
     if !LIGHT.get() {
         return token;

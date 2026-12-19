@@ -636,25 +636,50 @@ impl Hub {
                 }
             }
             "FILE_SYNC_EVENT" if role == Role::Peer => {
-                if let Some(conflict) = block_in_place(|| self.disk.apply(&v))? {
-                    self.peer_send(conflict.clone());
-                    self.publish(conflict)
-                } else {
-                    if !text(&v, "syncId").is_empty() {
-                        self.peer_send(
-                            json!({"type":"SYNC_ACK","syncId":v["syncId"],"timestamp":now()}),
-                        )
+                match block_in_place(|| self.disk.apply(&v)) {
+                    Ok(Some(event)) if event["type"] == "SYNC_CONFLICT_EVENT" => {
+                        self.peer_send(event.clone());
+                        self.publish(event)
                     }
-                    self.activity(v, "inbound");
+                    Ok(Some(event)) if event["type"] == "PENDING_FILE_APPROVAL" => {
+                        if !text(&v, "syncId").is_empty() {
+                            self.peer_send(
+                                json!({"type":"SYNC_ACK","syncId":v["syncId"],"timestamp":now()}),
+                            )
+                        }
+                        self.publish(event)
+                    }
+                    Ok(Some(event)) => self.publish(error(format!(
+                        "Unexpected file synchronization result: {}",
+                        text(&event, "type")
+                    ))),
+                    Ok(None) => {
+                        if !text(&v, "syncId").is_empty() {
+                            self.peer_send(
+                                json!({"type":"SYNC_ACK","syncId":v["syncId"],"timestamp":now()}),
+                            )
+                        }
+                        self.activity(v, "inbound");
+                    }
+                    Err(failure) => self.publish(error(failure)),
                 }
             }
             "FILE_CHUNK" if role == Role::Peer => {
-                let result = block_in_place(|| self.disk.apply_chunk(&v))?;
+                let result = match block_in_place(|| self.disk.apply_chunk(&v)) {
+                    Ok(result) => result,
+                    Err(failure) => {
+                        self.publish(error(failure));
+                        return Ok(());
+                    }
+                };
                 self.peer_send(result.acknowledgement);
                 self.publish(result.progress);
                 if let Some(conflict) = result.conflict {
                     self.peer_send(conflict.clone());
                     self.publish(conflict);
+                }
+                if let Some(approval) = result.approval {
+                    self.publish(approval);
                 }
                 if let Some(acknowledgement) = result.sync_acknowledgement {
                     self.peer_send(acknowledgement);
@@ -692,13 +717,65 @@ impl Hub {
             "WATCH_FOLDER" | "UNWATCH_FOLDER" => {
                 let path = (kind == "WATCH_FOLDER").then(|| PathBuf::from(text(&v, "folderPath")));
                 if let Err(e) = block_in_place(|| self.main.select(path, false)) {
+                    let cleanup = block_in_place(|| self.main.select(None, false));
+                    if let Err(cleanup_error) = cleanup {
+                        self.publish(error(format!(
+                            "watch setup failed: {e}; watcher reset failed: {cleanup_error}"
+                        )));
+                    }
+                    if let Err(reset_error) = block_in_place(|| self.disk.set(None)) {
+                        self.publish(error(format!(
+                            "watch setup failed: {e}; disk reset failed: {reset_error}"
+                        )));
+                    }
                     self.publish(json!({"type":"WATCH_STATUS","active":false,"folderPath":null,"error":e.to_string(),"timestamp":now()}));
                     return Ok(());
                 }
-                self.disk
-                    .set(self.main.watch.as_ref().map(|w| w.root.clone()));
-                self.publish(json!({"type":"WATCH_STATUS","active":self.disk.root.is_some(),"folderPath":self.disk.root,"timestamp":now()}));
+                if let Err(e) = block_in_place(|| {
+                    self.disk
+                        .set(self.main.watch.as_ref().map(|w| w.root.clone()))
+                }) {
+                    let cleanup = block_in_place(|| self.main.select(None, false));
+                    if let Err(cleanup_error) = cleanup {
+                        self.publish(error(format!(
+                            "watch state load failed: {e}; watcher reset failed: {cleanup_error}"
+                        )));
+                    }
+                    if let Err(reset_error) = block_in_place(|| self.disk.set(None)) {
+                        self.publish(error(format!(
+                            "watch state load failed: {e}; disk reset failed: {reset_error}"
+                        )));
+                    }
+                    self.publish(json!({"type":"WATCH_STATUS","active":false,"folderPath":null,"error":e.to_string(),"timestamp":now()}));
+                    return Ok(());
+                }
+                self.publish(json!({"type":"WATCH_STATUS","active":self.disk.root.is_some(),"folderPath":self.disk.root,"receiveOnly":self.disk.receive_only(),"timestamp":now()}));
+                self.publish(json!({"type":"PENDING_FILE_APPROVAL_LIST","items":self.disk.pending_approvals(),"timestamp":now()}));
                 self.resume(true).await?;
+            }
+            "SET_RECEIVE_ONLY" => {
+                match block_in_place(|| self.disk.set_receive_only(v["enabled"] == true)) {
+                    Ok(()) => self.publish(json!({"type":"RECEIVE_ONLY_STATUS","enabled":self.disk.receive_only(),"timestamp":now()})),
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "APPROVE_PENDING_FILE" => {
+                let id = text(&v, "id");
+                match block_in_place(|| self.disk.approve_pending(id)) {
+                    Ok(()) => self.publish(
+                        json!({"type":"PENDING_FILE_APPROVAL_REMOVED","id":id,"timestamp":now()}),
+                    ),
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "REJECT_PENDING_FILE" => {
+                let id = text(&v, "id");
+                match block_in_place(|| self.disk.reject_pending(id)) {
+                    Ok(()) => self.publish(
+                        json!({"type":"PENDING_FILE_APPROVAL_REMOVED","id":id,"timestamp":now()}),
+                    ),
+                    Err(failure) => self.publish(error(failure)),
+                }
             }
             "SNAPSHOT_CREATE" => {
                 let root = self.disk.root.clone();

@@ -990,7 +990,7 @@ mod chunk_tests {
         let root = temp.path().join("repo");
         fs::create_dir(&root)?;
         let mut disk = Disk::default();
-        disk.set(Some(root));
+        disk.set(Some(root))?;
         Ok(disk)
     }
 

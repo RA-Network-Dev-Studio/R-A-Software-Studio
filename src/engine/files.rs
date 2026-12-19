@@ -14,10 +14,12 @@ use std::{
 use uuid::Uuid;
 const MAX: u64 = 15 * 1024 * 1024;
 const MAX_ACTIVE_CHUNK_TRANSFERS: usize = 4;
+const MAX_PENDING_QUARANTINE_BYTES: u64 = 256 << 20;
 const OUTBOX_DEBOUNCE: Duration = Duration::from_millis(350);
 const OUTBOX_COMPACT_BYTES: u64 = 1 << 20;
 const OUTBOX_MAX_JOURNAL_BYTES: u64 = 64 << 20;
 const OUTBOX_MAX_RECORD_BYTES: usize = 1 << 20;
+const MAX_PENDING_APPROVALS: usize = 100;
 fn ignored(name: &str, core: bool) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(name.as_str(), ".git" | "node_modules" | "dist" | ".next")
@@ -33,6 +35,32 @@ fn ignored(name: &str, core: bool) -> bool {
             ) || name.starts_with(".ra-part-")
                 || name.starts_with(".ra-studio-sync-outbox-")
         }
+}
+fn sensitive_path(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    if path == ".github/workflows" || path.starts_with(".github/workflows/") {
+        return true;
+    }
+    let mut previous = "";
+    for component in path.split('/') {
+        if matches!(component, "package.json" | "build.rs") {
+            return true;
+        }
+        if previous == ".vscode" && component == "tasks.json" {
+            return true;
+        }
+        if previous == ".cargo" && component == "config.toml" {
+            return true;
+        }
+        if matches!(
+            component.rsplit_once('.').map(|(_, extension)| extension),
+            Some("ps1" | "bat" | "cmd" | "lnk" | "exe")
+        ) {
+            return true;
+        }
+        previous = component;
+    }
+    false
 }
 fn link(md: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -111,6 +139,9 @@ fn same(a: Option<&String>, b: Option<&String>) -> bool {
 fn hash(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
 fn hash_path(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let before = file.metadata()?;
@@ -154,23 +185,95 @@ pub(super) fn source_for_transfer(
     );
     Ok((path, after.len(), sha256))
 }
-fn transfer_path(root: &Path, id: &str) -> Result<PathBuf> {
-    let id = Uuid::parse_str(id)?.to_string();
+fn snapshots_dir(root: &Path, create: bool) -> Result<Option<PathBuf>> {
     let root = root.canonicalize()?;
     let snapshots = root.join(".studio-snapshots");
     if !snapshots.exists() {
+        if !create {
+            return Ok(None);
+        }
         fs::create_dir(&snapshots)?;
     }
     let metadata = fs::symlink_metadata(&snapshots)?;
     ensure!(
         !link(&metadata) && metadata.is_dir(),
-        "invalid transfer directory"
+        "invalid workspace state directory"
     );
     let snapshots = snapshots.canonicalize()?;
     ensure!(
         snapshots.starts_with(&root),
-        "transfer directory outside root"
+        "workspace state directory outside root"
     );
+    Ok(Some(snapshots))
+}
+fn quarantine_dir(root: &Path, queue_path: Option<&Path>, create: bool) -> Result<Option<PathBuf>> {
+    let Some(queue_path) = queue_path else {
+        ensure!(!create, "outbox path unavailable for quarantine");
+        return Ok(None);
+    };
+    let workspace = root.canonicalize()?;
+    let queue_parent = queue_path
+        .parent()
+        .context("outbox directory")?
+        .canonicalize()?;
+    ensure!(queue_parent.is_dir(), "invalid outbox directory");
+    let external_parent = if queue_parent.starts_with(&workspace) {
+        workspace
+            .parent()
+            .context("workspace parent unavailable for quarantine")?
+            .canonicalize()?
+    } else {
+        queue_parent
+    };
+    ensure!(
+        !external_parent.starts_with(&workspace),
+        "quarantine must be outside the workspace"
+    );
+    let base = external_parent.join(".ra-studio-quarantine");
+    if !base.exists() {
+        if !create {
+            return Ok(None);
+        }
+        fs::create_dir(&base)?;
+    }
+    let metadata = fs::symlink_metadata(&base)?;
+    ensure!(
+        !link(&metadata) && metadata.is_dir(),
+        "invalid quarantine directory"
+    );
+    let base = base.canonicalize()?;
+    let workspace_id = hex::encode(Sha256::digest(workspace.to_string_lossy().as_bytes()));
+    let directory = base.join(workspace_id);
+    if !directory.exists() {
+        if !create {
+            return Ok(None);
+        }
+        fs::create_dir(&directory)?;
+    }
+    let metadata = fs::symlink_metadata(&directory)?;
+    ensure!(
+        !link(&metadata) && metadata.is_dir(),
+        "invalid quarantine directory"
+    );
+    let directory = directory.canonicalize()?;
+    ensure!(
+        !directory.starts_with(&workspace),
+        "quarantine directory inside workspace"
+    );
+    Ok(Some(directory))
+}
+fn approval_paths(root: &Path, queue_path: Option<&Path>, id: &str) -> Result<(PathBuf, PathBuf)> {
+    let id = Uuid::parse_str(id)?.to_string();
+    let quarantine = quarantine_dir(root, queue_path, true)?.context("quarantine directory")?;
+    Ok((
+        quarantine.join(format!("{id}.json")),
+        quarantine.join(format!("{id}.bin")),
+    ))
+}
+fn transfer_path(root: &Path, id: &str) -> Result<PathBuf> {
+    let id = Uuid::parse_str(id)?.to_string();
+    let root = root.canonicalize()?;
+    let snapshots = snapshots_dir(&root, true)?.context("workspace state directory")?;
     let transfers = snapshots.join(".transfers");
     if !transfers.exists() {
         fs::create_dir(&transfers)?;
@@ -209,11 +312,183 @@ struct PendingTransfer {
     total_chunks: u64,
     sha256: String,
     path: PathBuf,
+    requires_approval: bool,
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingApproval {
+    id: String,
+    relative_path: String,
+    action: String,
+    origin_host: String,
+    sync_id: String,
+    sha256: Option<String>,
+    expected_local_hash: Option<String>,
+    expected_exists: bool,
+    size_bytes: u64,
+    created_at: i64,
+}
+enum QuarantinedPayload<'a> {
+    Bytes(&'a [u8]),
+    Existing(&'a Path),
+}
+struct ApprovalRequest<'a> {
+    relative_path: &'a str,
+    action: &'a str,
+    origin_host: &'a str,
+    sync_id: &'a str,
+    sha256: Option<String>,
+    expected_local_hash: Option<String>,
+    expected_exists: bool,
+}
+fn read_receive_only(root: &Path) -> Result<bool> {
+    let Some(snapshots) = snapshots_dir(root, false)? else {
+        return Ok(false);
+    };
+    let marker = snapshots.join(".receive-only");
+    let metadata = match fs::symlink_metadata(&marker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        !link(&metadata) && metadata.is_file() && metadata.len() <= 1,
+        "invalid receive-only setting"
+    );
+    let mut value = Vec::new();
+    fs::File::open(&marker)?.take(2).read_to_end(&mut value)?;
+    ensure!(value.len() <= 1, "invalid receive-only setting");
+    match value.as_slice() {
+        b"1" => Ok(true),
+        b"0" => Ok(false),
+        _ => bail!("invalid receive-only setting"),
+    }
+}
+fn write_receive_only(root: &Path, enabled: bool) -> Result<()> {
+    let snapshots = snapshots_dir(root, true)?.context("workspace state directory")?;
+    let marker = snapshots.join(".receive-only");
+    if !enabled {
+        match fs::symlink_metadata(&marker) {
+            Ok(metadata) => {
+                ensure!(
+                    !link(&metadata) && metadata.is_file(),
+                    "invalid receive-only setting"
+                );
+                fs::remove_file(marker)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        return Ok(());
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&marker) {
+        ensure!(
+            !link(&metadata) && metadata.is_file(),
+            "invalid receive-only setting"
+        );
+    }
+    fs::write(marker, b"1")?;
+    Ok(())
+}
+fn load_approvals(
+    root: &Path,
+    queue_path: Option<&Path>,
+) -> Result<HashMap<String, PendingApproval>> {
+    let Some(directory) = quarantine_dir(root, queue_path, false)? else {
+        return Ok(HashMap::new());
+    };
+    let mut approvals = HashMap::new();
+    let mut total_bytes = 0u64;
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        if entry
+            .path()
+            .extension()
+            .is_none_or(|extension| extension != "json")
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(entry.path())?;
+        ensure!(
+            !link(&metadata) && metadata.is_file() && metadata.len() <= 8192,
+            "invalid pending approval metadata"
+        );
+        let mut contents = Vec::new();
+        fs::File::open(entry.path())?
+            .take(8193)
+            .read_to_end(&mut contents)?;
+        ensure!(
+            contents.len() <= 8192,
+            "pending approval metadata too large"
+        );
+        let approval: PendingApproval = serde_json::from_slice(&contents)?;
+        ensure!(
+            Uuid::parse_str(&approval.id)?.to_string() == approval.id
+                && matches!(
+                    approval.action.as_str(),
+                    "add" | "change" | "unlink" | "addDir" | "unlinkDir"
+                )
+                && approval.origin_host.encode_utf16().count() <= 255
+                && approval.sync_id.encode_utf16().count() <= 128
+                && approval.sha256.as_deref().is_none_or(valid_digest)
+                && approval
+                    .expected_local_hash
+                    .as_deref()
+                    .is_none_or(valid_digest),
+            "invalid pending approval record"
+        );
+        target(root, &approval.relative_path, false)?;
+        let (metadata_path, payload_path) = approval_paths(root, queue_path, &approval.id)?;
+        ensure!(
+            metadata_path == entry.path(),
+            "pending approval metadata path mismatch"
+        );
+        ensure!(
+            matches!(approval.action.as_str(), "add" | "change") == approval.sha256.is_some(),
+            "pending approval digest does not match action"
+        );
+        if approval.sha256.is_some() {
+            let payload_metadata = fs::symlink_metadata(&payload_path)?;
+            ensure!(
+                !link(&payload_metadata)
+                    && payload_metadata.is_file()
+                    && payload_metadata.len() <= MAX
+                    && payload_metadata.len() == approval.size_bytes,
+                "invalid pending approval payload"
+            );
+        } else {
+            ensure!(approval.size_bytes == 0, "unexpected pending approval size");
+        }
+        total_bytes = total_bytes
+            .checked_add(approval.size_bytes)
+            .context("pending quarantine size overflow")?;
+        ensure!(
+            total_bytes <= MAX_PENDING_QUARANTINE_BYTES,
+            "pending quarantine size limit reached"
+        );
+        ensure!(
+            approvals.len() < MAX_PENDING_APPROVALS,
+            "too many pending file approvals"
+        );
+        approvals.insert(approval.id.clone(), approval);
+    }
+    Ok(approvals)
+}
+fn approval_event(approval: &PendingApproval) -> V {
+    json!({
+        "type":"PENDING_FILE_APPROVAL",
+        "timestamp":approval.created_at,
+        "id":approval.id,
+        "relativePath":approval.relative_path,
+        "action":approval.action,
+        "originHost":approval.origin_host
+    })
 }
 pub struct ChunkOutcome {
     pub acknowledgement: V,
     pub sync_acknowledgement: Option<V>,
     pub conflict: Option<V>,
+    pub approval: Option<V>,
     pub progress: V,
 }
 #[derive(Default)]
@@ -223,6 +498,8 @@ pub struct Disk {
     synced: HashMap<String, String>,
     suppressed: HashMap<String, (Instant, bool)>,
     transfers: HashMap<String, PendingTransfer>,
+    pending_approvals: HashMap<String, PendingApproval>,
+    receive_only: bool,
     pub queue: Queue,
 }
 #[derive(Default)]
@@ -579,12 +856,298 @@ fn same_event_path(left: &V, right: &V) -> bool {
             .eq_ignore_ascii_case(text(&right["message"], "relativePath"))
 }
 impl Disk {
-    pub fn set(&mut self, root: Option<PathBuf>) {
+    pub fn set(&mut self, root: Option<PathBuf>) -> Result<()> {
+        let receive_only = root
+            .as_deref()
+            .map(read_receive_only)
+            .transpose()?
+            .unwrap_or(false);
+        let queue_path = self.queue.path.clone();
+        let pending_approvals = root
+            .as_deref()
+            .map(|root| load_approvals(root, queue_path.as_deref()))
+            .transpose()?
+            .unwrap_or_default();
         self.root = root;
+        self.receive_only = receive_only;
         self.known.clear();
         self.transfers.clear();
+        self.pending_approvals = pending_approvals;
         self.restore_baseline();
-        self.suppressed.clear()
+        self.suppressed.clear();
+        Ok(())
+    }
+    pub fn receive_only(&self) -> bool {
+        self.receive_only
+    }
+    pub fn set_receive_only(&mut self, enabled: bool) -> Result<()> {
+        let root = self.root.as_deref().context("no folder")?;
+        ensure!(self.queue.path.is_some(), "outbox path unavailable");
+        write_receive_only(root, enabled)?;
+        self.receive_only = enabled;
+        Ok(())
+    }
+    pub fn pending_approvals(&self) -> Vec<V> {
+        let mut approvals: Vec<_> = self.pending_approvals.values().collect();
+        approvals.sort_by_key(|approval| approval.created_at);
+        approvals.into_iter().map(approval_event).collect()
+    }
+    fn requires_approval(&self, relative_path: &str) -> bool {
+        self.receive_only || sensitive_path(relative_path)
+    }
+    fn store_approval(
+        &mut self,
+        request: ApprovalRequest<'_>,
+        payload: Option<QuarantinedPayload<'_>>,
+    ) -> Result<V> {
+        if !request.sync_id.is_empty()
+            && let Some(existing) = self
+                .pending_approvals
+                .values()
+                .find(|approval| approval.sync_id == request.sync_id)
+        {
+            ensure!(
+                existing.relative_path == request.relative_path
+                    && existing.action == request.action
+                    && existing.origin_host == request.origin_host
+                    && existing.sha256 == request.sha256,
+                "pending approval identifier reused with different content"
+            );
+            return Ok(approval_event(existing));
+        }
+        ensure!(
+            self.pending_approvals.len() < MAX_PENDING_APPROVALS,
+            "pending file approval limit reached"
+        );
+        if let Some(digest) = &request.sha256 {
+            ensure!(valid_digest(digest), "invalid pending file digest");
+        }
+        let root = self.root.as_deref().context("no folder")?;
+        let approval = PendingApproval {
+            id: Uuid::new_v4().to_string(),
+            relative_path: request.relative_path.to_owned(),
+            action: request.action.to_owned(),
+            origin_host: request.origin_host.to_owned(),
+            sync_id: request.sync_id.to_owned(),
+            sha256: request.sha256,
+            expected_local_hash: request.expected_local_hash,
+            expected_exists: request.expected_exists,
+            size_bytes: match payload.as_ref() {
+                Some(QuarantinedPayload::Bytes(bytes)) => bytes.len() as u64,
+                Some(QuarantinedPayload::Existing(path)) => fs::metadata(path)?.len(),
+                None => 0,
+            },
+            created_at: now(),
+        };
+        ensure!(approval.size_bytes <= MAX, "oversized pending file");
+        let pending_bytes = self
+            .pending_approvals
+            .values()
+            .try_fold(0u64, |total, pending| total.checked_add(pending.size_bytes))
+            .context("pending quarantine size overflow")?;
+        ensure!(
+            pending_bytes
+                .checked_add(approval.size_bytes)
+                .is_some_and(|total| total <= MAX_PENDING_QUARANTINE_BYTES),
+            "pending quarantine size limit reached"
+        );
+        let record_bytes = serde_json::to_vec(&approval)?;
+        let queue_path = self.queue.path.clone();
+        let (record_path, payload_path) =
+            approval_paths(root, queue_path.as_deref(), &approval.id)?;
+        let mut payload_source = None;
+        match payload {
+            Some(QuarantinedPayload::Bytes(bytes)) => {
+                ensure!(bytes.len() as u64 <= MAX, "oversized pending file");
+                let directory = payload_path.parent().context("quarantine directory")?;
+                let mut file = tempfile::Builder::new()
+                    .prefix(".ra-part-")
+                    .tempfile_in(directory)?;
+                file.write_all(bytes)?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(&payload_path)?;
+            }
+            Some(QuarantinedPayload::Existing(source)) => {
+                validate_partial(root, source)?;
+                let directory = payload_path.parent().context("quarantine directory")?;
+                let mut file = tempfile::Builder::new()
+                    .prefix(".ra-part-")
+                    .tempfile_in(directory)?;
+                std::io::copy(&mut fs::File::open(source)?, &mut file)?;
+                file.as_file().sync_all()?;
+                let staged_hash = hash_path(file.path())?;
+                ensure!(
+                    approval
+                        .sha256
+                        .as_deref()
+                        .is_some_and(|digest| crate::vault::equal(
+                            staged_hash.as_bytes(),
+                            digest.as_bytes()
+                        )),
+                    "pending transfer changed during quarantine"
+                );
+                file.persist_noclobber(&payload_path)?;
+                payload_source = Some(source.to_owned());
+            }
+            None => {}
+        }
+        let metadata_result = (|| -> Result<()> {
+            let directory = record_path.parent().context("quarantine directory")?;
+            let mut file = tempfile::Builder::new()
+                .prefix(".ra-part-")
+                .tempfile_in(directory)?;
+            file.write_all(&record_bytes)?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&record_path)?;
+            Ok(())
+        })();
+        if let Err(error) = metadata_result {
+            if payload_path.exists() {
+                fs::remove_file(&payload_path)?;
+            }
+            return Err(error);
+        }
+        let event = approval_event(&approval);
+        self.pending_approvals.insert(approval.id.clone(), approval);
+        if let Some(source) = payload_source {
+            fs::remove_file(source)?;
+        }
+        Ok(event)
+    }
+    pub fn approve_pending(&mut self, id: &str) -> Result<()> {
+        let approval = self
+            .pending_approvals
+            .get(id)
+            .context("pending approval not found")?
+            .clone();
+        let root = self.root.clone().context("no folder")?;
+        let path = target(&root, &approval.relative_path, false)?;
+        let exists = path.try_exists()?;
+        ensure!(
+            exists == approval.expected_exists,
+            "workspace changed since approval was requested"
+        );
+        let current_hash =
+            if exists && matches!(approval.action.as_str(), "add" | "change" | "unlink") {
+                ensure!(!path.is_dir(), "expected a file");
+                Some(hash_path(&path)?)
+            } else {
+                None
+            };
+        ensure!(
+            same(current_hash.as_ref(), approval.expected_local_hash.as_ref()),
+            "workspace changed since approval was requested"
+        );
+        match approval.action.as_str() {
+            "add" | "change" => {
+                let digest = approval
+                    .sha256
+                    .as_deref()
+                    .context("missing pending digest")?;
+                let queue_path = self.queue.path.clone();
+                let (_, payload_path) = approval_paths(&root, queue_path.as_deref(), &approval.id)?;
+                let metadata = fs::symlink_metadata(&payload_path)?;
+                ensure!(
+                    !link(&metadata) && metadata.is_file() && metadata.len() <= MAX,
+                    "invalid pending payload"
+                );
+                ensure!(
+                    crate::vault::equal(hash_path(&payload_path)?.as_bytes(), digest.as_bytes()),
+                    "pending payload digest mismatch"
+                );
+                let parent = path.parent().context("parent")?;
+                fs::create_dir_all(parent)?;
+                target(&root, &approval.relative_path, false)?;
+                let mut staged = tempfile::Builder::new()
+                    .prefix(".ra-part-")
+                    .tempfile_in(parent)?;
+                std::io::copy(&mut fs::File::open(&payload_path)?, &mut staged)?;
+                staged.as_file().sync_all()?;
+                ensure!(
+                    crate::vault::equal(hash_path(staged.path())?.as_bytes(), digest.as_bytes()),
+                    "pending payload changed during approval"
+                );
+                target(&root, &approval.relative_path, false)?;
+                if exists {
+                    ensure!(
+                        same(
+                            Some(&hash_path(&path)?),
+                            approval.expected_local_hash.as_ref()
+                        ),
+                        "workspace changed during approval"
+                    );
+                    staged.persist(&path)?;
+                } else {
+                    staged.persist_noclobber(&path)?;
+                }
+                self.known
+                    .insert(approval.relative_path.clone(), digest.to_owned());
+                self.synced
+                    .insert(approval.relative_path.clone(), digest.to_owned());
+                self.suppressed
+                    .insert(approval.relative_path.clone(), (Instant::now(), false));
+            }
+            "unlink" => {
+                if exists {
+                    fs::remove_file(&path)?;
+                }
+                self.known.remove(&approval.relative_path);
+                self.synced.remove(&approval.relative_path);
+            }
+            "addDir" => {
+                if !exists {
+                    fs::create_dir_all(&path)?;
+                }
+            }
+            "unlinkDir" => {
+                if exists {
+                    ensure!(path.is_dir(), "expected a directory");
+                    fs::remove_dir(&path)?;
+                }
+                self.known
+                    .retain(|key, _| !Path::new(key).starts_with(&approval.relative_path));
+                self.synced
+                    .retain(|key, _| !Path::new(key).starts_with(&approval.relative_path));
+            }
+            _ => bail!("invalid pending action"),
+        }
+        self.suppressed.insert(
+            approval.relative_path.clone(),
+            (Instant::now(), approval.action == "addDir"),
+        );
+        self.save_baseline()?;
+        self.remove_approval(&root, &approval)?;
+        self.pending_approvals.remove(id);
+        Ok(())
+    }
+    pub fn reject_pending(&mut self, id: &str) -> Result<()> {
+        let approval = self
+            .pending_approvals
+            .get(id)
+            .context("pending approval not found")?
+            .clone();
+        let root = self.root.clone().context("no folder")?;
+        self.remove_approval(&root, &approval)?;
+        self.pending_approvals.remove(id);
+        Ok(())
+    }
+    fn remove_approval(&self, root: &Path, approval: &PendingApproval) -> Result<()> {
+        let (record_path, payload_path) =
+            approval_paths(root, self.queue.path.as_deref(), &approval.id)?;
+        for path in [record_path, payload_path] {
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    ensure!(
+                        !link(&metadata) && metadata.is_file(),
+                        "invalid pending approval file"
+                    );
+                    fs::remove_file(path)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
     }
     fn restore_baseline(&mut self) {
         self.synced = self
@@ -767,6 +1330,9 @@ impl Disk {
     }
     pub fn local(&mut self, rel: &str, action: &str, host: &str) -> Result<Option<V>> {
         let root = self.root.as_deref().context("no folder")?;
+        if self.receive_only {
+            return Ok(None);
+        }
         self.suppressed
             .retain(|_, (at, _)| at.elapsed() < Duration::from_millis(2500));
         let p = target(root, rel, false)?;
@@ -820,6 +1386,7 @@ impl Disk {
         let rel = text(m, "relativePath");
         let p = target(root, rel, false)?;
         let action = text(m, "action");
+        let requires_approval = self.requires_approval(rel);
         match action {
             "add" | "change" => {
                 let data = m["contentBase64"].as_str().context("missing content")?;
@@ -833,15 +1400,29 @@ impl Disk {
                     "invalid digest"
                 );
                 let local = if p.try_exists()? {
-                    Some(hash(&bytes(&p)?))
+                    Some(hash_path(&p)?)
                 } else {
                     None
                 };
                 if !same(local.as_ref(), Some(&h)) {
-                    if !same(local.as_ref(), self.synced.get(rel)) {
+                    if !same(local.as_ref(), self.synced.get(rel)) && !requires_approval {
                         return Ok(Some(
                             json!({"type":"SYNC_CONFLICT_EVENT","timestamp":now(),"detectedAt":now(),"relativePath":rel,"originHost":m["originHost"],"localHash":local.unwrap_or_default(),"remoteHash":h}),
                         ));
+                    }
+                    if requires_approval {
+                        return Ok(Some(self.store_approval(
+                            ApprovalRequest {
+                                relative_path: rel,
+                                action,
+                                origin_host: text(m, "originHost"),
+                                sync_id: text(m, "syncId"),
+                                sha256: Some(h),
+                                expected_local_hash: local.clone(),
+                                expected_exists: local.is_some(),
+                            },
+                            Some(QuarantinedPayload::Bytes(b.as_slice())),
+                        )?));
                     }
                     let parent = p.parent().context("parent")?;
                     fs::create_dir_all(parent)?;
@@ -865,17 +1446,61 @@ impl Disk {
                 self.known.insert(rel.into(), h.clone());
                 self.synced.insert(rel.into(), h);
             }
-            "addDir" => fs::create_dir_all(&p)?,
+            "addDir" => {
+                if requires_approval && !p.try_exists()? {
+                    return Ok(Some(self.store_approval(
+                        ApprovalRequest {
+                            relative_path: rel,
+                            action,
+                            origin_host: text(m, "originHost"),
+                            sync_id: text(m, "syncId"),
+                            sha256: None,
+                            expected_local_hash: None,
+                            expected_exists: false,
+                        },
+                        None,
+                    )?));
+                }
+                fs::create_dir_all(&p)?;
+            }
             "unlink" | "unlinkDir" => {
                 if p.try_exists()? {
                     if action == "unlink" {
-                        let current = hash(&bytes(&p)?);
+                        let current = hash_path(&p)?;
+                        if requires_approval {
+                            return Ok(Some(self.store_approval(
+                                ApprovalRequest {
+                                    relative_path: rel,
+                                    action,
+                                    origin_host: text(m, "originHost"),
+                                    sync_id: text(m, "syncId"),
+                                    sha256: None,
+                                    expected_local_hash: Some(current),
+                                    expected_exists: true,
+                                },
+                                None,
+                            )?));
+                        }
                         ensure!(
                             same(Some(&current), self.synced.get(rel)),
                             "local changes protected"
                         );
                         fs::remove_file(&p)?
                     } else {
+                        if requires_approval {
+                            return Ok(Some(self.store_approval(
+                                ApprovalRequest {
+                                    relative_path: rel,
+                                    action,
+                                    origin_host: text(m, "originHost"),
+                                    sync_id: text(m, "syncId"),
+                                    sha256: None,
+                                    expected_local_hash: None,
+                                    expected_exists: true,
+                                },
+                                None,
+                            )?));
+                        }
                         fs::remove_dir(&p)?
                     }
                 }
@@ -905,6 +1530,35 @@ impl Disk {
                 let total_bytes = m["totalBytes"].as_u64().context("missing total bytes")?;
                 let total_chunks = m["totalChunks"].as_u64().context("missing total chunks")?;
                 let expected_hash = text(m, "sha256").to_owned();
+                let requires_approval = self.requires_approval(&relative_path);
+                if let Some(approval) = self
+                    .pending_approvals
+                    .values()
+                    .find(|approval| approval.sync_id == text(m, "syncId"))
+                {
+                    ensure!(
+                        approval.relative_path == relative_path
+                            && approval.action == text(m, "action")
+                            && approval.origin_host == text(m, "originHost")
+                            && approval.sha256.as_deref() == Some(expected_hash.as_str()),
+                        "pending transfer identifier reused with different content"
+                    );
+                    return Ok(ChunkOutcome {
+                        acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":total_bytes,"complete":true}),
+                        sync_acknowledgement: Some(
+                            json!({"type":"SYNC_ACK","timestamp":now(),"syncId":text(m,"syncId"),"hash":expected_hash}),
+                        ),
+                        conflict: None,
+                        approval: Some(approval_event(approval)),
+                        progress: transfer_progress(
+                            &id,
+                            &relative_path,
+                            "inbound",
+                            total_bytes,
+                            total_bytes,
+                        ),
+                    });
+                }
                 let current_hash = if target_path.try_exists()? {
                     Some(hash_path(&target_path)?)
                 } else {
@@ -922,6 +1576,7 @@ impl Disk {
                             json!({"type":"SYNC_ACK","timestamp":now(),"syncId":text(m,"syncId"),"hash":expected_hash}),
                         ),
                         conflict: None,
+                        approval: None,
                         progress: transfer_progress(
                             &id,
                             &relative_path,
@@ -931,7 +1586,9 @@ impl Disk {
                         ),
                     });
                 }
-                if !same(current_hash.as_ref(), self.synced.get(&relative_path)) {
+                if !same(current_hash.as_ref(), self.synced.get(&relative_path))
+                    && !requires_approval
+                {
                     return Ok(ChunkOutcome {
                         acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":0,"error":"conflict"}),
                         sync_acknowledgement: None,
@@ -944,6 +1601,7 @@ impl Disk {
                             "localHash":current_hash.unwrap_or_default(),
                             "remoteHash":expected_hash
                         })),
+                        approval: None,
                         progress: transfer_progress(&id, &relative_path, "inbound", 0, total_bytes),
                     });
                 }
@@ -956,6 +1614,7 @@ impl Disk {
                     total_chunks,
                     sha256: expected_hash,
                     path: transfer_path(&root, &id)?,
+                    requires_approval,
                 };
                 let matches_existing = self.transfers.get(&id).is_some_and(|existing| {
                     existing.relative_path == pending.relative_path
@@ -1004,6 +1663,7 @@ impl Disk {
                     acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":next_offset}),
                     sync_acknowledgement: None,
                     conflict: None,
+                    approval: None,
                     progress: transfer_progress(
                         &id,
                         &current.relative_path,
@@ -1062,6 +1722,7 @@ impl Disk {
                     acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":next_offset}),
                     sync_acknowledgement: None,
                     conflict: None,
+                    approval: None,
                     progress: transfer_progress(
                         &id,
                         &transfer.relative_path,
@@ -1096,7 +1757,11 @@ impl Disk {
                     && !same(
                         current_hash.as_ref(),
                         self.synced.get(&transfer.relative_path),
-                    ) {
+                    )
+                    && !(transfer.requires_approval
+                        || self.receive_only
+                        || sensitive_path(&transfer.relative_path))
+                {
                     Some(json!({
                         "type":"SYNC_CONFLICT_EVENT",
                         "timestamp":now(),
@@ -1109,7 +1774,27 @@ impl Disk {
                 } else {
                     None
                 };
-                if conflict.is_none() && !same(current_hash.as_ref(), Some(&transfer.sha256)) {
+                let mut approval = None;
+                if conflict.is_none()
+                    && !same(current_hash.as_ref(), Some(&transfer.sha256))
+                    && (transfer.requires_approval
+                        || self.receive_only
+                        || sensitive_path(&transfer.relative_path))
+                {
+                    approval = Some(self.store_approval(
+                        ApprovalRequest {
+                            relative_path: &transfer.relative_path,
+                            action: &transfer.action,
+                            origin_host: &transfer.origin_host,
+                            sync_id: &transfer.sync_id,
+                            sha256: Some(transfer.sha256.clone()),
+                            expected_local_hash: current_hash.clone(),
+                            expected_exists: current_hash.is_some(),
+                        },
+                        Some(QuarantinedPayload::Existing(&transfer.path)),
+                    )?);
+                } else if conflict.is_none() && !same(current_hash.as_ref(), Some(&transfer.sha256))
+                {
                     let parent = target_path.parent().context("parent")?;
                     fs::create_dir_all(parent)?;
                     target(&root, &transfer.relative_path, false)?;
@@ -1136,15 +1821,19 @@ impl Disk {
                     }
                 }
                 self.transfers.remove(&id);
-                fs::remove_file(&transfer.path)?;
+                if transfer.path.try_exists()? {
+                    fs::remove_file(&transfer.path)?;
+                }
                 let sync_acknowledgement = if conflict.is_none() {
-                    self.known
-                        .insert(transfer.relative_path.clone(), transfer.sha256.clone());
-                    self.synced
-                        .insert(transfer.relative_path.clone(), transfer.sha256.clone());
-                    self.save_baseline()?;
-                    self.suppressed
-                        .insert(transfer.relative_path.clone(), (Instant::now(), false));
+                    if approval.is_none() {
+                        self.known
+                            .insert(transfer.relative_path.clone(), transfer.sha256.clone());
+                        self.synced
+                            .insert(transfer.relative_path.clone(), transfer.sha256.clone());
+                        self.save_baseline()?;
+                        self.suppressed
+                            .insert(transfer.relative_path.clone(), (Instant::now(), false));
+                    }
                     Some(
                         json!({"type":"SYNC_ACK","timestamp":now(),"syncId":transfer.sync_id,"hash":transfer.sha256}),
                     )
@@ -1159,6 +1848,7 @@ impl Disk {
                     },
                     sync_acknowledgement,
                     conflict,
+                    approval,
                     progress: transfer_progress(
                         &id,
                         &transfer.relative_path,

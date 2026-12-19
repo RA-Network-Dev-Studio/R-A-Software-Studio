@@ -25,6 +25,8 @@ pub struct Live {
     pub diag: crate::diagnostics::Diagnostics,
     pub activity: Vec<V>,
     pub conflicts: Vec<V>,
+    pub pending_approvals: Vec<V>,
+    pub receive_only: bool,
     pub chat: Vec<V>,
     chat_edit: Option<String>,
     chat_deleting: Option<(String, V, bool)>,
@@ -451,10 +453,33 @@ impl Studio {
                 l.preview = None;
                 l.preview_id += 1;
                 if v["error"].is_string() {
+                    l.folder.clear();
+                    l.receive_only = false;
+                    l.pending_approvals.clear();
                     alert = Some(detail.into())
                 } else {
-                    l.folder = text(&v, "folderPath").into()
+                    l.folder = text(&v, "folderPath").into();
+                    l.receive_only = v["receiveOnly"] == true;
                 }
+            }
+            "RECEIVE_ONLY_STATUS" => l.receive_only = v["enabled"] == true,
+            "PENDING_FILE_APPROVAL_LIST" => {
+                l.pending_approvals = v["items"].as_array().cloned().unwrap_or_default()
+            }
+            "PENDING_FILE_APPROVAL" => {
+                let id = text(&v, "id");
+                if !l
+                    .pending_approvals
+                    .iter()
+                    .any(|pending| text(pending, "id") == id)
+                {
+                    prepend(&mut l.pending_approvals, v, 100)
+                }
+            }
+            "PENDING_FILE_APPROVAL_REMOVED" => {
+                let id = text(&v, "id");
+                l.pending_approvals
+                    .retain(|pending| text(pending, "id") != id);
             }
             "SYNC_CONFLICT_EVENT" => {
                 alert = Some(format!("הקובץ המקומי נשמר · {detail}"));
@@ -1401,6 +1426,37 @@ impl Studio {
                             12.,
                             AMBER,
                         ))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(self.action(
+                                    "receive-only-toggle",
+                                    crate::locale::message("sync.receive_only"),
+                                    cx,
+                                    |s, _| {
+                                        s.send(json!({
+                                            "type":"SET_RECEIVE_ONLY",
+                                            "enabled":!s.live.receive_only
+                                        }))
+                                    },
+                                ))
+                                .child(label(
+                                    crate::locale::message(if l.receive_only {
+                                        "sync.receive_only_active"
+                                    } else {
+                                        "sync.two_way_active"
+                                    }),
+                                    12.,
+                                    if l.receive_only { AMBER } else { MUTED },
+                                )),
+                        )
+                        .when(l.receive_only, |d| {
+                            d.child(label(
+                                crate::locale::message("sync.approval_notice"),
+                                12.,
+                                AMBER,
+                            ))
+                        })
                     });
                 if let Some((name, bytes)) = &l.preview {
                     let mut preview = group().flex_shrink_0().child(
@@ -1456,6 +1512,79 @@ impl Studio {
                             )))
                         }),
                 );
+                if !l.pending_approvals.is_empty() {
+                    list = list.child(
+                        panel()
+                            .rounded(px(12.))
+                            .flex_shrink_0()
+                            .child(row().justify_end().px(px(16.)).py(px(12.)).child(bold(
+                                crate::locale::message("sync.pending_approvals"),
+                                12.,
+                                AMBER,
+                            )))
+                            .child(rule()),
+                    );
+                    for (idx, approval) in l.pending_approvals.iter().enumerate() {
+                        let id = text(approval, "id").to_owned();
+                        let relative_path = text(approval, "relativePath").to_owned();
+                        let origin_host = text(approval, "originHost").to_owned();
+                        let action_key = match text(approval, "action") {
+                            "add" | "change" => "sync.update",
+                            "unlink" => "sync.remove",
+                            "addDir" => "sync.create_directory",
+                            "unlinkDir" => "sync.remove_directory",
+                            _ => "sync.pending_approvals",
+                        };
+                        let approve_id = id.clone();
+                        let reject_id = id;
+                        list = list.child(
+                            row()
+                                .flex_shrink_0()
+                                .gap(px(8.))
+                                .px(px(14.))
+                                .py(px(8.))
+                                .child(
+                                    col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.))
+                                        .child(mono(relative_path, 11., TEXT).truncate())
+                                        .child(
+                                            row()
+                                                .gap(px(6.))
+                                                .child(label(
+                                                    crate::locale::message(action_key),
+                                                    11.,
+                                                    MUTED,
+                                                ))
+                                                .child(label(origin_host, 11., MUTED)),
+                                        ),
+                                )
+                                .child(self.action(
+                                    ("approve-file", idx),
+                                    crate::locale::message("sync.approve"),
+                                    cx,
+                                    move |s, _| {
+                                        s.send(json!({
+                                            "type":"APPROVE_PENDING_FILE",
+                                            "id":approve_id
+                                        }))
+                                    },
+                                ))
+                                .child(self.action(
+                                    ("reject-file", idx),
+                                    crate::locale::message("sync.reject"),
+                                    cx,
+                                    move |s, _| {
+                                        s.send(json!({
+                                            "type":"REJECT_PENDING_FILE",
+                                            "id":reject_id
+                                        }))
+                                    },
+                                )),
+                        );
+                    }
+                }
                 for (idx, e) in l.conflicts.iter().chain(&l.activity).enumerate() {
                     let file = text(e, "relativePath").to_string();
 
