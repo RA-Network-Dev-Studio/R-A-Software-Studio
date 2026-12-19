@@ -104,6 +104,22 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     file.persist(path)?;
     Ok(())
 }
+pub(crate) fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("missing parent")?;
+    fs::create_dir_all(parent)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    crate::vault::private(path)?;
+    let original_length = file.metadata()?.len();
+    if let Err(error) = file.write_all(bytes) {
+        file.set_len(original_length)?;
+        return Err(error.into());
+    }
+    file.sync_all()?;
+    Ok(())
+}
 fn decode(bytes: &[u8]) -> Option<String> {
     match bytes.split_first()? {
         (1, b) => Some(b.iter().map(|&x| char::from(x)).collect()),

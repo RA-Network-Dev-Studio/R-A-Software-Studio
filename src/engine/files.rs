@@ -13,6 +13,10 @@ use std::{
 };
 use uuid::Uuid;
 const MAX: u64 = 15 * 1024 * 1024;
+const OUTBOX_DEBOUNCE: Duration = Duration::from_millis(350);
+const OUTBOX_COMPACT_BYTES: u64 = 1 << 20;
+const OUTBOX_MAX_JOURNAL_BYTES: u64 = 64 << 20;
+const OUTBOX_MAX_RECORD_BYTES: usize = 1 << 20;
 fn ignored(name: &str, core: bool) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(name.as_str(), ".git" | "node_modules" | "dist" | ".next")
@@ -121,6 +125,35 @@ pub struct Queue {
     bindings: HashMap<PathBuf, String>,
     events: Vec<V>,
     baselines: HashMap<PathBuf, HashMap<String, HashMap<String, String>>>,
+    save_deadline: Option<Instant>,
+    pending_ops: Vec<QueueOp>,
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum QueueOp {
+    Upsert {
+        event: V,
+    },
+    Ack {
+        workspace: PathBuf,
+        peer_id: String,
+        sync_id: String,
+    },
+    Bind {
+        workspace: PathBuf,
+        peer_id: String,
+    },
+    BaselineSet {
+        workspace: PathBuf,
+        peer_id: String,
+        relative_path: String,
+        hash: String,
+    },
+    BaselineRemove {
+        workspace: PathBuf,
+        peer_id: String,
+        relative_path: String,
+    },
 }
 impl Queue {
     pub fn load(path: PathBuf, key: Option<crate::sealed::DataKey>) -> Result<Self> {
@@ -129,47 +162,61 @@ impl Queue {
             key,
             ..Default::default()
         };
-        if !path.try_exists()? {
-            return Ok(q);
-        }
-        let v: V = serde_json::from_slice(&crate::vault::read_with(
-            &path,
-            crate::vault::QUEUE,
-            true,
-            q.key.as_ref(),
-        )?)?;
-        ensure!(
-            v["workspaces"].is_array() && v["events"].is_array(),
-            "invalid outbox"
-        );
-        for b in v["workspaces"].as_array().into_iter().flatten() {
-            if let (Some(p), Some(id)) = (b[0].as_str(), b[1].as_str())
-                && Path::new(p).is_absolute()
-                && !id.is_empty()
-            {
-                q.bindings.insert(p.into(), id.into());
+        let has_snapshot = path.try_exists()?;
+        let mut changed = false;
+        if has_snapshot {
+            let v: V = serde_json::from_slice(&crate::vault::read_with(
+                &path,
+                crate::vault::QUEUE,
+                true,
+                q.key.as_ref(),
+            )?)?;
+            ensure!(
+                v["workspaces"].is_array() && v["events"].is_array(),
+                "invalid outbox"
+            );
+            for b in v["workspaces"].as_array().into_iter().flatten() {
+                if let (Some(p), Some(id)) = (b[0].as_str(), b[1].as_str())
+                    && Path::new(p).is_absolute()
+                    && !id.is_empty()
+                {
+                    q.bindings.insert(p.into(), id.into());
+                }
+            }
+            for e in v["events"].as_array().into_iter().flatten() {
+                let m = &e["message"];
+                if Path::new(text(e, "workspace")).is_absolute()
+                    && !text(e, "peerId").is_empty()
+                    && m["type"] == "FILE_SYNC_EVENT"
+                    && valid(m)
+                    && !text(m, "syncId").is_empty()
+                {
+                    let message = metadata_message(m)?;
+                    changed |= message != *m;
+                    let event = json!({
+                        "workspace": e["workspace"],
+                        "peerId": e["peerId"],
+                        "message": message
+                    });
+                    if q.insert_event(event) {
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(baselines) = v.get("baselines") {
+                q.baselines = serde_json::from_value(baselines.clone())?;
             }
         }
-        for e in v["events"].as_array().into_iter().flatten() {
-            let m = &e["message"];
-            if Path::new(text(e, "workspace")).is_absolute()
-                && !text(e, "peerId").is_empty()
-                && m["type"] == "FILE_SYNC_EVENT"
-                && valid(m)
-                && !text(m, "syncId").is_empty()
-            {
-                q.events.push(e.clone())
-            }
+        let (ops, truncated) = read_journal(&journal_path(&path), q.key.as_ref())?;
+        for op in ops.iter().cloned() {
+            q.apply_op(op)?;
         }
-        if let Some(baselines) = v.get("baselines") {
-            q.baselines = serde_json::from_value(baselines.clone())?;
-        }
-        if q.key.is_some() {
+        if (q.key.is_some() && (has_snapshot || !ops.is_empty())) || changed || truncated {
             q.save()?;
         }
         Ok(q)
     }
-    fn save(&self) -> Result<()> {
+    fn save(&mut self) -> Result<()> {
         let path = self.path.as_deref().context("outbox unavailable")?;
         let bindings: Vec<_> = self.bindings.iter().collect();
         #[derive(serde::Serialize)]
@@ -187,8 +234,242 @@ impl Queue {
                 baselines: &self.baselines,
             })?,
             self.key.as_ref(),
-        )
+        )?;
+        let journal = journal_path(path);
+        if journal.try_exists()? {
+            std::fs::remove_file(journal)?;
+        }
+        self.save_deadline = None;
+        self.pending_ops.clear();
+        Ok(())
     }
+    fn schedule_save(&mut self) {
+        self.save_deadline = Some(Instant::now() + OUTBOX_DEBOUNCE);
+    }
+    pub fn save_pending(&self) -> bool {
+        self.save_deadline.is_some()
+    }
+    pub fn flush_due(&mut self) -> Result<()> {
+        if self
+            .save_deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+            && let Err(error) = self.append_pending()
+        {
+            self.save_deadline = Some(Instant::now() + OUTBOX_DEBOUNCE);
+            return Err(error);
+        }
+        Ok(())
+    }
+    pub fn flush(&mut self) -> Result<()> {
+        if self.save_deadline.is_some() {
+            self.append_pending()?;
+        }
+        Ok(())
+    }
+    fn append_pending(&mut self) -> Result<()> {
+        if self.pending_ops.is_empty() {
+            self.save_deadline = None;
+            if let Some(path) = self.path.as_deref() {
+                let journal = journal_path(path);
+                if journal.try_exists()?
+                    && std::fs::metadata(&journal)?.len() >= OUTBOX_COMPACT_BYTES
+                {
+                    self.save()?;
+                }
+            }
+            return Ok(());
+        }
+        let path = self.path.as_deref().context("outbox unavailable")?;
+        let mut batch = Vec::new();
+        for op in &self.pending_ops {
+            let plain = serde_json::to_vec(op)?;
+            let record = match self.key.as_ref() {
+                Some(key) => crate::sealed::seal_keyed(key, crate::vault::QUEUE, &plain),
+                None => crate::sealed::seal(crate::vault::QUEUE, &plain),
+            }
+            .context("outbox journal encryption failed")?;
+            ensure!(
+                record.len() <= OUTBOX_MAX_RECORD_BYTES,
+                "outbox journal record too large"
+            );
+            let length = u32::try_from(record.len())?;
+            batch.extend_from_slice(&length.to_le_bytes());
+            batch.extend_from_slice(&record);
+        }
+        crate::storage::append(&journal_path(path), &batch)?;
+        self.pending_ops.clear();
+        self.save_deadline = None;
+        if std::fs::metadata(journal_path(path))?.len() >= OUTBOX_COMPACT_BYTES {
+            self.save()?;
+        }
+        Ok(())
+    }
+    fn record(&mut self, op: QueueOp) {
+        self.pending_ops.push(op);
+        self.schedule_save();
+    }
+    fn insert_event(&mut self, event: V) -> bool {
+        if let Some(index) = self
+            .events
+            .iter()
+            .position(|old| same_event_path(old, &event))
+        {
+            self.events.remove(index);
+            self.events.push(event);
+            true
+        } else {
+            self.events.push(event);
+            false
+        }
+    }
+    fn apply_op(&mut self, op: QueueOp) -> Result<()> {
+        match op {
+            QueueOp::Upsert { event } => {
+                let message = &event["message"];
+                ensure!(
+                    Path::new(text(&event, "workspace")).is_absolute()
+                        && !text(&event, "peerId").is_empty()
+                        && message["type"] == "FILE_SYNC_EVENT"
+                        && message.get("contentBase64").is_none()
+                        && valid(message)
+                        && !text(message, "syncId").is_empty(),
+                    "invalid outbox journal event"
+                );
+                self.insert_event(event);
+            }
+            QueueOp::Ack {
+                workspace,
+                peer_id,
+                sync_id,
+            } => self.events.retain(|event| {
+                !(Path::new(text(event, "workspace")) == workspace
+                    && event["peerId"] == peer_id
+                    && event["message"]["syncId"] == sync_id)
+            }),
+            QueueOp::Bind { workspace, peer_id } => {
+                ensure!(
+                    workspace.is_absolute() && !peer_id.is_empty(),
+                    "invalid outbox binding"
+                );
+                self.bindings.insert(workspace, peer_id);
+            }
+            QueueOp::BaselineSet {
+                workspace,
+                peer_id,
+                relative_path,
+                hash,
+            } => {
+                ensure!(
+                    workspace.is_absolute()
+                        && !peer_id.is_empty()
+                        && hash.len() == 64
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "invalid outbox baseline"
+                );
+                self.baselines
+                    .entry(workspace)
+                    .or_default()
+                    .entry(peer_id)
+                    .or_default()
+                    .insert(relative_path, hash);
+            }
+            QueueOp::BaselineRemove {
+                workspace,
+                peer_id,
+                relative_path,
+            } => {
+                if let Some(baseline) = self
+                    .baselines
+                    .get_mut(&workspace)
+                    .and_then(|peers| peers.get_mut(&peer_id))
+                {
+                    baseline.remove(&relative_path);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn enqueue(&mut self, workspace: &Path, peer: &str, message: &V) -> Result<()> {
+        let event = json!({
+            "workspace": workspace,
+            "peerId": peer,
+            "message": metadata_message(message)?
+        });
+        self.insert_event(event.clone());
+        self.record(QueueOp::Upsert { event });
+        Ok(())
+    }
+}
+fn journal_path(path: &Path) -> PathBuf {
+    path.with_extension("journal")
+}
+fn read_journal(path: &Path, key: Option<&crate::sealed::DataKey>) -> Result<(Vec<QueueOp>, bool)> {
+    if !path.try_exists()? {
+        return Ok((Vec::new(), false));
+    }
+    ensure!(
+        std::fs::metadata(path)?.len() <= OUTBOX_MAX_JOURNAL_BYTES,
+        "outbox journal exceeds its size limit"
+    );
+    let mut file = fs::File::open(path)?;
+    let mut ops = Vec::new();
+    let mut truncated = false;
+    loop {
+        let mut header = [0; 4];
+        match file.read(&mut header[..1])? {
+            0 => break,
+            1 => {}
+            _ => unreachable!(),
+        }
+        if let Err(error) = file.read_exact(&mut header[1..]) {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                truncated = true;
+                break;
+            }
+            return Err(error.into());
+        }
+        let length = u32::from_le_bytes(header) as usize;
+        ensure!(
+            (1..=OUTBOX_MAX_RECORD_BYTES).contains(&length),
+            "invalid outbox journal record length"
+        );
+        let mut record = vec![0; length];
+        if let Err(error) = file.read_exact(&mut record) {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                truncated = true;
+                break;
+            }
+            return Err(error.into());
+        }
+        let plain = if record.starts_with(crate::sealed::KEYED) {
+            crate::sealed::open_keyed(
+                key.context("unlock the profile to read the outbox journal")?,
+                crate::vault::QUEUE,
+                &record,
+            )
+        } else {
+            crate::sealed::open(crate::vault::QUEUE, &record)
+        }
+        .context("outbox journal authentication failed")?;
+        ops.push(serde_json::from_slice(&plain)?);
+    }
+    Ok((ops, truncated))
+}
+fn metadata_message(message: &V) -> Result<V> {
+    let fields = message.as_object().context("invalid outbox message")?;
+    Ok(V::Object(
+        fields
+            .iter()
+            .filter(|(key, _)| key.as_str() != "contentBase64")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
+}
+fn same_event_path(left: &V, right: &V) -> bool {
+    left["workspace"] == right["workspace"]
+        && left["peerId"] == right["peerId"]
+        && text(&left["message"], "relativePath")
+            .eq_ignore_ascii_case(text(&right["message"], "relativePath"))
 }
 impl Disk {
     pub fn set(&mut self, root: Option<PathBuf>) {
@@ -208,26 +489,61 @@ impl Disk {
             .unwrap_or_default();
     }
     fn save_baseline(&mut self) -> Result<()> {
-        if let Some(root) = &self.root
-            && let Some(peer) = self.queue.bindings.get(root)
+        if let Some(root) = self.root.clone()
+            && let Some(peer) = self.queue.bindings.get(&root).cloned()
         {
+            let previous = self
+                .queue
+                .baselines
+                .get(&root)
+                .and_then(|peers| peers.get(&peer))
+                .cloned()
+                .unwrap_or_default();
+            let updates: Vec<_> = self
+                .synced
+                .iter()
+                .filter(|(path, hash)| previous.get(*path) != Some(*hash))
+                .map(|(path, hash)| (path.clone(), hash.clone()))
+                .collect();
+            let removals: Vec<_> = previous
+                .keys()
+                .filter(|path| !self.synced.contains_key(*path))
+                .cloned()
+                .collect();
             self.queue
                 .baselines
                 .entry(root.clone())
                 .or_default()
                 .insert(peer.clone(), self.synced.clone());
-            self.queue.save()?;
+            for (relative_path, hash) in updates {
+                self.queue.record(QueueOp::BaselineSet {
+                    workspace: root.clone(),
+                    peer_id: peer.clone(),
+                    relative_path,
+                    hash,
+                });
+            }
+            for relative_path in removals {
+                self.queue.record(QueueOp::BaselineRemove {
+                    workspace: root.clone(),
+                    peer_id: peer.clone(),
+                    relative_path,
+                });
+            }
         }
         Ok(())
     }
     pub fn bind(&mut self, id: &str) -> Result<()> {
-        if let Some(root) = &self.root
+        if let Some(root) = self.root.clone()
             && !id.is_empty()
-            && self.queue.bindings.get(root).is_none_or(|b| b != id)
+            && self.queue.bindings.get(&root).is_none_or(|b| b != id)
         {
             self.queue.bindings.insert(root.clone(), id.into());
             self.restore_baseline();
-            self.queue.save()?
+            self.queue.record(QueueOp::Bind {
+                workspace: root,
+                peer_id: id.into(),
+            });
         }
         Ok(())
     }
@@ -240,6 +556,61 @@ impl Disk {
             })
             .map(|e| &e["message"])
     }
+    pub fn replay_event(&mut self, id: &str, index: usize) -> Result<Option<V>> {
+        let Some((event_index, event)) = self
+            .queue
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| {
+                self.root.as_deref() == Some(Path::new(text(event, "workspace")))
+                    && event["peerId"] == id
+            })
+            .nth(index)
+            .map(|(event_index, event)| (event_index, event.clone()))
+        else {
+            return Ok(None);
+        };
+        let root = Path::new(text(&event, "workspace"));
+        let mut message = event["message"].clone();
+        let original_action = text(&message, "action").to_owned();
+        let path = target(root, text(&message, "relativePath"), false)?;
+        if path.is_dir() {
+            message["action"] = json!("addDir");
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("hash");
+                fields.remove("contentBase64");
+            }
+        } else if path.try_exists()? {
+            let data = zeroize::Zeroizing::new(bytes(&path)?);
+            message["action"] = json!(if matches!(original_action.as_str(), "add" | "addDir") {
+                "add"
+            } else {
+                "change"
+            });
+            message["hash"] = json!(hash(&data));
+            message["contentBase64"] = json!(STANDARD.encode(data.as_slice()));
+        } else {
+            message["action"] = json!(if original_action == "unlinkDir" {
+                "unlinkDir"
+            } else {
+                "unlink"
+            });
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("hash");
+                fields.remove("contentBase64");
+            }
+        }
+        let mut updated_event = event;
+        updated_event["message"] = metadata_message(&message)?;
+        if self.queue.events[event_index] != updated_event {
+            self.queue.events[event_index] = updated_event.clone();
+            self.queue.record(QueueOp::Upsert {
+                event: updated_event,
+            });
+        }
+        Ok(Some(message))
+    }
     pub fn ack(&mut self, id: &str, sync: &str) -> Result<()> {
         if let Some(i) = self.queue.events.iter().position(|e| {
             self.root.as_deref() == Some(Path::new(text(e, "workspace")))
@@ -249,6 +620,11 @@ impl Disk {
             let e = self.queue.events.remove(i);
             let m = &e["message"];
             let rel = text(m, "relativePath");
+            self.queue.record(QueueOp::Ack {
+                workspace: PathBuf::from(text(&e, "workspace")),
+                peer_id: text(&e, "peerId").into(),
+                sync_id: sync.into(),
+            });
             match text(m, "action") {
                 "add" | "change" => {
                     self.synced.insert(rel.into(), text(m, "hash").into());
@@ -258,7 +634,7 @@ impl Disk {
                 }
                 _ => {}
             }
-            self.save_baseline()?
+            self.save_baseline()?;
         }
         Ok(())
     }
@@ -302,11 +678,8 @@ impl Disk {
                 m["action"] = json!("unlink")
             }
         }
-        if let Some(id) = self.queue.bindings.get(root) {
-            self.queue
-                .events
-                .push(json!({"workspace":root,"peerId":id,"message":m}));
-            self.queue.save()?;
+        if let Some(id) = self.queue.bindings.get(root).cloned() {
+            self.queue.enqueue(root, &id, &m)?;
         }
         Ok(Some(m))
     }

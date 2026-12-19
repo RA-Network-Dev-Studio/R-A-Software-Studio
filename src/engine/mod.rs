@@ -411,7 +411,10 @@ impl Hub {
             self.peer_send(msg("SYNC_READY"))
         }
         if let Some((_, tx)) = self.clients.get(id) {
-            for m in self.disk.replay(peer) {
+            let count = self.disk.replay(peer).count();
+            for index in 0..count {
+                let m = block_in_place(|| self.disk.replay_event(peer, index))?
+                    .context("outbox entry disappeared during replay")?;
                 tokio::time::timeout(ms(6000), tx.send(Arc::new(m.clone()))).await??;
             }
         }
@@ -822,6 +825,9 @@ impl Hub {
         Ok(())
     }
     fn tick(&mut self) {
+        if let Err(e) = self.disk.queue.flush_due() {
+            self.publish(error(e));
+        }
         if self
             .retry
             .as_ref()
@@ -995,6 +1001,7 @@ async fn run(
     health.tick().await;
     loop {
         let watching = h.main.watch.is_some() || h.core.watch.is_some();
+        let ticking = watching || h.disk.queue.save_pending();
         let deadline = [
             h.main.next.filter(|_| !h.main.scanning),
             h.core.next.filter(|_| !h.core.scanning),
@@ -1005,7 +1012,7 @@ async fn run(
         .min()
         .unwrap_or_else(|| Instant::now() + ms(60000));
         let event = tokio::select! {
-        _=tick.tick(),if watching=>{h.tick();continue},
+        _=tick.tick(),if ticking=>{h.tick();continue},
         _=tokio::time::sleep_until(deadline.into()),if !watching=>{h.tick();continue},
         _=health.tick(), if h.diagnostics=>{h.diagnose();continue},
         item=rx.recv()=>match item{None=>break,Some(e)=>e}
@@ -1051,5 +1058,8 @@ async fn run(
                 }
             }
         }
+    }
+    if let Err(e) = block_in_place(|| h.disk.queue.flush()) {
+        h.publish(error(e));
     }
 }

@@ -37,18 +37,184 @@ fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     fs::write(root.join("a"), "second")?;
     let m = d.local("a", "change", "host")?.context("event")?;
     assert!(d.local("a", "change", "host")?.is_none());
-    let id = text(&m, "syncId");
+    let id = text(&m, "syncId").to_owned();
+    d.queue.flush()?;
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
-    assert_eq!(d.replay("peer").next(), Some(&m));
-    d.ack("other", id)?;
+    assert_eq!(d.replay_event("peer", 0)?, Some(m));
+    d.ack("other", &id)?;
     d.set(Some(tmp.path().into()));
-    d.ack("peer", id)?;
+    d.ack("peer", &id)?;
     assert_eq!(d.replay("peer").count(), 0);
     d.set(Some(root));
     assert_eq!(d.replay("peer").count(), 1);
-    d.ack("peer", id)?;
+    d.ack("peer", &id)?;
+    d.queue.flush()?;
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
     assert_eq!(d.replay("peer").count(), 0);
+    Ok(())
+}
+#[test]
+fn outbox_coalesces_repeated_changes_for_one_path() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    disk.bind("peer")?;
+    let path = tmp.path().join("repo/large.bin");
+    fs::write(&path, vec![b'a'; 1024 * 1024])?;
+    disk.local("large.bin", "add", "host")?;
+    fs::write(&path, vec![b'b'; 1024 * 1024])?;
+    disk.local("large.bin", "change", "host")?;
+    assert_eq!(disk.replay("peer").count(), 1);
+    let queued = disk.replay("peer").next().context("queued event")?;
+    assert!(queued.get("contentBase64").is_none());
+    Ok(())
+}
+#[test]
+fn outbox_replay_reads_latest_file_contents() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    disk.bind("peer")?;
+    let path = tmp.path().join("repo/large.bin");
+    fs::write(&path, vec![b'a'; 1024 * 1024])?;
+    disk.local("large.bin", "add", "host")?;
+    fs::write(&path, b"latest")?;
+    disk.queue.flush()?;
+    disk.queue = Queue::load(tmp.path().join("queue"), None)?;
+    let queued = disk.replay_event("peer", 0)?.context("queued event")?;
+    use base64::Engine as _;
+    let payload = base64::engine::general_purpose::STANDARD
+        .decode(queued["contentBase64"].as_str().context("content")?)?;
+    assert!(
+        payload == b"latest",
+        "replay did not read the latest file state"
+    );
+    let sync_id = text(&queued, "syncId").to_owned();
+    disk.ack("peer", &sync_id)?;
+    let (_remote_tmp, mut remote) = folder()?;
+    fs::write(
+        remote
+            .root
+            .as_ref()
+            .context("remote root")?
+            .join("large.bin"),
+        b"remote",
+    )?;
+    let remote_edit = remote
+        .local("large.bin", "add", "peer")?
+        .context("remote edit")?;
+    assert!(disk.apply(&remote_edit)?.is_none());
+    assert_eq!(fs::read(path)?, b"remote");
+    Ok(())
+}
+#[test]
+fn outbox_replay_converts_a_deleted_file_to_unlink() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    disk.bind("peer")?;
+    let path = tmp.path().join("repo/large.bin");
+    fs::write(&path, "queued")?;
+    disk.local("large.bin", "add", "host")?;
+    fs::remove_file(&path)?;
+    let event = disk.replay_event("peer", 0)?.context("queued event")?;
+    assert_eq!(event["action"], "unlink");
+    assert!(event.get("contentBase64").is_none());
+    disk.ack("peer", text(&event, "syncId"))?;
+    let (_remote_tmp, mut remote) = folder()?;
+    fs::write(
+        remote
+            .root
+            .as_ref()
+            .context("remote root")?
+            .join("large.bin"),
+        b"restored",
+    )?;
+    let remote_add = remote
+        .local("large.bin", "add", "peer")?
+        .context("remote add")?;
+    assert!(disk.apply(&remote_add)?.is_none());
+    assert_eq!(fs::read(path)?, b"restored");
+    Ok(())
+}
+#[test]
+fn outbox_metadata_stays_small_for_many_large_files() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    disk.bind("peer")?;
+    for index in 0..32 {
+        let name = format!("large-{index}.bin");
+        fs::write(tmp.path().join("repo").join(&name), vec![b'x'; 1024 * 1024])?;
+        disk.local(&name, "add", "host")?;
+    }
+    let metadata_bytes: usize = disk
+        .replay("peer")
+        .map(|event| serde_json::to_vec(event).map(|event| event.len()))
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .sum();
+    assert_eq!(disk.replay("peer").count(), 32);
+    assert!(
+        metadata_bytes < 1_000_000,
+        "metadata outbox used {metadata_bytes} bytes"
+    );
+    disk.queue.flush()?;
+    let journal = tmp.path().join("queue").with_extension("journal");
+    assert!(fs::metadata(journal)?.len() < 1_000_000);
+    disk.queue = Queue::load(tmp.path().join("queue"), None)?;
+    assert_eq!(disk.replay("peer").count(), 32);
+    Ok(())
+}
+#[test]
+fn outbox_persistence_is_debounced() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    let outbox = tmp.path().join("queue");
+    let journal = outbox.with_extension("journal");
+    disk.bind("peer")?;
+    fs::write(tmp.path().join("repo/a"), "queued")?;
+    disk.local("a", "add", "host")?;
+    assert!(!outbox.exists());
+    assert!(!journal.exists());
+    std::thread::sleep(Duration::from_millis(400));
+    disk.queue.flush_due()?;
+    assert!(journal.exists());
+    let restored = Queue::load(outbox, None)?;
+    let mut reopened = Disk::default();
+    reopened.queue = restored;
+    reopened.set(Some(tmp.path().join("repo")));
+    assert_eq!(reopened.replay("peer").count(), 1);
+    Ok(())
+}
+#[test]
+fn legacy_outbox_payloads_migrate_to_metadata_only_storage() -> Result<()> {
+    let (tmp, _) = folder()?;
+    let outbox = tmp.path().join("queue");
+    let workspace = tmp.path().join("repo");
+    let legacy = json!({
+        "workspaces": [[workspace.to_string_lossy(), "peer"]],
+        "events": [{
+            "workspace": workspace,
+            "peerId": "peer",
+            "message": {
+                "type": "FILE_SYNC_EVENT",
+                "timestamp": now(),
+                "syncId": "legacy-sync",
+                "originHost": "host",
+                "relativePath": "a",
+                "action": "add",
+                "hash": "0".repeat(64),
+                "contentBase64": "bGVnYWN5"
+            }
+        }],
+        "baselines": {}
+    });
+    crate::vault::save_with(
+        &outbox,
+        crate::vault::QUEUE,
+        serde_json::to_vec(&legacy)?,
+        None,
+    )?;
+    let _ = Queue::load(outbox.clone(), None)?;
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&crate::vault::read(&outbox, crate::vault::QUEUE, false)?)?;
+    assert!(
+        migrated["events"][0]["message"]
+            .get("contentBase64")
+            .is_none()
+    );
     Ok(())
 }
 #[test]
@@ -659,6 +825,7 @@ fn immediate_edit_after_remote_write_and_baseline_after_reopen() -> Result<()> {
     fs::write(&source, "remote")?;
     let first = from.local("a", "add", "host")?.context("first event")?;
     assert!(to.apply(&first)?.is_none());
+    to.queue.flush()?;
     assert!(to.local("a", "change", "receiver")?.is_none());
     fs::write(&destination, "immediate local edit")?;
     assert!(to.local("a", "change", "receiver")?.is_some());
