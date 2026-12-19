@@ -2498,11 +2498,29 @@ pub fn metadata(root: &Path, rel: &str, action: &str) -> Result<V> {
     }
     Ok(m)
 }
-pub fn snapshot(root: &Path, key: Option<crate::sealed::DataKey>) -> Result<V> {
+pub fn snapshot(
+    root: &Path,
+    key: Option<crate::sealed::DataKey>,
+    recovery_key: Option<crate::recovery::RecoveryKey>,
+    retention_count: usize,
+    retention_bytes: u64,
+) -> Result<V> {
     ensure!(root.is_dir(), "missing folder");
-    let out = root.join(".studio-snapshots");
+    let appdata = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA")?);
+    let canonical_root = root.canonicalize()?;
+    let workspace_id = hex::encode(Sha256::digest(
+        canonical_root
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .as_bytes(),
+    ));
+    let out = appdata
+        .join("RA-Studio-Rust")
+        .join("snapshots")
+        .join(workspace_id);
     fs::create_dir_all(&out)?;
     ensure!(!link(&fs::symlink_metadata(&out)?), "unsafe destination");
+    crate::vault::secure_dir(&out)?;
     let name: String = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -2526,11 +2544,13 @@ pub fn snapshot(root: &Path, key: Option<crate::sealed::DataKey>) -> Result<V> {
         .prefix(".pending-")
         .tempdir_in(&out)?;
     let path = stage.path().join(&file);
-    let mut zip = zip::ZipWriter::new_stream(crate::archive::Writer::new(
+    let mut zip = zip::ZipWriter::new_stream(crate::archive::Writer::new_with_recovery(
         fs::File::create_new(&path)?,
         key.as_ref(),
+        recovery_key.as_ref(),
     )?);
     drop(key);
+    drop(recovery_key);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(6));
@@ -2565,11 +2585,48 @@ pub fn snapshot(root: &Path, key: Option<crate::sealed::DataKey>) -> Result<V> {
     archive.sync_all()?;
     let size = archive.metadata()?.len();
     drop(archive);
+    ensure!(
+        size <= retention_bytes,
+        "snapshot exceeds the configured retention size limit"
+    );
     let dest = out.join(&file);
     fs::rename(path, &dest)?;
+    let pruned = prune_snapshots(&out, retention_count.clamp(1, 100), retention_bytes)?;
     Ok(
-        json!({"type":"SNAPSHOT_RESULT","success":true,"fileName":file,"filePath":dest,"sizeBytes":size,"timestamp":now()}),
+        json!({"type":"SNAPSHOT_RESULT","success":true,"fileName":file,"filePath":dest,"sizeBytes":size,"timestamp":now(),"prunedFiles":pruned}),
     )
+}
+
+fn prune_snapshots(directory: &Path, max_count: usize, max_bytes: u64) -> Result<Vec<PathBuf>> {
+    let mut snapshots = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".zip.enc"))
+        {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        snapshots.push((entry.path(), metadata.len(), metadata.modified()?));
+    }
+    snapshots.sort_by_key(|(_, _, modified)| *modified);
+    let mut total = snapshots.iter().try_fold(0u64, |total, (_, size, _)| {
+        total.checked_add(*size).context("snapshot size overflow")
+    })?;
+    let mut pruned = Vec::new();
+    while snapshots.len() > max_count || total > max_bytes {
+        let Some((path, size, _)) = snapshots.first() else {
+            break;
+        };
+        fs::remove_file(path)?;
+        pruned.push(path.clone());
+        total = total.saturating_sub(*size);
+        snapshots.remove(0);
+    }
+    Ok(pruned)
 }
 
 pub(crate) fn preview(root: &Path, rel: &str) -> Result<Vec<u8>> {

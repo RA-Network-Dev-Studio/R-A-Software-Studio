@@ -268,11 +268,12 @@ impl Studio {
         let Some(session) = state.auth.as_ref().and_then(|a| a.session.as_ref()) else {
             return Engine::stopped();
         };
-        let Ok(identity) = session.peer_key().and_then(|k| {
+        let Ok(mut identity) = session.peer_key().and_then(|k| {
             crate::engine::channel::Identity::new(k, store.dir.clone(), session.data_key())
         }) else {
             return Engine::stopped();
         };
+        identity.set_recovery_key(session.recovery_key().cloned());
         let (engine, rx) = Engine::start(
             std::sync::Arc::new(identity),
             store
@@ -576,6 +577,18 @@ impl Studio {
                 let note = l.pending.take().unwrap_or_default();
                 if v["success"] == true && v["fileName"].is_string() {
                     let mut list = self.state.store.snapshots.clone();
+                    let pruned = v["prunedFiles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(V::as_str)
+                        .collect::<HashSet<_>>();
+                    list.retain(|snapshot| {
+                        snapshot
+                            .file_path
+                            .as_deref()
+                            .is_none_or(|path| !pruned.contains(path))
+                    });
                     prepend(
                         &mut list,
                         Snapshot {
@@ -736,7 +749,24 @@ impl Studio {
         if self.live.pending.is_some() {
             return;
         }
-        if let Err(e) = self.engine.send(msg("SNAPSHOT_CREATE")) {
+        let mut request = msg("SNAPSHOT_CREATE");
+        request["retentionCount"] = json!(
+            self.state
+                .store
+                .get("snapshotRetentionCount", "20")
+                .parse::<usize>()
+                .unwrap_or(20)
+                .clamp(1, 100)
+        );
+        request["retentionBytes"] = json!(
+            self.state
+                .store
+                .get("snapshotRetentionBytes", "1073741824")
+                .parse::<u64>()
+                .unwrap_or(1_073_741_824)
+                .clamp(16 * 1024 * 1024, 100 * 1024 * 1024 * 1024)
+        );
+        if let Err(e) = self.engine.send(request) {
             self.state.status = e.to_string()
         } else {
             self.live.pending = Some(self.live.field("snapshot").trim().into())

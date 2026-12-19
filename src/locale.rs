@@ -158,6 +158,50 @@ pub fn message(key: &'static str) -> &'static str {
             "Local checks only. Runtime memory contents are outside scope."
         }
         (false, "security.scan_scope") => "בדיקות מקומיות בלבד. תוכן הזיכרון בזמן ריצה אינו נבדק.",
+        (true, "recovery.restore_title") => "Restore with a recovery key",
+        (false, "recovery.restore_title") => "שחזור באמצעות מפתח שחזור",
+        (true, "recovery.restore_detail") => {
+            "Enter your recovery key and choose a new password for this profile."
+        }
+        (false, "recovery.restore_detail") => "הזינו מפתח שחזור ובחרו סיסמה חדשה לפרופיל.",
+        (true, "recovery.key_label") => "Recovery key",
+        (false, "recovery.key_label") => "מפתח שחזור",
+        (true, "recovery.new_password") => "New profile password",
+        (false, "recovery.new_password") => "סיסמה חדשה לפרופיל",
+        (true, "recovery.confirm_password") => "Confirm new password",
+        (false, "recovery.confirm_password") => "אימות סיסמה חדשה",
+        (true, "recovery.open") => "Restore with recovery key",
+        (false, "recovery.open") => "שחזור באמצעות מפתח שחזור",
+        (true, "recovery.restore") => "Restore profile",
+        (false, "recovery.restore") => "שחזור פרופיל",
+        (true, "recovery.cancel") => "Cancel",
+        (false, "recovery.cancel") => "ביטול",
+        (true, "recovery.password_mismatch") => "The new passwords do not match.",
+        (false, "recovery.password_mismatch") => "הסיסמאות החדשות אינן תואמות.",
+        (true, "recovery.title") => "Portable recovery key",
+        (false, "recovery.title") => "מפתח שחזור נייד",
+        (true, "recovery.detail") => {
+            "Create a one-time 256-bit key for restoring this profile on another computer."
+        }
+        (false, "recovery.detail") => "צרו מפתח חד־פעמי בן 256 סיביות לשחזור הפרופיל במחשב אחר.",
+        (true, "recovery.create") => "Create and show recovery key",
+        (false, "recovery.create") => "יצירה והצגת מפתח שחזור",
+        (true, "recovery.copy") => "Copy key",
+        (false, "recovery.copy") => "העתקת מפתח",
+        (true, "recovery.copied") => "Recovery key copied; store it somewhere safe.",
+        (false, "recovery.copied") => "מפתח השחזור הועתק; שמרו אותו במקום בטוח.",
+        (true, "recovery.dismiss") => "Hide key",
+        (false, "recovery.dismiss") => "הסתרת המפתח",
+        (true, "recovery.warning") => {
+            "This key is shown once. Anyone holding it can restore this profile."
+        }
+        (false, "recovery.warning") => "המפתח יוצג פעם אחת. כל מי שמחזיק בו יכול לשחזר את הפרופיל.",
+        (true, "snapshot.retention") => "Snapshot retention",
+        (false, "snapshot.retention") => "שמירת תמונות מצב",
+        (true, "snapshot.count") => "Maximum snapshots",
+        (false, "snapshot.count") => "מספר תמונות מצב מרבי",
+        (true, "snapshot.size") => "Maximum total size",
+        (false, "snapshot.size") => "נפח כולל מרבי",
         _ => key,
     }
 }

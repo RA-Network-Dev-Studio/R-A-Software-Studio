@@ -63,6 +63,7 @@ hyper-util = {version="0.1",features=["tokio"]}
 http-body-util = "0.1"
 ringbuf = "0.6"
 ring = "0.17.14"
+data-encoding = "2.11.1"
 
 [profile.dev.package.argon2]
 opt-level=3

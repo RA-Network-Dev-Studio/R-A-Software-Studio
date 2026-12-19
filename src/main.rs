@@ -15,6 +15,7 @@ mod live;
 mod locale;
 mod measure;
 mod media;
+mod recovery;
 mod repair;
 mod screens;
 mod sealed;
@@ -265,6 +266,28 @@ fn main() {
                 1
             },
         );
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--export-snapshot-recovery")) {
+        let (Some(src), Some(dst)) = (args.next(), args.next()) else {
+            std::process::exit(2)
+        };
+        use std::io::Read;
+        let mut code = zeroize::Zeroizing::new(String::new());
+        let result = std::io::stdin()
+            .take(4097)
+            .read_to_string(&mut code)
+            .map_err(anyhow::Error::from)
+            .and_then(|length| {
+                anyhow::ensure!(length <= 4096, "recovery key length");
+                recovery::decode(code.trim())
+            })
+            .and_then(|key| {
+                archive::export_with_recovery(src.as_ref(), dst.as_ref(), None, Some(&key))
+            });
+        if result.is_err() {
+            std::process::exit(1)
+        }
+        return;
     }
     if command.as_deref() == Some(std::ffi::OsStr::new("--export-snapshot")) {
         let (Some(src), Some(dst)) = (args.next(), args.next()) else {

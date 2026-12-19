@@ -5400,6 +5400,7 @@ dependencies = [
  "bytes",
  "chrono",
  "cpal",
+ "data-encoding",
  "futures-util",
  "getrandom 0.3.4",
  "gpui",

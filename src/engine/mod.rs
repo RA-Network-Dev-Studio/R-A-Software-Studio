@@ -990,6 +990,16 @@ impl Hub {
             "SNAPSHOT_CREATE" => {
                 let root = self.disk.root.clone();
                 let key = self.identity.as_ref().and_then(|i| i.data_key.clone());
+                let recovery_key = self
+                    .identity
+                    .as_ref()
+                    .and_then(|identity| identity.recovery_key.clone());
+                let retention_count =
+                    v["retentionCount"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+                let retention_bytes = v["retentionBytes"]
+                    .as_u64()
+                    .unwrap_or(1_073_741_824)
+                    .clamp(16 * 1024 * 1024, 100 * 1024 * 1024 * 1024);
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
@@ -997,6 +1007,9 @@ impl Hub {
                             &root
                                 .context("No repository folder is currently selected for sync.")?,
                             key,
+                            recovery_key,
+                            retention_count,
+                            retention_bytes,
                         )
                     })
                     .await

@@ -557,7 +557,11 @@ fn archive_filters_and_metadata() -> Result<()> {
         m["sha256"],
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let r = files::snapshot(&dir, None)?;
+    let first = files::snapshot(&dir, None, None, 1, 1_073_741_824)?;
+    let r = files::snapshot(&dir, None, None, 1, 1_073_741_824)?;
+    assert!(!std::path::Path::new(text(&first, "filePath")).exists());
+    assert!(std::path::Path::new(text(&r, "filePath")).exists());
+    assert!(!dir.join(".studio-snapshots").exists());
     let dest = dir.join("export.zip");
     crate::archive::export(std::path::Path::new(text(&r, "filePath")), &dest)?;
     let zip = zip::ZipArchive::new(fs::File::open(dest)?)?;
