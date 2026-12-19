@@ -16,6 +16,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/velocity
+      - name: Install NSIS compiler
+        run: choco install nsis --yes --no-progress
       - name: Build and verify native installer
         run: ./installer/package.ps1
       - name: Install and remove standard Setup on the runner
