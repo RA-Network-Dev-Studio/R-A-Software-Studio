@@ -28,7 +28,71 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*
 use gpui_platform::application;
 use shell::Studio;
 
+#[cfg(windows)]
+fn initialize_windows_dll_policy() -> Result<(), u32> {
+    use windows_sys::Win32::{
+        Foundation::GetLastError,
+        System::{
+            LibraryLoader::{
+                LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+                SetDefaultDllDirectories, SetDllDirectoryW,
+            },
+            Threading::{ProcessImageLoadPolicy, SetProcessMitigationPolicy},
+        },
+    };
+
+    unsafe {
+        if SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+        ) == 0
+        {
+            return Err(GetLastError());
+        }
+        if SetDllDirectoryW([0].as_ptr()) == 0 {
+            return Err(GetLastError());
+        }
+        let flags = 0b11_u32;
+        if SetProcessMitigationPolicy(
+            ProcessImageLoadPolicy,
+            (&flags as *const u32).cast(),
+            std::mem::size_of_val(&flags),
+        ) == 0
+        {
+            return Err(GetLastError());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn notify_startup_hardening_failure(error: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    let message: Vec<u16> = format!("Windows startup hardening failed (error {error}).")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let title: Vec<u16> = "R&A Studio Velocity"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    if let Err(error) = initialize_windows_dll_policy() {
+        notify_startup_hardening_failure(error);
+        std::process::exit(1);
+    }
+
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     match command.as_ref().and_then(|s| s.to_str()) {
