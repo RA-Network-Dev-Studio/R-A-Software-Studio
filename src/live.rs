@@ -300,6 +300,27 @@ impl Studio {
                     break;
                 }
             }
+            let _ = this.update(cx, |s, cx| {
+                if s.engine.generation != generation || s.state.locked() {
+                    return;
+                }
+                for event in [
+                    serde_json::json!({
+                        "type":"ENGINE_ERROR",
+                        "message":"The engine event stream stopped unexpectedly."
+                    }),
+                    serde_json::json!({
+                        "type":"PEER_STATUS",
+                        "status":"disconnected",
+                        "reason":"The engine task stopped."
+                    }),
+                ] {
+                    if let Err(error) = s.receive(event, cx) {
+                        s.state.status = error.to_string();
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
         engine

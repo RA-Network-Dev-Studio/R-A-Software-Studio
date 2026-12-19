@@ -25,6 +25,13 @@ fn ms(n: u64) -> Duration {
 fn error(e: impl ToString) -> V {
     json!({"type":"ENGINE_ERROR","timestamp":now(),"message":e.to_string()})
 }
+fn join_failure(task: &str, failure: tokio::task::JoinError) -> anyhow::Error {
+    if failure.is_panic() {
+        anyhow::anyhow!("{task} task panicked")
+    } else {
+        anyhow::anyhow!("{task} task was cancelled")
+    }
+}
 type Tx = mpsc::Sender<Event>;
 type Client = mpsc::Sender<Arc<V>>;
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -72,6 +79,7 @@ impl Engine {
         let (cancel, stop) = tokio::sync::oneshot::channel();
         let bus = tx.clone();
         let errors = ui.clone();
+        let thread_errors = ui.clone();
         let result = std::thread::Builder::new()
             .name("studio-engine".into())
             .spawn(move || {
@@ -81,7 +89,20 @@ impl Engine {
                     .build()
                 {
                     Ok(rt) => {
-                        rt.block_on(async move{tokio::select!{biased;_=stop=>{},_=run(bus,rx,ui,interval,identity)=>{}}});
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            rt.block_on(async move {
+                                tokio::select! {
+                                    biased;
+                                    _ = stop => {},
+                                    _ = run(bus, rx, ui, interval, identity) => {},
+                                }
+                            })
+                        }));
+                        if result.is_err() {
+                            let _ = thread_errors.try_send(error(
+                                "The engine worker stopped unexpectedly; connection state was reset.",
+                            ));
+                        }
                         rt.shutdown_timeout(ms(1800))
                     }
                     Err(e) => {
@@ -146,7 +167,11 @@ impl Monitor {
         self.scanning = true;
         let tx = tx.clone();
         tokio::spawn(async move {
-            let result = network::scan(core).await;
+            let task = tokio::spawn(network::scan(core));
+            let result = match task.await {
+                Ok(result) => result,
+                Err(error) => Err(join_failure("Tailnet scan", error)),
+            };
             let _ = tx.send(Event::Scan(core, result)).await;
         });
     }
@@ -269,9 +294,22 @@ impl Hub {
         let identity = self.identity.clone();
         let port = self.port;
         tokio::spawn(async move {
-            if let Err(e) = network::dial(tx.clone(), ip, port, own, name, attempt, identity).await
-            {
-                let _ = tx.send(Event::Failed(attempt, e.to_string())).await;
+            let task = tokio::spawn(network::dial(
+                tx.clone(),
+                ip,
+                port,
+                own,
+                name,
+                attempt,
+                identity,
+            ));
+            let error = match task.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(join_failure("Peer connection", error).to_string()),
+            };
+            if let Some(error) = error {
+                let _ = tx.send(Event::Failed(attempt, error)).await;
             }
         });
     }
@@ -294,6 +332,18 @@ impl Hub {
         }
     }
     fn refresh_voice_watch(&mut self) {
+        let finished: Vec<_> = self
+            .voice_jobs
+            .iter()
+            .filter(|(_, job)| job.is_finished())
+            .map(|(ip, _)| ip.clone())
+            .collect();
+        for ip in finished {
+            self.voice_jobs.remove(&ip);
+            self.publish(error(format!(
+                "Voice-presence monitor for {ip} stopped unexpectedly."
+            )));
+        }
         let wanted: Vec<_> = self
             .identity
             .as_ref()
@@ -836,10 +886,16 @@ fn launch(server: network::Server, addr: SocketAddr) -> tokio::task::JoinHandle<
     tokio::spawn(async move {
         for delay in [0, 1000, 2000, 4000] {
             tokio::time::sleep(ms(delay)).await;
-            if let Err(e) = network::serve(server.clone(), addr).await {
+            let task = tokio::spawn(network::serve(server.clone(), addr));
+            let failure = match task.await {
+                Ok(Ok(())) => Some("listener stopped unexpectedly".to_owned()),
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(join_failure("Network listener", error).to_string()),
+            };
+            if let Some(failure) = failure {
                 let _ = server
                     .tx
-                    .send(Event::Publish(error(format!("{addr}: {e}"))))
+                    .send(Event::Publish(error(format!("{addr}: {failure}"))))
                     .await;
             }
         }

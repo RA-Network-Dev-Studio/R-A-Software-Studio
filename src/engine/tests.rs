@@ -12,6 +12,12 @@ fn folder() -> Result<(tempfile::TempDir, Disk)> {
     d.queue = Queue::load(tmp.path().join("queue"), None)?;
     Ok((tmp, d))
 }
+#[tokio::test]
+async fn join_failure_does_not_expose_panic_payload() {
+    let task = tokio::spawn(async { panic!("fixture panic payload") });
+    let failure = join_failure("Network listener", task.await.unwrap_err());
+    assert_eq!(failure.to_string(), "Network listener task panicked");
+}
 #[test]
 fn offline_queue_replay_scoped_ack_and_restart() -> Result<()> {
     let (tmp, mut d) = folder()?;

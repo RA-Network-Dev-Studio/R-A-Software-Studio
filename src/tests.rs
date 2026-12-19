@@ -369,3 +369,34 @@ fn dll_search_policy_excludes_rogue_current_directory() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn single_instance_mutex_rejects_duplicate_and_releases_cleanly() -> Result<()> {
+    let name = format!("Local\\RAStudioVelocity-test-{}", uuid::Uuid::new_v4());
+    let first = crate::acquire_instance_mutex(&name)
+        .map_err(|error| anyhow::anyhow!("CreateMutexW failed with Windows error {error}"))?;
+    assert!(first.is_some());
+    let second = crate::acquire_instance_mutex(&name)
+        .map_err(|error| anyhow::anyhow!("CreateMutexW failed with Windows error {error}"))?;
+    assert!(second.is_none());
+    drop(first);
+    assert!(
+        crate::acquire_instance_mutex(&name)
+            .map_err(|error| anyhow::anyhow!("CreateMutexW failed with Windows error {error}"))?
+            .is_some()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn panic_crash_report_contains_no_panic_payload() -> Result<()> {
+    let app_data = tempfile::tempdir()?;
+    let path = crate::write_sanitized_crash_report_at(app_data.path())?;
+    let report = std::fs::read_to_string(path)?;
+    assert!(report.contains("Panic payload and stack trace omitted"));
+    assert!(!report.contains("fixture-password"));
+    assert!(!report.contains("fixture-secret-token"));
+    Ok(())
+}
