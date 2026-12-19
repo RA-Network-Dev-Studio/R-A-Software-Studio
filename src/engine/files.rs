@@ -1,6 +1,10 @@
 use super::protocol::*;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ignore::{
+    Match,
+    gitignore::{Gitignore, GitignoreBuilder},
+};
 use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
 use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
@@ -9,6 +13,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -22,19 +27,166 @@ const OUTBOX_MAX_RECORD_BYTES: usize = 1 << 20;
 const MAX_PENDING_APPROVALS: usize = 100;
 fn ignored(name: &str, core: bool) -> bool {
     let name = name.to_ascii_lowercase();
-    matches!(name.as_str(), ".git" | "node_modules" | "dist" | ".next")
-        || if core {
-            matches!(
-                name.as_str(),
-                "dist-release" | "dist-electron" | "release" | "build" | ".ra-snapshots" | "target"
-            )
-        } else {
-            matches!(
-                name.as_str(),
-                ".studio-snapshots" | ".ds_store" | "thumbs.db" | ".ra-studio-sync-outbox-v2.json"
-            ) || name.starts_with(".ra-part-")
-                || name.starts_with(".ra-studio-sync-outbox-")
+    matches!(
+        name.as_str(),
+        ".git"
+            | "node_modules"
+            | "dist"
+            | ".next"
+            | "bin"
+            | "obj"
+            | ".venv"
+            | "__pycache__"
+            | ".idea"
+            | ".vs"
+            | "coverage"
+            | "out"
+    ) || if core {
+        matches!(
+            name.as_str(),
+            "dist-release" | "dist-electron" | "release" | "build" | ".ra-snapshots" | "target"
+        )
+    } else {
+        matches!(
+            name.as_str(),
+            ".studio-snapshots" | ".ds_store" | "thumbs.db" | ".ra-studio-sync-outbox-v2.json"
+        ) || name.starts_with(".ra-part-")
+            || name.starts_with(".ra-studio-sync-outbox-")
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkipReason {
+    IgnoreRule,
+    SizeLimit,
+    Internal,
+}
+impl SkipReason {
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Self::IgnoreRule => Some("ignore"),
+            Self::SizeLimit => Some("size"),
+            Self::Internal => None,
         }
+    }
+}
+pub(super) struct IgnoreRules {
+    root: PathBuf,
+    core: bool,
+    matchers: Vec<(PathBuf, Gitignore)>,
+}
+impl IgnoreRules {
+    pub(super) fn load(root: &Path, core: bool) -> Result<(Self, HashMap<String, SkipReason>)> {
+        let mut rules = Self {
+            root: root.to_path_buf(),
+            core,
+            matchers: Vec::new(),
+        };
+        let mut skipped = HashMap::new();
+        rules.scan_directory(root, &mut skipped)?;
+        Ok((rules, skipped))
+    }
+    fn add_matcher(&mut self, directory: &Path) -> Result<()> {
+        let mut builder = GitignoreBuilder::new(directory);
+        for name in [".gitignore", ".rastudioignore"] {
+            let path = directory.join(name);
+            if path.is_file()
+                && let Some(error) = builder.add(path)
+            {
+                return Err(error.into());
+            }
+        }
+        let matcher = builder.build()?;
+        if !matcher.is_empty() {
+            self.matchers.push((directory.to_path_buf(), matcher));
+        }
+        Ok(())
+    }
+    pub(super) fn reason(&self, path: &Path, is_dir: bool) -> Option<(String, SkipReason)> {
+        let relative = path.strip_prefix(&self.root).ok()?;
+        let components: Vec<_> = relative.components().collect();
+        let mut current = self.root.clone();
+        let mut ignored_at: Option<PathBuf> = None;
+        for (index, component) in components.iter().enumerate() {
+            let name = component.as_os_str().to_string_lossy();
+            current.push(component.as_os_str());
+            if ignored(&name, self.core) {
+                let reason = if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    ".studio-snapshots"
+                        | ".ds_store"
+                        | "thumbs.db"
+                        | ".ra-studio-sync-outbox-v2.json"
+                ) || name.starts_with(".ra-part-")
+                    || name.starts_with(".ra-studio-sync-outbox-")
+                {
+                    SkipReason::Internal
+                } else {
+                    SkipReason::IgnoreRule
+                };
+                let rel = current.strip_prefix(&self.root).ok()?.to_string_lossy();
+                return Some((rel.replace('\\', "/"), reason));
+            }
+            let parent_ignored = ignored_at.is_some();
+            let mut current_match = None;
+            let is_current_dir = index + 1 < components.len() || is_dir;
+            for (base, matcher) in self
+                .matchers
+                .iter()
+                .filter(|(base, _)| current.starts_with(base))
+            {
+                let candidate = current.strip_prefix(base).ok()?;
+                match matcher.matched(candidate, is_current_dir) {
+                    Match::Ignore(_) => current_match = Some(current.clone()),
+                    Match::Whitelist(_) => current_match = None,
+                    Match::None => {}
+                }
+            }
+            if !parent_ignored {
+                ignored_at = current_match;
+            }
+        }
+        let ignored_path = ignored_at?;
+        let rel = ignored_path
+            .strip_prefix(&self.root)
+            .ok()?
+            .to_string_lossy();
+        Some((rel.replace('\\', "/"), SkipReason::IgnoreRule))
+    }
+    fn scan_directory(
+        &mut self,
+        directory: &Path,
+        skipped: &mut HashMap<String, SkipReason>,
+    ) -> Result<()> {
+        self.add_matcher(directory)?;
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if link(&metadata) {
+                continue;
+            }
+            let is_dir = metadata.is_dir();
+            if let Some((relative, reason)) = self.reason(&path, is_dir) {
+                if reason.key().is_some() {
+                    skipped.insert(relative, reason);
+                }
+                continue;
+            }
+            if is_dir {
+                self.scan_directory(&path, skipped)?;
+            } else if metadata.is_file() && metadata.len() > MAX {
+                let relative = path.strip_prefix(&self.root)?.to_string_lossy();
+                skipped.insert(relative.replace('\\', "/"), SkipReason::SizeLimit);
+            }
+        }
+        Ok(())
+    }
+}
+fn is_ignore_file(path: &str) -> bool {
+    matches!(
+        Path::new(path).file_name().and_then(|name| name.to_str()),
+        Some(".gitignore" | ".rastudioignore")
+    )
 }
 fn sensitive_path(path: &str) -> bool {
     let path = path.replace('\\', "/").to_ascii_lowercase();
@@ -556,6 +708,7 @@ pub struct ChunkOutcome {
 #[derive(Default)]
 pub struct Disk {
     pub root: Option<PathBuf>,
+    ignore_rules: Option<IgnoreRules>,
     known: HashMap<String, String>,
     synced: HashMap<String, String>,
     suppressed: HashMap<String, (Instant, bool)>,
@@ -919,6 +1072,10 @@ fn same_event_path(left: &V, right: &V) -> bool {
 }
 impl Disk {
     pub fn set(&mut self, root: Option<PathBuf>) -> Result<()> {
+        let ignore_rules = root
+            .as_deref()
+            .map(|root| IgnoreRules::load(root, false).map(|(rules, _)| rules))
+            .transpose()?;
         let receive_only = root
             .as_deref()
             .map(read_receive_only)
@@ -931,6 +1088,7 @@ impl Disk {
             .transpose()?
             .unwrap_or_default();
         self.root = root;
+        self.ignore_rules = ignore_rules;
         self.receive_only = receive_only;
         self.known.clear();
         self.transfers.clear();
@@ -1308,6 +1466,15 @@ impl Disk {
         let mut message = event["message"].clone();
         let original_action = text(&message, "action").to_owned();
         let path = target(root, text(&message, "relativePath"), false)?;
+        if self
+            .ignore_rules
+            .as_ref()
+            .and_then(|rules| rules.reason(&path, path.is_dir()))
+            .is_some()
+            || (path.is_file() && fs::metadata(&path)?.len() > MAX)
+        {
+            return Ok(None);
+        }
         if path.is_dir() {
             message["action"] = json!("addDir");
             if let Some(fields) = message.as_object_mut() {
@@ -1392,12 +1559,22 @@ impl Disk {
     }
     pub fn local(&mut self, rel: &str, action: &str, host: &str) -> Result<Option<V>> {
         let root = self.root.as_deref().context("no folder")?;
-        if self.receive_only || is_conflict_copy_path(rel) {
+        if self.receive_only
+            || is_conflict_copy_path(rel)
+            || self
+                .ignore_rules
+                .as_ref()
+                .and_then(|rules| rules.reason(&root.join(rel), false))
+                .is_some()
+        {
             return Ok(None);
         }
         self.suppressed
             .retain(|_, (at, _)| at.elapsed() < Duration::from_millis(2500));
         let p = target(root, rel, false)?;
+        if p.is_file() && fs::metadata(&p)?.len() > MAX {
+            return Ok(None);
+        }
         // Suppress only watcher echoes that still match the state of the remote operation.
         // A file written after a remote write or delete always reaches the hash check below.
         if self
@@ -1440,6 +1617,9 @@ impl Disk {
         }
         if let Some(id) = self.queue.bindings.get(root).cloned() {
             self.queue.enqueue(root, &id, &m)?;
+        }
+        if is_ignore_file(rel) {
+            self.ignore_rules = Some(IgnoreRules::load(root, false)?.0);
         }
         Ok(Some(m))
     }
@@ -1591,6 +1771,9 @@ impl Disk {
                 self.synced.retain(|k, _| !Path::new(k).starts_with(rel));
             }
             _ => bail!("action"),
+        }
+        if is_ignore_file(rel) {
+            self.ignore_rules = Some(IgnoreRules::load(root, false)?.0);
         }
         match action {
             "addDir" | "unlink" | "unlinkDir" => {
@@ -2079,9 +2262,14 @@ fn transfer_progress(id: &str, path: &str, direction: &str, done: u64, total: u6
     })
 }
 pub type Change = (String, &'static str);
+struct WatchState {
+    rules: IgnoreRules,
+    skipped: HashMap<String, SkipReason>,
+}
 pub struct Watch {
     pub root: PathBuf,
     pub rx: tokio::sync::mpsc::Receiver<Change>,
+    state: Arc<Mutex<WatchState>>,
     _handle: notify::RecommendedWatcher,
 }
 impl Watch {
@@ -2091,6 +2279,9 @@ impl Watch {
             root.is_dir() && !link(&fs::symlink_metadata(&root)?),
             "invalid folder"
         );
+        let (rules, skipped) = IgnoreRules::load(&root, core)?;
+        let state = Arc::new(Mutex::new(WatchState { rules, skipped }));
+        let callback_state = state.clone();
         let dir = root.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4096);
         let mut watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
@@ -2099,11 +2290,154 @@ impl Watch {
                 let Ok(rel) = p.strip_prefix(&dir) else {
                     continue;
                 };
-                if rel
-                    .components()
-                    .any(|s| ignored(&s.as_os_str().to_string_lossy(), core))
+                let relative = rel.to_string_lossy().replace('\\', "/");
+                if is_ignore_file(&relative) {
+                    match IgnoreRules::load(&dir, core) {
+                        Ok((rules, skipped)) => {
+                            let mut state = match callback_state.lock() {
+                                Ok(state) => state,
+                                Err(_) => {
+                                    let _ = tx.blocking_send((relative, "ignore-error"));
+                                    continue;
+                                }
+                            };
+                            let previous =
+                                std::mem::replace(&mut *state, WatchState { rules, skipped });
+                            let current_rules = &state.rules;
+                            let mut unskipped = Vec::new();
+                            for path in previous.skipped.keys() {
+                                if state.skipped.contains_key(path) {
+                                    continue;
+                                }
+                                let full_path = dir.join(path);
+                                let Ok(metadata) = fs::symlink_metadata(&full_path) else {
+                                    continue;
+                                };
+                                if link(&metadata) {
+                                    continue;
+                                }
+                                if current_rules
+                                    .reason(&full_path, metadata.is_dir())
+                                    .is_none()
+                                    && (!metadata.is_file() || metadata.len() <= MAX)
+                                {
+                                    if metadata.is_dir() {
+                                        for entry in walkdir::WalkDir::new(&full_path)
+                                            .follow_links(false)
+                                            .into_iter()
+                                            .filter_entry(|entry| {
+                                                current_rules
+                                                    .reason(
+                                                        entry.path(),
+                                                        entry.file_type().is_dir(),
+                                                    )
+                                                    .is_none()
+                                            })
+                                        {
+                                            let Ok(entry) = entry else { continue };
+                                            if entry.file_type().is_file()
+                                                && fs::metadata(entry.path())
+                                                    .is_ok_and(|metadata| metadata.len() <= MAX)
+                                                && let Ok(path) = entry.path().strip_prefix(&dir)
+                                            {
+                                                unskipped.push(
+                                                    path.to_string_lossy().replace('\\', "/"),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        unskipped.push(path.clone());
+                                    }
+                                }
+                            }
+                            drop(state);
+                            let _ = tx.blocking_send((String::new(), "refresh-skipped"));
+                            for path in unskipped {
+                                let _ = tx.blocking_send((path, "change"));
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.blocking_send((relative, "ignore-error"));
+                            continue;
+                        }
+                    }
+                }
+                let mut state = match callback_state.lock() {
+                    Ok(state) => state,
+                    Err(_) => {
+                        let _ = tx.blocking_send((relative, "ignore-error"));
+                        continue;
+                    }
+                };
+                let mut skipped_events = Vec::new();
+                let mut skip_file_event = false;
+                if !p.exists() {
+                    let removed: Vec<_> = state
+                        .skipped
+                        .keys()
+                        .filter(|path| {
+                            *path == &relative
+                                || path
+                                    .strip_prefix(&relative)
+                                    .is_some_and(|suffix| suffix.starts_with('/'))
+                        })
+                        .cloned()
+                        .collect();
+                    for path in removed {
+                        state.skipped.remove(&path);
+                        skipped_events.push((path, "unskip"));
+                    }
+                } else if let Ok(metadata) = fs::symlink_metadata(p)
+                    && !link(&metadata)
                 {
+                    if let Some((path, reason)) = state.rules.reason(p, metadata.is_dir()) {
+                        if reason.key().is_some() && state.skipped.get(&path) != Some(&reason) {
+                            state.skipped.insert(path.clone(), reason);
+                            if let Some(key) = reason.key() {
+                                skipped_events.push((
+                                    path,
+                                    if key == "size" {
+                                        "skip-size"
+                                    } else {
+                                        "skip-ignore"
+                                    },
+                                ));
+                            }
+                        }
+                        skip_file_event = true;
+                    } else if metadata.is_file() && metadata.len() > MAX {
+                        if state.skipped.get(&relative) != Some(&SkipReason::SizeLimit) {
+                            state
+                                .skipped
+                                .insert(relative.clone(), SkipReason::SizeLimit);
+                            skipped_events.push((relative.clone(), "skip-size"));
+                        }
+                        skip_file_event = true;
+                    } else if state.skipped.remove(&relative).is_some() {
+                        skipped_events.push((relative.clone(), "unskip"));
+                    }
+                }
+                drop(state);
+                for (path, action) in skipped_events {
+                    let _ = tx.blocking_send((path, action));
+                }
+                if skip_file_event {
                     continue;
+                }
+                if !p.exists() && matches!(event.kind, EventKind::Remove(_)) {
+                    let action = match event.kind {
+                        EventKind::Remove(notify::event::RemoveKind::Folder) if !core => {
+                            "unlinkDir"
+                        }
+                        EventKind::Remove(_) => "unlink",
+                        _ => continue,
+                    };
+                    let _ = tx.blocking_send((relative, action));
+                    continue;
+                }
+                match fs::symlink_metadata(p) {
+                    Ok(metadata) if !link(&metadata) => {}
+                    _ => continue,
                 }
                 let action = match event.kind {
                     EventKind::Create(_) => "add",
@@ -2119,7 +2453,7 @@ impl Watch {
                     EventKind::Modify(_) => "change",
                     _ => continue,
                 };
-                let _ = tx.blocking_send((rel.to_string_lossy().replace('\\', "/"), action));
+                let _ = tx.blocking_send((relative, action));
             }
         })?;
         watcher.watch(&root, RecursiveMode::Recursive)?;
@@ -2127,7 +2461,25 @@ impl Watch {
             _handle: watcher,
             root,
             rx,
+            state,
         })
+    }
+    pub fn skipped_files(&self) -> Result<Vec<V>> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("skipped-file state is unavailable"))?;
+        let mut skipped: Vec<_> = state
+            .skipped
+            .iter()
+            .filter_map(|(path, reason)| {
+                reason
+                    .key()
+                    .map(|reason| json!({"relativePath":path,"reason":reason}))
+            })
+            .collect();
+        skipped.sort_by_key(|event| text(event, "relativePath").to_owned());
+        Ok(skipped)
     }
 }
 pub fn metadata(root: &Path, rel: &str, action: &str) -> Result<V> {
@@ -2182,10 +2534,16 @@ pub fn snapshot(root: &Path, key: Option<crate::sealed::DataKey>) -> Result<V> {
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(6));
+    let (ignore_rules, _) = IgnoreRules::load(root, false)?;
     for e in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !ignored(&e.file_name().to_string_lossy(), false))
+        .filter_entry(|e| {
+            e.depth() == 0
+                || ignore_rules
+                    .reason(e.path(), e.file_type().is_dir())
+                    .is_none()
+        })
     {
         let e = e?;
         if e.depth() == 0 || link(&fs::symlink_metadata(e.path())?) {

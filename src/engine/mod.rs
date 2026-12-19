@@ -870,6 +870,16 @@ impl Hub {
                 }
                 self.publish(json!({"type":"WATCH_STATUS","active":self.disk.root.is_some(),"folderPath":self.disk.root,"receiveOnly":self.disk.receive_only(),"timestamp":now()}));
                 self.publish(json!({"type":"PENDING_FILE_APPROVAL_LIST","items":self.disk.pending_approvals(),"timestamp":now()}));
+                let skipped = self
+                    .main
+                    .watch
+                    .as_ref()
+                    .map(Watch::skipped_files)
+                    .transpose()?
+                    .unwrap_or_default();
+                self.publish(
+                    json!({"type":"SYNC_SKIPPED_FILES","items":skipped,"timestamp":now()}),
+                );
                 self.resume(true).await?;
             }
             "SET_RECEIVE_ONLY" => {
@@ -1189,6 +1199,48 @@ impl Hub {
             }
         }
         for (rel, a) in self.main.changes(160) {
+            match a {
+                "refresh-skipped" => {
+                    let skipped = self
+                        .main
+                        .watch
+                        .as_ref()
+                        .map(Watch::skipped_files)
+                        .transpose();
+                    match skipped {
+                        Ok(Some(items)) => self.publish(
+                            json!({"type":"SYNC_SKIPPED_FILES","items":items,"timestamp":now()}),
+                        ),
+                        Ok(None) => self.publish(
+                            json!({"type":"SYNC_SKIPPED_FILES","items":[],"timestamp":now()}),
+                        ),
+                        Err(failure) => self.publish(error(failure)),
+                    }
+                    continue;
+                }
+                "skip-ignore" | "skip-size" => {
+                    self.publish(json!({
+                        "type":"SYNC_FILE_SKIPPED",
+                        "relativePath":rel,
+                        "reason":if a == "skip-size" {"size"} else {"ignore"},
+                        "timestamp":now()
+                    }));
+                    continue;
+                }
+                "unskip" => {
+                    self.publish(json!({
+                        "type":"SYNC_FILE_UNSKIPPED",
+                        "relativePath":rel,
+                        "timestamp":now()
+                    }));
+                    continue;
+                }
+                "ignore-error" => {
+                    self.publish(error(crate::locale::message("sync.ignore_invalid")));
+                    continue;
+                }
+                _ => {}
+            }
             match block_in_place(|| {
                 self.disk
                     .local(&rel, a, text(&self.main.scan["self"], "hostName"))

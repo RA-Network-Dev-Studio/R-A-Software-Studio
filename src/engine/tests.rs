@@ -27,6 +27,51 @@ fn incoming_file(relative_path: &str, content: &[u8], sync_id: &str) -> V {
     })
 }
 #[test]
+fn workspace_ignore_files_and_size_limit_report_skipped_reasons() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    fs::create_dir_all(root.join("logs"))?;
+    fs::create_dir_all(root.join("secrets"))?;
+    fs::create_dir_all(root.join("bin"))?;
+    fs::write(root.join(".gitignore"), "logs/\n*.tmp\n")?;
+    fs::write(root.join(".rastudioignore"), "secrets/\n")?;
+    fs::write(root.join("logs/app.log"), "ignored by gitignore")?;
+    fs::write(root.join("secrets/key.txt"), "ignored by studio rules")?;
+    fs::write(root.join("cache.tmp"), "ignored by pattern")?;
+    fs::write(root.join("bin/output"), "ignored by default")?;
+    let large = fs::File::create(root.join("large.bin"))?;
+    large.set_len(15 * 1024 * 1024 + 1)?;
+
+    let (_, skipped) = files::IgnoreRules::load(&root, false)?;
+    assert_eq!(skipped.get("logs"), Some(&files::SkipReason::IgnoreRule));
+    assert_eq!(skipped.get("secrets"), Some(&files::SkipReason::IgnoreRule));
+    assert_eq!(
+        skipped.get("cache.tmp"),
+        Some(&files::SkipReason::IgnoreRule)
+    );
+    assert_eq!(skipped.get("bin"), Some(&files::SkipReason::IgnoreRule));
+    assert_eq!(
+        skipped.get("large.bin"),
+        Some(&files::SkipReason::SizeLimit)
+    );
+    let watcher = files::Watch::start(root.clone(), false)?;
+    let listed = watcher.skipped_files()?;
+    assert!(
+        listed.iter().any(|item| {
+            text(item, "relativePath") == "logs" && text(item, "reason") == "ignore"
+        })
+    );
+    assert!(listed.iter().any(|item| {
+        text(item, "relativePath") == "large.bin" && text(item, "reason") == "size"
+    }));
+
+    fs::write(root.join(".gitignore"), "logs/\n")?;
+    let (rules, refreshed) = files::IgnoreRules::load(&root, false)?;
+    assert!(!refreshed.contains_key("cache.tmp"));
+    assert!(rules.reason(&root.join("cache.tmp"), false).is_none());
+    Ok(())
+}
+#[test]
 fn sensitive_remote_file_is_quarantined_until_approved() -> Result<()> {
     let (tmp, mut disk) = folder()?;
     let root = disk.root.clone().context("workspace root")?;

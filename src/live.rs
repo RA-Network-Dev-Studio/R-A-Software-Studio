@@ -27,6 +27,7 @@ pub struct Live {
     pub activity: Vec<V>,
     pub conflicts: Vec<V>,
     pub pending_approvals: Vec<V>,
+    pub skipped_files: Vec<V>,
     pub receive_only: bool,
     pub chat: Vec<V>,
     chat_edit: Option<String>,
@@ -496,11 +497,26 @@ impl Studio {
                     l.folder.clear();
                     l.receive_only = false;
                     l.pending_approvals.clear();
+                    l.skipped_files.clear();
                     alert = Some(detail.into())
                 } else {
                     l.folder = text(&v, "folderPath").into();
                     l.receive_only = v["receiveOnly"] == true;
                 }
+            }
+            "SYNC_SKIPPED_FILES" => {
+                l.skipped_files = v["items"].as_array().cloned().unwrap_or_default()
+            }
+            "SYNC_FILE_SKIPPED" => {
+                let path = text(&v, "relativePath");
+                l.skipped_files
+                    .retain(|item| text(item, "relativePath") != path);
+                prepend(&mut l.skipped_files, v, 500);
+            }
+            "SYNC_FILE_UNSKIPPED" => {
+                let path = text(&v, "relativePath");
+                l.skipped_files
+                    .retain(|item| text(item, "relativePath") != path);
             }
             "RECEIVE_ONLY_STATUS" => l.receive_only = v["enabled"] == true,
             "PENDING_FILE_APPROVAL_LIST" => {
@@ -1641,6 +1657,35 @@ impl Studio {
                             ))
                         })
                     });
+                if !l.skipped_files.is_empty() {
+                    let mut skipped = group().flex_shrink_0().child(label(
+                        crate::locale::message("sync.skipped_files"),
+                        12.,
+                        MUTED,
+                    ));
+                    for item in &l.skipped_files {
+                        skipped = skipped.child(
+                            row()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(
+                                    mono(text(item, "relativePath"), 11., TEXT)
+                                        .truncate()
+                                        .max_w_full(),
+                                )
+                                .child(label(
+                                    crate::locale::message(if text(item, "reason") == "size" {
+                                        "sync.skipped_size"
+                                    } else {
+                                        "sync.skipped_ignore"
+                                    }),
+                                    11.,
+                                    MUTED,
+                                )),
+                        );
+                    }
+                    list = list.child(skipped);
+                }
                 if let Some((name, local, remote)) = &l.conflict_compare {
                     list = list.child(
                         group()

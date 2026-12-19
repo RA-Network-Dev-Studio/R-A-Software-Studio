@@ -39,6 +39,7 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "pro
 axum = { version = "0.8", features = ["ws"] }
 tokio-tungstenite = "0.29"
 notify = "8"
+ignore = "0.4"
 walkdir = "3.1.1"
 chrono = "0.4.46"
 async-channel = "2.5.0"

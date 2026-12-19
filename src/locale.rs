@@ -76,6 +76,14 @@ pub fn message(key: &'static str) -> &'static str {
         (false, "sync.conflict_receive_only") => {
             "במצב קבלה בלבד אי אפשר להפיץ פתרון מקומי להתנגשות."
         }
+        (true, "sync.skipped_files") => "Skipped files",
+        (false, "sync.skipped_files") => "קבצים שדולגו",
+        (true, "sync.skipped_ignore") => "Ignored by a workspace rule",
+        (false, "sync.skipped_ignore") => "הוחרג לפי כלל בתיקייה",
+        (true, "sync.skipped_size") => "Larger than 15 MB",
+        (false, "sync.skipped_size") => "גדול מ־15 MB",
+        (true, "sync.ignore_invalid") => "Could not read the workspace ignore rules.",
+        (false, "sync.ignore_invalid") => "לא ניתן לקרוא את כללי ההתעלמות בתיקייה.",
         (true, "sync.update") => "Update",
         (false, "sync.update") => "עדכון",
         (true, "sync.remove") => "Remove",
