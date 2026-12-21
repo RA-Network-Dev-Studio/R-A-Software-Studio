@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.2-beta
+
+- Add signed in-app updates with a stable default channel and per-profile early access.
+- Add isolated local profiles, a profile switcher, and a clearer sign-in layout.
+- Clarify Security Center results for Ed25519-signed builds and local builds without a feedback relay.
+- Brand feedback relayed to Discord and preserve supported media attachments.
+
 ## v1.0.1-beta
 
 - Add typed bilingual messages, isolated peer identifiers, and copyable diagnostic summaries.

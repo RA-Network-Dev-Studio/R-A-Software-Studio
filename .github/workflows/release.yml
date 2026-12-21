@@ -93,6 +93,7 @@ jobs:
           assets=("${base}-Installer.exe" "${base}-Setup.exe" "${base}-Portable.zip" SHA256SUMS.txt manifest.sig)
           (
             cd target
+            test -s manifest.sig
             for file in "${assets[@]:0:3}"; do sha256sum -b "$file" | sed 's/ [*]/  /'; done | sort > ../expected
             tr -d '\r' < SHA256SUMS.txt | sort | diff -u ../expected -
           )
