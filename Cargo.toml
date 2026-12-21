@@ -24,7 +24,7 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 aes-gcm = "0.10"
-scrypt = { version = "0.11", default-features = false }
+scrypt = { version = "0.12", default-features = false }
 pbkdf2 = "0.12"
 sha2 = "0.10"
 getrandom = "0.3"
