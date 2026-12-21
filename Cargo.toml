@@ -34,7 +34,7 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization","Win32_Secur
 tempfile = "3"
 winreg = "0.56"
 rusty-leveldb = "4"
-rfd = "0.15"
+rfd = "0.18"
 base64 = "0.22"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "process", "sync", "macros", "io-util"] }
 axum = { version = "0.8", features = ["ws"] }
