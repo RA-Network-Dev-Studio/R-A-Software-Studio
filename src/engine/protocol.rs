@@ -137,6 +137,7 @@ pub fn valid(v: &V) -> bool {
                         && !text(v, "contentBase64").is_empty()
                 }
                 "end" => transfer && valid_sha256(text(v, "sha256")),
+                "abort" => transfer && v.as_object().is_some_and(|object| object.len() == 4),
                 _ => false,
             }
         }

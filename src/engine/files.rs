@@ -19,6 +19,7 @@ use std::{
 use uuid::Uuid;
 const MAX: u64 = 15 * 1024 * 1024;
 const MAX_ACTIVE_CHUNK_TRANSFERS: usize = 4;
+const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PENDING_QUARANTINE_BYTES: u64 = 256 << 20;
 const OUTBOX_DEBOUNCE: Duration = Duration::from_millis(350);
 const OUTBOX_COMPACT_BYTES: u64 = 1 << 20;
@@ -290,7 +291,7 @@ fn link(md: &fs::Metadata) -> bool {
 fn short_alias(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default();
     stem.rsplit_once('~').is_some_and(|(prefix, suffix)| {
-        !prefix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        !prefix.is_empty() && !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
     })
 }
 fn target(root: &Path, rel: &str, core: bool) -> Result<PathBuf> {
@@ -537,7 +538,10 @@ fn validate_partial(root: &Path, path: &Path) -> Result<()> {
 }
 #[derive(Clone)]
 struct PendingTransfer {
+    peer: String,
     relative_path: String,
+    destination: PathBuf,
+    last_activity: Instant,
     action: String,
     origin_host: String,
     sync_id: String,
@@ -1106,11 +1110,11 @@ impl Disk {
             .map(|root| load_approvals(root, queue_path.as_deref()))
             .transpose()?
             .unwrap_or_default();
+        self.discard_transfers(|_| true)?;
         self.root = root;
         self.ignore_rules = ignore_rules;
         self.receive_only = receive_only;
         self.known.clear();
-        self.transfers.clear();
         self.pending_approvals = pending_approvals;
         self.restore_baseline();
         self.suppressed.clear();
@@ -1652,8 +1656,9 @@ impl Disk {
         }
         Ok(Some(m))
     }
-    pub fn apply(&mut self, m: &V) -> Result<Option<V>> {
-        let root = self.root.as_deref().context("no folder")?;
+    pub fn apply(&mut self, peer: &str, m: &V) -> Result<Option<V>> {
+        let root = self.root.clone().context("no folder")?;
+        let root = root.as_path();
         let rel = text(m, "relativePath");
         ensure!(
             !is_conflict_copy_path(rel),
@@ -1756,6 +1761,14 @@ impl Disk {
                 fs::create_dir_all(&p)?;
             }
             "unlink" | "unlinkDir" => {
+                let destination = p.to_string_lossy().to_lowercase();
+                self.discard_transfers(|transfer| {
+                    let pending = transfer.destination.to_string_lossy().to_lowercase();
+                    transfer.peer == peer
+                        && (pending == destination
+                            || (action == "unlinkDir"
+                                && Path::new(&pending).starts_with(Path::new(&destination))))
+                })?;
                 if p.try_exists()? {
                     if action == "unlink" {
                         let current = hash_path(&p)?;
@@ -1936,9 +1949,68 @@ impl Disk {
             )
         }
     }
-    pub fn apply_chunk(&mut self, m: &V) -> Result<ChunkOutcome> {
+    fn remove_transfer(&mut self, id: &str) -> Result<()> {
+        let Some(transfer) = self.transfers.remove(id) else {
+            return Ok(());
+        };
+        let root = self.root.as_deref().context("no folder")?;
+        if transfer.path.try_exists()? {
+            validate_partial(root, &transfer.path)?;
+            fs::remove_file(&transfer.path)?;
+        }
+        Ok(())
+    }
+    fn discard_transfers(&mut self, predicate: impl Fn(&PendingTransfer) -> bool) -> Result<()> {
+        let ids: Vec<_> = self
+            .transfers
+            .iter()
+            .filter(|(_, transfer)| predicate(transfer))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut result = Ok(());
+        for id in ids {
+            result = result.and(self.remove_transfer(&id));
+        }
+        result
+    }
+    pub(super) fn shutdown_transfers(&mut self) -> Result<()> {
+        self.discard_transfers(|_| true)
+    }
+    pub(super) fn abort_chunk(&mut self, peer: &str, transfer_id: &str) -> Result<()> {
+        let id = Uuid::parse_str(transfer_id)?.to_string();
+        if self
+            .transfers
+            .get(&id)
+            .is_some_and(|transfer| transfer.peer == peer)
+        {
+            self.remove_transfer(&id)?;
+        }
+        Ok(())
+    }
+    pub(super) fn next_transfer_expiry(&self) -> Option<Instant> {
+        self.transfers
+            .values()
+            .map(|transfer| transfer.last_activity + CHUNK_IDLE_TIMEOUT)
+            .min()
+    }
+    pub(super) fn expire_transfers(&mut self, now: Instant) -> Result<()> {
+        self.discard_transfers(|transfer| transfer.last_activity + CHUNK_IDLE_TIMEOUT <= now)
+    }
+    pub fn apply_chunk(&mut self, peer: &str, m: &V) -> Result<ChunkOutcome> {
         let root = self.root.clone().context("no folder")?;
         let id = Uuid::parse_str(text(m, "transferId"))?.to_string();
+        if self
+            .next_transfer_expiry()
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            self.expire_transfers(Instant::now())?;
+        }
+        ensure!(
+            self.transfers
+                .get(&id)
+                .is_none_or(|transfer| transfer.peer == peer),
+            "transfer belongs to a different peer"
+        );
         match text(m, "phase") {
             "begin" => {
                 let relative_path = text(m, "relativePath").to_owned();
@@ -1965,13 +2037,15 @@ impl Disk {
                             && approval.sha256.as_deref() == Some(expected_hash.as_str()),
                         "pending transfer identifier reused with different content"
                     );
+                    let approval = approval_event(approval);
+                    self.remove_transfer(&id)?;
                     return Ok(ChunkOutcome {
                         acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":total_bytes,"complete":true}),
                         sync_acknowledgement: Some(
                             json!({"type":"SYNC_ACK","timestamp":now(),"syncId":text(m,"syncId"),"hash":expected_hash}),
                         ),
                         conflict: None,
-                        approval: Some(approval_event(approval)),
+                        approval: Some(approval),
                         progress: transfer_progress(
                             &id,
                             &relative_path,
@@ -1987,6 +2061,7 @@ impl Disk {
                     None
                 };
                 if same(current_hash.as_ref(), Some(&expected_hash)) {
+                    self.remove_transfer(&id)?;
                     self.known
                         .insert(relative_path.clone(), expected_hash.clone());
                     self.synced
@@ -2009,7 +2084,10 @@ impl Disk {
                     });
                 }
                 let pending = PendingTransfer {
+                    peer: peer.to_owned(),
                     relative_path,
+                    destination: target_path,
+                    last_activity: Instant::now(),
                     action: text(m, "action").to_owned(),
                     origin_host: text(m, "originHost").to_owned(),
                     sync_id: text(m, "syncId").to_owned(),
@@ -2049,7 +2127,10 @@ impl Disk {
                     file.sync_all()?;
                     self.transfers.insert(id.clone(), pending.clone());
                 }
-                let current = self.transfers.get(&id).context("transfer state missing")?;
+                let current = self
+                    .transfers
+                    .get_mut(&id)
+                    .context("transfer state missing")?;
                 let metadata = fs::symlink_metadata(&current.path)?;
                 ensure!(
                     !link(&metadata) && metadata.is_file(),
@@ -2062,6 +2143,7 @@ impl Disk {
                             || next_offset % FILE_CHUNK_BYTES as u64 == 0),
                     "invalid partial offset"
                 );
+                current.last_activity = Instant::now();
                 Ok(ChunkOutcome {
                     acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":next_offset}),
                     sync_acknowledgement: None,
@@ -2121,6 +2203,10 @@ impl Disk {
                     file.sync_all()?;
                     current_len + data.len() as u64
                 };
+                self.transfers
+                    .get_mut(&id)
+                    .context("unknown transfer")?
+                    .last_activity = Instant::now();
                 Ok(ChunkOutcome {
                     acknowledgement: json!({"type":"FILE_CHUNK_ACK","timestamp":now(),"transferId":id,"nextOffset":next_offset}),
                     sync_acknowledgement: None,

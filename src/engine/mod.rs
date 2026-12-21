@@ -876,7 +876,10 @@ impl Hub {
                 }
             }
             "FILE_SYNC_EVENT" if role == Role::Peer => {
-                match block_in_place(|| self.disk.apply(&v)) {
+                let Some((_, peer)) = self.peer.as_ref().filter(|(active, _)| *active == id) else {
+                    return Ok(());
+                };
+                match block_in_place(|| self.disk.apply(text(peer, "id"), &v)) {
                     Ok(Some(event)) if event["type"] == "SYNC_CONFLICT_EVENT" => {
                         self.publish_conflict(event)
                     }
@@ -904,7 +907,15 @@ impl Hub {
                 }
             }
             "FILE_CHUNK" if role == Role::Peer => {
-                let result = match block_in_place(|| self.disk.apply_chunk(&v)) {
+                let Some((_, peer)) = self.peer.as_ref().filter(|(active, _)| *active == id) else {
+                    return Ok(());
+                };
+                let peer = text(peer, "id");
+                if v["phase"] == "abort" {
+                    block_in_place(|| self.disk.abort_chunk(peer, text(&v, "transferId")))?;
+                    return Ok(());
+                }
+                let result = match block_in_place(|| self.disk.apply_chunk(peer, &v)) {
                     Ok(result) => result,
                     Err(failure) => {
                         self.publish(error(failure));
@@ -1307,6 +1318,15 @@ impl Hub {
         Ok(())
     }
     fn tick(&mut self) {
+        let now = Instant::now();
+        if self
+            .disk
+            .next_transfer_expiry()
+            .is_some_and(|deadline| deadline <= now)
+            && let Err(error) = block_in_place(|| self.disk.expire_transfers(now))
+        {
+            self.publish(self::error(error));
+        }
         if self
             .pairing
             .as_ref()
@@ -1552,6 +1572,7 @@ async fn run(
             h.main.next.filter(|_| !h.main.scanning),
             h.core.next.filter(|_| !h.core.scanning),
             h.retry.as_ref().and_then(|r| r.next),
+            h.disk.next_transfer_expiry(),
         ]
         .into_iter()
         .flatten()
@@ -1615,6 +1636,9 @@ async fn run(
     }
     h.detach();
     h.collect_main_changes(0);
+    if let Err(e) = block_in_place(|| h.disk.shutdown_transfers()) {
+        h.publish(error(e));
+    }
     // The journal contains both outbox entries and baseline updates.
     if let Err(e) = block_in_place(|| h.disk.queue.flush()) {
         h.publish(error(e));

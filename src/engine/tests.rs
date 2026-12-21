@@ -77,7 +77,7 @@ fn sensitive_remote_file_is_quarantined_until_approved() -> Result<()> {
     let root = disk.root.clone().context("workspace root")?;
     let content = br#"{"version":"2","tasks":[]}"#;
     let event = incoming_file(".vscode/tasks.json", content, "sensitive-task-file");
-    let approval = disk.apply(&event)?.context("approval event")?;
+    let approval = disk.apply("peer", &event)?.context("approval event")?;
     assert_eq!(text(&approval, "type"), "PENDING_FILE_APPROVAL");
     assert!(!root.join(".vscode/tasks.json").exists());
     assert!(!root.join(".studio-snapshots").exists());
@@ -97,7 +97,7 @@ fn receive_only_is_workspace_scoped_and_holds_incoming_files() -> Result<()> {
     fs::write(root.join("local.txt"), "local-only")?;
     assert!(disk.local("local.txt", "add", "local-host")?.is_none());
     let event = incoming_file("incoming.txt", b"remote", "receive-only-file");
-    let approval = disk.apply(&event)?.context("approval event")?;
+    let approval = disk.apply("peer", &event)?.context("approval event")?;
     assert!(!root.join("incoming.txt").exists());
     let mut reopened = Disk::default();
     reopened.queue = Queue::load(_tmp.path().join("queue"), None)?;
@@ -204,7 +204,7 @@ fn outbox_replay_reads_latest_file_contents() -> Result<()> {
     let remote_edit = remote
         .local("large.bin", "add", "peer")?
         .context("remote edit")?;
-    assert!(disk.apply(&remote_edit)?.is_none());
+    assert!(disk.apply("peer", &remote_edit)?.is_none());
     assert_eq!(fs::read(path)?, b"remote");
     Ok(())
 }
@@ -232,7 +232,7 @@ fn outbox_replay_converts_a_deleted_file_to_unlink() -> Result<()> {
     let remote_add = remote
         .local("large.bin", "add", "peer")?
         .context("remote add")?;
-    assert!(disk.apply(&remote_add)?.is_none());
+    assert!(disk.apply("peer", &remote_add)?.is_none());
     assert_eq!(fs::read(path)?, b"restored");
     Ok(())
 }
@@ -346,34 +346,37 @@ fn apply_conflict_tamper_and_traversal() -> Result<()> {
     ] {
         let mut bad = m.clone();
         bad["relativePath"] = json!(path);
-        assert!(to.apply(&bad).is_err(), "{path}");
+        assert!(to.apply("peer", &bad).is_err(), "{path}");
     }
     let mut bad = m.clone();
     bad["contentBase64"] = json!("Zm9v");
-    assert!(to.apply(&bad).is_err());
+    assert!(to.apply("peer", &bad).is_err());
     assert!(!dest.exists());
     fs::write(&dest, "protected")?;
-    assert!(to.apply(&m)?.is_some());
+    assert!(to.apply("peer", &m)?.is_some());
     assert_eq!(fs::read_to_string(&dest)?, "protected");
     fs::remove_file(&dest)?;
-    assert!(to.apply(&m)?.is_none());
-    assert!(to.apply(&m)?.is_none());
+    assert!(to.apply("peer", &m)?.is_none());
+    assert!(to.apply("peer", &m)?.is_none());
     assert_eq!(fs::read_to_string(&dest)?, "שלום");
     assert!(to.local("test.txt", "change", "client")?.is_none());
     fs::write(&src, "next")?;
     let next = from
         .local("test.txt", "change", "host")?
         .context("change")?;
-    assert!(to.apply(&next)?.is_none());
+    assert!(to.apply("peer", &next)?.is_none());
     fs::write(&dest, "local edit")?;
     assert_eq!(
-        to.apply(&m)?.context("conflict")?["type"],
+        to.apply("peer", &m)?.context("conflict")?["type"],
         "SYNC_CONFLICT_EVENT"
     );
     assert_eq!(fs::read_to_string(&dest)?, "local edit");
     assert!(
-        to.apply(&json!({"relativePath":"test.txt","action":"unlink"}))
-            .is_err()
+        to.apply(
+            "peer",
+            &json!({"relativePath":"test.txt","action":"unlink"})
+        )
+        .is_err()
     );
     assert_eq!(fs::read_to_string(&dest)?, "local edit");
     Ok(())
@@ -393,14 +396,14 @@ fn conflict_copies_are_preserved_and_resolutions_are_explicit() -> Result<()> {
     let baseline = sender
         .local("shared.txt", "add", "sender")?
         .context("baseline event")?;
-    assert!(receiver.apply(&baseline)?.is_none());
+    assert!(receiver.apply("peer", &baseline)?.is_none());
 
     fs::write(&destination, "local edit")?;
     fs::write(&source, "remote edit")?;
     let remote = sender
         .local("shared.txt", "change", "sender")?
         .context("remote event")?;
-    let conflict = receiver.apply(&remote)?.context("conflict event")?;
+    let conflict = receiver.apply("peer", &remote)?.context("conflict event")?;
     assert_eq!(conflict["type"], "SYNC_CONFLICT_EVENT");
     assert_eq!(fs::read_to_string(&destination)?, "local edit");
     let conflict_path = text(&conflict, "conflictPath");
@@ -422,7 +425,7 @@ fn conflict_copies_are_preserved_and_resolutions_are_explicit() -> Result<()> {
     let next = sender
         .local("shared.txt", "change", "sender")?
         .context("next remote event")?;
-    assert!(receiver.apply(&next)?.is_none());
+    assert!(receiver.apply("peer", &next)?.is_none());
     assert_eq!(fs::read(&destination)?, b"next remote edit");
 
     fs::write(&destination, "keep this edit")?;
@@ -430,7 +433,9 @@ fn conflict_copies_are_preserved_and_resolutions_are_explicit() -> Result<()> {
     let remote = sender
         .local("shared.txt", "change", "sender")?
         .context("second conflict event")?;
-    let conflict = receiver.apply(&remote)?.context("second conflict")?;
+    let conflict = receiver
+        .apply("peer", &remote)?
+        .context("second conflict")?;
     let outbound = receiver
         .resolve_conflict(
             text(&conflict, "relativePath"),
@@ -466,7 +471,7 @@ fn conflict_copies_are_preserved_and_resolutions_are_explicit() -> Result<()> {
         .local("shared.txt", "change", "sender")?
         .context("remote event after local deletion")?;
     let conflict = receiver
-        .apply(&remote)?
+        .apply("peer", &remote)?
         .context("conflict after local deletion")?;
     assert!(text(&conflict, "localHash").is_empty());
     let outbound = receiver
@@ -496,7 +501,7 @@ fn chunked_conflict_receives_and_preserves_remote_content() -> Result<()> {
     let baseline = sender
         .local("chunked.txt", "add", "sender")?
         .context("baseline event")?;
-    assert!(receiver.apply(&baseline)?.is_none());
+    assert!(receiver.apply("peer", &baseline)?.is_none());
     fs::write(&destination, "local edit")?;
 
     let content = b"remote chunked version";
@@ -517,26 +522,32 @@ fn chunked_conflict_receives_and_preserves_remote_content() -> Result<()> {
         "sha256":sha256
     });
     assert_eq!(
-        receiver.apply_chunk(&begin)?.acknowledgement["nextOffset"],
+        receiver.apply_chunk("peer", &begin)?.acknowledgement["nextOffset"],
         0
     );
-    receiver.apply_chunk(&json!({
-        "type":"FILE_CHUNK",
-        "phase":"data",
-        "timestamp":now(),
-        "transferId":transfer_id,
-        "chunkIndex":0,
-        "totalChunks":1,
-        "offset":0,
-        "contentBase64":STANDARD.encode(content)
-    }))?;
-    let outcome = receiver.apply_chunk(&json!({
-        "type":"FILE_CHUNK",
-        "phase":"end",
-        "timestamp":now(),
-        "transferId":transfer_id,
-        "sha256":sha256
-    }))?;
+    receiver.apply_chunk(
+        "peer",
+        &json!({
+            "type":"FILE_CHUNK",
+            "phase":"data",
+            "timestamp":now(),
+            "transferId":transfer_id,
+            "chunkIndex":0,
+            "totalChunks":1,
+            "offset":0,
+            "contentBase64":STANDARD.encode(content)
+        }),
+    )?;
+    let outcome = receiver.apply_chunk(
+        "peer",
+        &json!({
+            "type":"FILE_CHUNK",
+            "phase":"end",
+            "timestamp":now(),
+            "transferId":transfer_id,
+            "sha256":sha256
+        }),
+    )?;
     let conflict = outcome.conflict.context("chunk conflict")?;
     assert_eq!(outcome.acknowledgement["complete"], true);
     assert!(outcome.sync_acknowledgement.is_none());
@@ -1218,7 +1229,7 @@ fn immediate_edit_after_remote_write_and_baseline_after_reopen() -> Result<()> {
     to.bind("first-peer")?;
     fs::write(&source, "remote")?;
     let first = from.local("a", "add", "host")?.context("first event")?;
-    assert!(to.apply(&first)?.is_none());
+    assert!(to.apply("peer", &first)?.is_none());
     to.queue.flush()?;
     assert!(to.local("a", "change", "receiver")?.is_none());
     fs::write(&destination, "immediate local edit")?;
@@ -1230,11 +1241,11 @@ fn immediate_edit_after_remote_write_and_baseline_after_reopen() -> Result<()> {
     reopened.bind("second-peer")?;
     assert!(
         reopened
-            .apply(&json!({"relativePath":"a","action":"unlink"}))
+            .apply("peer", &json!({"relativePath":"a","action":"unlink"}))
             .is_err()
     );
     reopened.bind("first-peer")?;
-    reopened.apply(&json!({"relativePath":"a","action":"unlink"}))?;
+    reopened.apply("peer", &json!({"relativePath":"a","action":"unlink"}))?;
     assert!(!destination.exists());
     assert!(reopened.local("a", "unlink", "receiver")?.is_none());
     fs::write(&destination, "recreated locally")?;
@@ -1250,11 +1261,10 @@ async fn file_approval_commands_validate_and_dispatch() -> Result<()> {
     let send_command = |kind: &str, id: &V| json!({"type":kind,"id":id,"timestamp":now()});
     let mut h = hub(tx, ui);
     for name in ["approved.exe", "rejected.exe"] {
-        disk.apply(&incoming_file(
-            name,
-            b"test content",
-            &Uuid::new_v4().to_string(),
-        ))?
+        disk.apply(
+            "peer",
+            &incoming_file(name, b"test content", &Uuid::new_v4().to_string()),
+        )?
         .context("sensitive file was not quarantined")?;
     }
     h.disk = disk;
@@ -1338,7 +1348,7 @@ async fn reconnect_skips_an_oversized_outbox_entry_and_keeps_replaying() -> Resu
     assert_eq!(peer.control.try_recv()?["type"], "SYNC_READY");
     let message = peer.files.try_recv()?.message;
     assert_eq!(message["relativePath"], "queued.txt");
-    assert!(target.apply(&message)?.is_none());
+    assert!(target.apply("peer", &message)?.is_none());
     assert_eq!(
         fs::read(remote.path().join("repo/queued.txt"))?,
         b"offline edit"
@@ -1508,7 +1518,10 @@ async fn dropping_engine_flushes_debounced_outbox_and_baseline() -> Result<()> {
         &Uuid::new_v4().to_string(),
     );
     update["action"] = json!("change");
-    assert!(restored.apply(&update)?.is_none(), "baseline was lost");
+    assert!(
+        restored.apply("peer", &update)?.is_none(),
+        "baseline was lost"
+    );
     assert_eq!(fs::read(root.join("baseline.txt"))?, b"later version");
     Ok(())
 }
@@ -1518,11 +1531,10 @@ async fn peer_role_cannot_change_or_authorize_receive_only() -> Result<()> {
     let (tmp, mut disk) = folder()?;
     disk.set_receive_only(true)?;
     let pending = disk
-        .apply(&incoming_file(
-            "pending.txt",
-            b"held",
-            &Uuid::new_v4().to_string(),
-        ))?
+        .apply(
+            "peer",
+            &incoming_file("pending.txt", b"held", &Uuid::new_v4().to_string()),
+        )?
         .context("quarantined file")?;
     let (tx, _) = mpsc::channel(8);
     let (ui, observed) = async_channel::bounded(8);
@@ -1560,11 +1572,10 @@ fn aliases_are_rejected_and_resolved_protected_paths_keep_their_policy() -> Resu
         assert!(files::preview(&root, path).is_err());
         assert!(disk.local(path, "add", "local").is_err());
         assert!(
-            disk.apply(&incoming_file(
-                path,
-                b"fixture",
-                &Uuid::new_v4().to_string()
-            ))
+            disk.apply(
+                "peer",
+                &incoming_file(path, b"fixture", &Uuid::new_v4().to_string())
+            )
             .is_err()
         );
     }
@@ -1574,12 +1585,12 @@ fn aliases_are_rejected_and_resolved_protected_paths_keep_their_policy() -> Resu
         &Uuid::new_v4().to_string(),
     );
     let decision = disk
-        .apply(&vscode)?
+        .apply("peer", &vscode)?
         .context("editor task must be quarantined")?;
     assert_eq!(decision["type"], "PENDING_FILE_APPROVAL");
     assert!(!root.join(".vscode/tasks.json").exists());
     let git = incoming_file(".GIT/config", b"fixture", &Uuid::new_v4().to_string());
-    assert!(disk.apply(&git).is_err());
+    assert!(disk.apply("peer", &git).is_err());
     assert!(!root.join(".git/config").exists());
     Ok(())
 }
@@ -1633,5 +1644,19 @@ async fn receive_only_holds_replay_and_invalidates_buffered_file_frames() -> Res
     assert!(!output.file_policy.borrow().allows(buffered.generation));
     assert!(output.file_policy.borrow().allows(resumed.generation));
     assert_eq!(resumed.message["syncId"], buffered.message["syncId"]);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn trailing_tilde_backups_are_regular_sync_files() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    for name in ["README~", "notes.txt~"] {
+        fs::write(tmp.path().join("repo").join(name), b"backup")?;
+        assert!(disk.local(name, "add", "local")?.is_some());
+    }
+    for name in ["VSCOD~1", "GIT~1"] {
+        assert!(disk.local(name, "add", "local").is_err());
+    }
     Ok(())
 }

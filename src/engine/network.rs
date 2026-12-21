@@ -358,6 +358,9 @@ impl ChunkSender {
             "sha256":self.message["hash"]
         })
     }
+    fn abort(&self) -> V {
+        json!({"type":"FILE_CHUNK","phase":"abort","transferId":self.transfer_id,"timestamp":now()})
+    }
     fn next_message(&mut self) -> Result<V> {
         if self.offset == self.total_bytes {
             if let ChunkSource::File {
@@ -525,12 +528,14 @@ fn handle_chunk_ack(
             let _ = tx.try_send(Event::Publish(error(format!(
                 "File transfer was rejected: {reason}"
             ))));
+            *pending = Some(active.abort());
             *sender = None;
         }
         Err(_) => {
             let _ = tx.try_send(Event::Publish(error(
                 "The peer returned an invalid file-transfer acknowledgement.",
             )));
+            *pending = Some(active.abort());
             *sender = None;
         }
     }
@@ -645,20 +650,21 @@ async fn session(
     ping.tick().await;
     let mut pong = Instant::now();
     let mut probe = None;
-    let mut chunk_sender = None;
+    let mut chunk_sender: Option<ChunkSender> = None;
     let mut pending_chunk = None;
     let mut ack_deadline = None;
     let mut active_generation = None;
     loop {
         if active_generation.is_some_and(|generation| !file_policy.borrow().allows(generation)) {
             // Retain the durable outbox entry so an interrupted transfer can be replayed.
-            chunk_sender = None;
-            pending_chunk = None;
+            if let Some(sender) = chunk_sender.take() {
+                pending_chunk = Some(sender.abort());
+            }
             ack_deadline = None;
             active_generation = None;
         }
         let (out, send_timeout) = if let Some(message) = pending_chunk.take() {
-            ack_deadline = Some(Instant::now() + ms(15000));
+            ack_deadline = chunk_sender.as_ref().map(|_| Instant::now() + ms(15000));
             let send_timeout = chunk_timeout(&message, ms(2000));
             let Ok(out) = session_message(&mut secure, &message) else {
                 break;
@@ -855,20 +861,21 @@ pub async fn dial(
     let mut tick = tokio::time::interval(ms(25000));
     let mut last = Instant::now();
     let mut probe = None;
-    let mut chunk_sender = None;
+    let mut chunk_sender: Option<ChunkSender> = None;
     let mut pending_chunk = None;
     let mut ack_deadline = None;
     let mut active_generation = None;
     loop {
         if active_generation.is_some_and(|generation| !file_policy.borrow().allows(generation)) {
             // Retain the durable outbox entry so an interrupted transfer can be replayed.
-            chunk_sender = None;
-            pending_chunk = None;
+            if let Some(sender) = chunk_sender.take() {
+                pending_chunk = Some(sender.abort());
+            }
             ack_deadline = None;
             active_generation = None;
         }
         let (out, send_timeout) = if let Some(message) = pending_chunk.take() {
-            ack_deadline = Some(Instant::now() + ms(15000));
+            ack_deadline = chunk_sender.as_ref().map(|_| Instant::now() + ms(15000));
             let send_timeout = chunk_timeout(&message, ms(6000));
             let Ok(out) = dial_message(&mut secure, &message) else {
                 break;
@@ -1081,7 +1088,7 @@ mod chunk_tests {
         let mut sender = ChunkSender::new(message.clone())?.context("chunk sender")?;
         let begin = sender.begin();
         assert!(valid(&begin));
-        let outcome = receiver.apply_chunk(&begin)?;
+        let outcome = receiver.apply_chunk("peer", &begin)?;
         assert!(valid(&outcome.acknowledgement));
         assert!(valid(&outcome.progress));
         let ChunkAckAction::Send(mut next, _) = sender.acknowledge(&outcome.acknowledgement)?
@@ -1093,7 +1100,7 @@ mod chunk_tests {
         loop {
             assert!(valid(&next));
             if text(&next, "phase") == "end" {
-                let outcome = receiver.apply_chunk(&next)?;
+                let outcome = receiver.apply_chunk("peer", &next)?;
                 let sync_acknowledgement = outcome
                     .sync_acknowledgement
                     .context("missing commit acknowledgement")?;
@@ -1110,7 +1117,7 @@ mod chunk_tests {
                 break;
             }
             let size = STANDARD.decode(text(&next, "contentBase64"))?.len() as u64;
-            let outcome = receiver.apply_chunk(&next)?;
+            let outcome = receiver.apply_chunk("peer", &next)?;
             assert!(valid(&outcome.acknowledgement));
             assert!(valid(&outcome.progress));
             tokio::time::sleep(Duration::from_secs_f64(size as f64 * 8.0 / 5_000_000.0)).await;
@@ -1124,7 +1131,7 @@ mod chunk_tests {
             if chunks == disconnect_after && !resumed {
                 sender = ChunkSender::new(message.clone())?.context("resumed chunk sender")?;
                 let begin = sender.begin();
-                let outcome = receiver.apply_chunk(&begin)?;
+                let outcome = receiver.apply_chunk("peer", &begin)?;
                 let next_offset = outcome.acknowledgement["nextOffset"]
                     .as_u64()
                     .context("missing resume offset")?;
@@ -1210,6 +1217,121 @@ mod chunk_tests {
             vec![b'b'; FILE_CHUNK_BYTES]
         );
         Ok(())
+    }
+
+    async fn joined(events: &mut mpsc::Receiver<Event>) -> Result<Client> {
+        while let Some(event) = events.recv().await {
+            if let Event::Join(_, Role::Peer, _, _, client, _) = event {
+                return Ok(client);
+            }
+        }
+        anyhow::bail!("transport closed before joining")
+    }
+
+    async fn chunk_frame(events: &mut mpsc::Receiver<Event>, phase: &str) -> Result<V> {
+        while let Some(event) = events.recv().await {
+            match event {
+                Event::Frame(_, frame) if frame["type"] == "FILE_CHUNK" => {
+                    assert!(valid(&frame));
+                    assert_eq!(frame["phase"], phase);
+                    return Ok(frame);
+                }
+                Event::Gone(_) => anyhow::bail!("transport disconnected"),
+                _ => {}
+            }
+        }
+        anyhow::bail!("transport closed before receiving chunk")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn both_transports_cancel_partial_files_and_free_receiver_slots() -> Result<()> {
+        timeout(ms(10000), async {
+            let (server_tx, mut server_events) = mpsc::channel(32);
+            let (dial_tx, mut dial_events) = mpsc::channel(32);
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            let server = tokio::spawn(serve_listener(
+                Server {
+                    tx: server_tx,
+                    port,
+                    token: Default::default(),
+                    identity: None,
+                    core: false,
+                },
+                listener,
+            ));
+            let dialer = tokio::spawn(dial(
+                dial_tx,
+                "127.0.0.1".into(),
+                port,
+                json!({"tailscaleIp":"127.0.0.1"}),
+                "test".into(),
+                Uuid::new_v4(),
+                None,
+            ));
+            let server_client = joined(&mut server_events).await?;
+            let dial_client = joined(&mut dial_events).await?;
+            let temp = tempfile::tempdir()?;
+            let mut receiver = disk(&temp)?;
+            let bytes = vec![7; FILE_CHUNK_BYTES * 2 + 19];
+            let transfers = temp.path().join("repo/.studio-snapshots/.transfers");
+
+            for index in 0..5 {
+                let (sender, receiving_client, events, peer) = if index % 2 == 0 {
+                    (&dial_client, &server_client, &mut server_events, "dial")
+                } else {
+                    (&server_client, &dial_client, &mut dial_events, "session")
+                };
+                let name = format!("partial-{index}.bin");
+                assert!(sender.try_send(Arc::new(event(&bytes, &name, peer))));
+                let begin = chunk_frame(events, "begin").await?;
+                let start = receiver.apply_chunk(peer, &begin)?;
+                assert!(receiving_client.try_send(Arc::new(start.acknowledgement)));
+                let data = chunk_frame(events, "data").await?;
+                receiver.apply_chunk(peer, &data)?;
+                assert_eq!(fs::read_dir(&transfers)?.count(), 1);
+
+                sender.pause_files(true);
+                let abort = chunk_frame(events, "abort").await?;
+                assert_eq!(abort["transferId"], begin["transferId"]);
+                let mut malformed = abort.clone();
+                malformed["relativePath"] = json!("ignored.bin");
+                assert!(!valid(&malformed));
+                if index == 2 {
+                    // Simulate an undelivered cancel. The later delete still clears the buffer.
+                    receiver.apply(peer, &json!({"relativePath":name,"action":"unlink"}))?;
+                } else {
+                    receiver.abort_chunk("different-peer", text(&abort, "transferId"))?;
+                    assert_eq!(fs::read_dir(&transfers)?.count(), 1);
+                    receiver.abort_chunk(peer, text(&abort, "transferId"))?;
+                    receiver.abort_chunk(peer, text(&abort, "transferId"))?;
+                }
+                assert_eq!(fs::read_dir(&transfers)?.count(), 0);
+                sender.pause_files(false);
+            }
+
+            let abandoned = ChunkSender::new(Arc::new(event(&bytes, "idle.bin", "dial")))?
+                .context("chunk sender")?;
+            receiver.apply_chunk("dial", &abandoned.begin())?;
+            let deadline = receiver.next_transfer_expiry().context("expiry")?;
+            receiver.expire_transfers(deadline - ms(1))?;
+            assert_eq!(fs::read_dir(&transfers)?.count(), 1);
+            receiver.expire_transfers(deadline)?;
+            assert_eq!(fs::read_dir(&transfers)?.count(), 0);
+
+            transfer(
+                Arc::new(event(&bytes, "complete.bin", "peer")),
+                &mut receiver,
+                1,
+            )
+            .await?;
+            assert_eq!(fs::read(temp.path().join("repo/complete.bin"))?, bytes);
+            assert_eq!(fs::read_dir(transfers)?.count(), 0);
+            server.abort();
+            dialer.abort();
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
