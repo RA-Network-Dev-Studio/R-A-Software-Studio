@@ -158,6 +158,14 @@ pub fn message(key: &'static str) -> &'static str {
             "Local checks only. Runtime memory contents are outside scope."
         }
         (false, "security.scan_scope") => "בדיקות מקומיות בלבד. תוכן הזיכרון בזמן ריצה אינו נבדק.",
+        (true, "security.crypto_kat") => "Cryptographic self-tests",
+        (false, "security.crypto_kat") => "בדיקות עצמיות קריפטוגרפיות",
+        (true, "security.crypto_kat_detail") => {
+            "Run AES-256-GCM, Argon2id, Ed25519, and Noise XX known-answer tests"
+        }
+        (false, "security.crypto_kat_detail") => {
+            "הרצת בדיקות Known-Answer עבור AES-256-GCM, Argon2id, Ed25519 ו־Noise XX"
+        }
         (true, "recovery.restore_title") => "Restore with a recovery key",
         (false, "recovery.restore_title") => "שחזור באמצעות מפתח שחזור",
         (true, "recovery.restore_detail") => {
