@@ -196,15 +196,13 @@ impl Account {
         };
     }
     pub fn lock(&mut self) -> Result<()> {
-        self.auth
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?
-            .lock()?;
+        let result = self.auth.as_mut().map_or(Ok(()), Auth::lock);
+        self.recovery_code = None;
         self.draft_title.clear();
         self.draft_body.clear();
         self.code = false;
         self.images();
-        Ok(())
+        result
     }
     fn set(&mut self, k: &str, v: &str) -> Result<()> {
         self.store.put(k, v)?;
@@ -577,6 +575,10 @@ impl Studio {
                 v.state.auth = Some(auth);
                 v.state.busy = false;
                 v.state.show = None;
+                if std::mem::take(&mut v.pending_session_lock) && !v.state.locked() {
+                    v.request_session_lock(cx);
+                    return;
+                }
                 if let Err(e) = result {
                     if deleting {
                         let key = v
@@ -1145,6 +1147,7 @@ impl Studio {
                 key,
                 match key {
                     THEME => "dark",
+                    crate::storage::AUTO_LOCK => "off",
                     "snapshotRetentionCount" => "20",
                     "snapshotRetentionBytes" => "1073741824",
                     _ => "10000",
@@ -1231,7 +1234,12 @@ impl Studio {
                         .rounded(px(10.))
                         .child(label(title, 12.5, if active { BLUE } else { MUTED })),
                     cx,
-                    move |v, _| {
+                    move |v, cx| {
+                        if key == crate::storage::AUTO_LOCK {
+                            v.state.set(key, value)?;
+                            v.arm_auto_lock(cx);
+                            return Ok(());
+                        }
                         if key == THEME || key == "pollIntervalMs" {
                             v.state.set(key,value)?;if key=="pollIntervalMs"{v.send(serde_json::json!({"type":"ENGINE_CONFIG","pollIntervalMs":value.parse::<u64>()?}));}return Ok(());
                         }
@@ -1457,9 +1465,7 @@ impl Studio {
                                 ),
                                 cx,
                                 move |v, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy.to_string(),
-                                    ));
+                                    v.desktop.copy_sensitive(&copy, cx)?;
                                     v.state.status =
                                         crate::locale::message("recovery.copied").into();
                                     Ok(())
@@ -1569,6 +1575,15 @@ impl Studio {
                 ),
         )
         .child(self.remember_toggle(false, cx))
+        .child(group().child(stack(
+            crate::locale::typed(crate::locale::Message::AutoLock),
+            crate::locale::typed(crate::locale::Message::AutoLockDetail),
+        )).child(self.choices(crate::storage::AUTO_LOCK, &[
+            ("off", crate::locale::typed(crate::locale::Message::AutoLockOff)),
+            ("5", crate::locale::typed(crate::locale::Message::AutoLockFive)),
+            ("15", crate::locale::typed(crate::locale::Message::AutoLockFifteen)),
+            ("30", crate::locale::typed(crate::locale::Message::AutoLockThirty)),
+        ], cx)))
     }
     fn commit_volume(&mut self) {
         if let Some(volume) = self.state.volume_drag.take() {

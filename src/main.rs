@@ -20,6 +20,7 @@ mod repair;
 mod screens;
 mod sealed;
 mod security;
+mod session_guard;
 mod shell;
 mod storage;
 mod ui;

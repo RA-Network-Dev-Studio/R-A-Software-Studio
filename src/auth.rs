@@ -526,10 +526,9 @@ impl Auth {
         Ok(())
     }
     pub fn lock(&mut self) -> Result<()> {
-        self.forget()?;
         self.session = None;
         self.remember = false;
-        Ok(())
+        self.forget()
     }
     pub(crate) fn archive_key(profile: &Path, password: &str) -> Result<Key> {
         Envelope::read(profile)?

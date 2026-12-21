@@ -15,7 +15,10 @@ pub const TIMELINE: &str = "ra_studio_snapshot_timeline_v1";
 pub const TOUR: &str = "ra_studio_onboarding_done_v2";
 pub const FLOAT: &str = "ra_studio_show_floating_call_bar_v1";
 pub const NOTIFY: &str = "ra_studio_notif_settings_v1";
-pub const KEYS: [&str; 8] = [LANGUAGE, THEME, BOARD, VAULT, TIMELINE, TOUR, FLOAT, NOTIFY];
+pub const AUTO_LOCK: &str = "ra_studio_auto_lock_minutes";
+pub const KEYS: [&str; 9] = [
+    LANGUAGE, THEME, BOARD, VAULT, TIMELINE, TOUR, FLOAT, NOTIFY, AUTO_LOCK,
+];
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Column {

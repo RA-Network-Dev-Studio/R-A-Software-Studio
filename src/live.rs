@@ -249,6 +249,7 @@ pub struct Hit {
 }
 impl Studio {
     pub fn stop_session(&mut self) {
+        self.auto_lock = None;
         self.state.store.park();
         self.engine = Engine::stopped();
         self.media.reset();
@@ -980,6 +981,25 @@ impl Studio {
             s.alert("הועתק".into(), cx)
         })
     }
+    fn copy_sensitive(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        value: &str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let value = zeroize::Zeroizing::new(value.to_owned());
+        self.action(id, title, cx, move |studio, cx| {
+            if let Err(error) = studio.desktop.copy_sensitive(&value, cx) {
+                studio.state.report_error(&error.into());
+            } else {
+                studio.alert(
+                    crate::locale::typed(crate::locale::Message::SecretCopied).into(),
+                    cx,
+                );
+            }
+        })
+    }
     pub fn devices(&self, cx: &Context<Self>) -> Div {
         let en = crate::locale::english();
         let online = self.live.own["online"] == true && self.live.issue.is_empty();
@@ -1491,6 +1511,7 @@ impl Studio {
             .child(center().w_full().py(px(8.)).child(mono(text(peer, "sas").to_owned(), 30., BLUE)))
             .child(label(crate::locale::message("pair.fingerprint"), 11., MUTED))
             .child(mono(text(peer, "fingerprint").to_owned(), 10., TEXT).text_left().whitespace_normal())
+            .child(self.copy_sensitive("pair-copy", crate::locale::typed(crate::locale::Message::CopyFingerprint), text(peer, "fingerprint"), cx))
             .child(row().gap(px(8.)).children([false,true].map(|approve| {
                 let request = text(peer, "request").to_owned();
                 let title = crate::locale::message(if approve {
@@ -2366,7 +2387,14 @@ impl Studio {
                                     row()
                                         .gap(px(8.))
                                         .w_full()
-                                        .child(self.copy("secret-copy", l.output[1].clone(), cx))
+                                        .child(self.copy_sensitive(
+                                            "secret-copy",
+                                            crate::locale::typed(
+                                                crate::locale::Message::CopySecret,
+                                            ),
+                                            &l.output[1],
+                                            cx,
+                                        ))
                                         .child(
                                             center()
                                                 .id("regenerate")

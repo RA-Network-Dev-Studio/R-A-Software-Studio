@@ -45,6 +45,15 @@ macro_rules! catalog {
     };
 }
 catalog! {
+    (AutoLock, "security.auto_lock", "Lock when inactive", "נעילה בחוסר פעילות"),
+    (AutoLockDetail, "security.auto_lock_detail", "The vault always locks when Windows locks.", "הכספת ננעלת תמיד כאשר חלונות ננעלת."),
+    (AutoLockOff, "security.auto_lock_off", "Off", "כבוי"),
+    (AutoLockFive, "security.auto_lock_five", "5 minutes", "5 דקות"),
+    (AutoLockFifteen, "security.auto_lock_fifteen", "15 minutes", "15 דקות"),
+    (AutoLockThirty, "security.auto_lock_thirty", "30 minutes", "30 דקות"),
+    (CopyFingerprint, "security.copy_fingerprint", "Copy fingerprint", "העתק טביעת מפתח"),
+    (CopySecret, "security.copy_secret", "Copy", "העתקה"),
+    (SecretCopied, "security.secret_copied", "Copied", "הועתק"),
     (AppearanceContrast, "appearance.contrast", "High contrast", "ניגודיות גבוהה"),
     (SyncReceiveOnly, "sync.receive_only", "Receive only", "קבלה בלבד"),
     (SyncReceiveOnlyActive, "sync.receive_only_active", "Receive-only mode is active", "מצב קבלה בלבד פעיל"),
