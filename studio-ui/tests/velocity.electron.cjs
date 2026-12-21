@@ -6,9 +6,12 @@ const os = require("node:os");
 const { velocityDownloadUrl } = require("../dist-electron/velocityDownload");
 
 async function verify() {
+  const manifest = await fs.readFile(path.join(__dirname, "../../Cargo.toml"), "utf8");
+  const version = manifest.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+  assert.ok(version, "Expected the Velocity package version in Cargo.toml");
   for (const kind of ["Setup", "Installer"]) {
     assert.equal(velocityDownloadUrl(kind),
-      "https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.1-beta/RA-Studio-Velocity-1.0.1-beta-" + kind + ".exe");
+      `https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v${version}/RA-Studio-Velocity-${version}-${kind}.exe`);
   }
   for (const invalid of [null, {}, "../Setup", "https://example.org", "setup"]) {
     assert.throws(() => velocityDownloadUrl(invalid));

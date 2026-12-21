@@ -27,7 +27,27 @@ fn registry_destination(key: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn registered_destination() -> Option<PathBuf> {
-    registry_destination(REGISTRY).or_else(|| registry_destination(NSIS_REGISTRY))
+    native_destination(registry_destination)
+}
+
+fn native_destination(read: impl FnOnce(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    read(REGISTRY)
+}
+
+#[cfg(test)]
+#[test]
+fn native_destination_ignores_nsis_registration() {
+    let setup = PathBuf::from(r"C:\Apps\Standard Setup");
+    let native = PathBuf::from(r"C:\Apps\Native Installer");
+    let read = |key: &str| (key == NSIS_REGISTRY).then(|| setup.clone());
+    assert!(native_destination(read).is_none());
+    assert_eq!(
+        native_destination(|key| match key {
+            REGISTRY => Some(native.clone()),
+            _ => read(key),
+        }),
+        Some(native)
+    );
 }
 
 pub(crate) fn nsis_update_destination() -> Option<PathBuf> {
