@@ -21,3 +21,6 @@ installer/resources/payload.zip
 Thumbs.db
 /docs/screenshots/
 /docs/gpui_examples/
+
+# Local Cloudflare deployment state
+.wrangler/

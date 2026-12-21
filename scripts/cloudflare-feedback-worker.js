@@ -117,20 +117,53 @@ export default {
     const target = webhook(env.DISCORD_WEBHOOK_URL);
     if (!target) return reply(503);
 
+    let stage = "rate-limit";
     try {
       if (!(await allowed(env.PER_IP, "ip:" + (ip || "unknown"), 5)) ||
           !(await allowed(env.RELAY_LIMIT, "feedback", 30))) return reply(429);
       target.searchParams.set("wait", "true");
+      stage = "parse";
       const body = await cleanForm(request, type);
       if (body instanceof Response) return body;
-      const response = await fetch(target, {
-        method: "POST", body, redirect: "error", signal: AbortSignal.timeout(20_000),
-      });
-      if (response.body) await response.body.cancel();
-      if (response.ok) return reply(204);
-      if ([429, 413].includes(response.status)) return reply(response.status);
-      return reply(502);
-    } catch {
+      stage = "upstream";
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20_000);
+      try {
+        const payload = body.get("payload_json");
+        const jsonOnly = [...body.keys()].length === 1;
+        const send = (url) => fetch(url, {
+          method: "POST",
+          body: jsonOnly ? payload : body,
+          headers: jsonOnly ? { "Content-Type": "application/json" } : undefined,
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        let response = await send(target.href);
+        if ([301, 302, 307, 308].includes(response.status)) {
+          const location = response.headers.get("Location");
+          const next = location && new URL(location, target);
+          if (response.body) await response.body.cancel().catch(() => {});
+          if (!next || next.origin !== target.origin || next.username || next.password ||
+              next.pathname.replace(/^\/api\/v\d+\//, "/api/") !== target.pathname || next.hash) {
+            console.warn("Feedback relay received an unexpected redirect", response.status,
+              next?.origin === target.origin ? "same-origin" : "other-origin");
+            return reply(502);
+          }
+          next.search = target.search;
+          response = await send(next.href);
+        }
+        stage = "upstream-response";
+        if (response.body) await response.body.cancel().catch(() => {});
+        if (response.ok) return reply(204);
+        if ([429, 413].includes(response.status)) return reply(response.status);
+        return reply(502);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (error) {
+      const known = ["redirect", "FormData", "Request", "Illegal invocation", "fetch", "body", "AbortSignal"]
+        .filter((word) => String(error?.message).includes(word));
+      console.warn("Feedback relay failed", stage, error?.name, known.join(","));
       return reply(503);
     }
   },

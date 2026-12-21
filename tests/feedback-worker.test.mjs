@@ -56,3 +56,29 @@ test("free relay serves both routes and limits requests without bindings", async
   assert.equal((await post("/")).status, 429);
   assert.equal(delivery.mock.callCount(), 5);
 });
+
+test("relay follows a Discord API redirect without forwarding the webhook to another host", async (t) => {
+  const url = "https://discord.com/api/webhooks/" + "1".repeat(18) + "/" + "x".repeat(40);
+  const env = { DISCORD_WEBHOOK_URL: url };
+  const send = (ip) => {
+    const body = new FormData();
+    body.set("payload_json", JSON.stringify({ embeds: [{ title: "Redirect", description: "Report" }] }));
+    return worker.fetch(new Request("https://relay.invalid/feedback", {
+      method: "POST", body, headers: { "CF-Connecting-IP": ip },
+    }), env);
+  };
+  const versioned = url.replace("/api/", "/api/v10/");
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (target, { redirect, method }) => {
+    assert.equal(redirect, "manual");
+    assert.equal(method, "POST");
+    calls.push(target);
+    if (calls.length === 1) return new Response(null, { status: 308, headers: { Location: versioned } });
+    if (calls.length === 3) return new Response(null, { status: 307, headers: { Location: "https://example.org/" } });
+    return new Response(null, { status: 204 });
+  });
+  assert.equal((await send("192.0.2.3")).status, 204);
+  assert.deepEqual(calls, [url + "?wait=true", versioned + "?wait=true"]);
+  assert.equal((await send("192.0.2.4")).status, 502);
+  assert.equal(calls.length, 3);
+});
