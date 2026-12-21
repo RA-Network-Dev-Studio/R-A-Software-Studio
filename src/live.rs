@@ -250,7 +250,7 @@ pub struct Hit {
 impl Studio {
     pub fn stop_session(&mut self) {
         self.auto_lock = None;
-        self.update_state = crate::updater::UpdateState::Idle;
+        self.reset_update_check();
         self.state.store.park();
         self.engine = Engine::stopped();
         self.media.reset();

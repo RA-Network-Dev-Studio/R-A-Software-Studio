@@ -32,7 +32,7 @@ pub const PAGES: [(Page, &str, Icon); 11] = [
 ];
 pub struct Studio {
     pub(crate) update_state: crate::updater::UpdateState,
-    pub(crate) update_checked: bool,
+    pub(crate) update_checks: crate::updater::UpdateChecks,
     pub(crate) auto_lock: Option<Task<()>>,
     pub(crate) pending_session_lock: bool,
     pub(crate) feedback: Option<Box<crate::feedback::Feedback>>,
@@ -89,7 +89,7 @@ impl Studio {
         }
         let mut studio = Self {
             update_state: crate::updater::UpdateState::Idle,
-            update_checked: false,
+            update_checks: Default::default(),
             grid: cx.new(|_| Grid),
             settings_scroll: Default::default(),
             search_start: None,
@@ -143,6 +143,7 @@ impl Studio {
     }
     pub(crate) fn start_storage_writer(&mut self, cx: &mut Context<Self>) {
         self.arm_auto_lock(cx);
+        self.schedule_update_check(cx);
         match self.state.store.background() {
             Ok(rx) => cx
                 .spawn(async move |this, cx| {

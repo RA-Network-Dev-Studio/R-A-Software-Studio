@@ -6,6 +6,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     io::Write,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -47,17 +49,43 @@ pub(crate) struct Update {
     prerelease: bool,
     size: u64,
     highlights: Vec<String>,
+    nsis_destination: Option<PathBuf>,
 }
 
 impl Update {
     fn file_name(&self) -> String {
-        format!("RA-Studio-Velocity-{}-Installer.exe", self.version)
+        format!(
+            "RA-Studio-Velocity-{}-{}.exe",
+            self.version,
+            if self.nsis_destination.is_some() {
+                "Setup"
+            } else {
+                "Installer"
+            }
+        )
     }
     fn url(&self, asset: &str) -> String {
         format!(
             "https://github.com/{REPO}/releases/download/v{}/{asset}",
             self.version
         )
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct UpdateChecks {
+    epoch: u64,
+    scheduled: bool,
+}
+
+impl UpdateChecks {
+    fn schedule(&mut self) -> Option<u64> {
+        (!std::mem::replace(&mut self.scheduled, true)).then_some(self.epoch)
+    }
+
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.scheduled = false;
     }
 }
 
@@ -72,7 +100,12 @@ pub(crate) enum UpdateState {
     Launching,
 }
 
-fn select_release(releases: Vec<Release>, running: &Version, early: bool) -> Option<Update> {
+fn select_release(
+    releases: Vec<Release>,
+    running: &Version,
+    early: bool,
+    nsis_destination: Option<&Path>,
+) -> Option<Update> {
     releases
         .into_iter()
         .filter_map(|release| {
@@ -97,6 +130,7 @@ fn select_release(releases: Vec<Release>, running: &Version, early: bool) -> Opt
                 prerelease,
                 size: 0,
                 highlights: vec![],
+                nsis_destination: nsis_destination.map(PathBuf::from),
             };
             update.size = matches(&update.file_name(), MAX_INSTALLER)?.size;
             matches("SHA256SUMS.txt", 16 * 1024)?;
@@ -168,6 +202,7 @@ async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Result<V
 
 async fn check(early: bool) -> Result<Option<Update>> {
     let client = client()?;
+    let nsis_destination = crate::installer::payload::nsis_update_destination();
     let version = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let mut selected: Option<Update> = None;
     for page in 1..=5 {
@@ -182,7 +217,8 @@ async fn check(early: bool) -> Result<Option<Update>> {
         let releases: Vec<Release> =
             serde_json::from_slice(&read_bounded(response, 2 << 20).await?)?;
         let last = releases.len() < 30;
-        if let Some(candidate) = select_release(releases, &version, early)
+        if let Some(candidate) =
+            select_release(releases, &version, early, nsis_destination.as_deref())
             && selected
                 .as_ref()
                 .is_none_or(|best| candidate.version.cmp_precedence(&best.version).is_gt())
@@ -213,6 +249,7 @@ fn expected_checksum(checksums: &[u8], file: &str) -> Result<[u8; 32]> {
 pub(crate) struct Installer {
     path: tempfile::TempPath,
     digest: [u8; 32],
+    nsis_destination: Option<PathBuf>,
 }
 impl Installer {
     fn launch(self) -> Result<()> {
@@ -228,12 +265,23 @@ impl Installer {
             crate::vault::equal(&digest.finalize(), &self.digest),
             "Staged installer changed"
         );
-        std::process::Command::new(&self.path).spawn()?;
+        let mut command = std::process::Command::new(&self.path);
+        if let Some(destination) = self.nsis_destination.as_deref() {
+            command.raw_arg(nsis_destination_arg(destination));
+        }
+        command.spawn()?;
         drop(file);
         let _ = self.path.keep();
         Ok(())
     }
 }
+// NSIS consumes the remainder of the command line after /D=, including spaces.
+fn nsis_destination_arg(destination: &Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from("/D=");
+    arg.push(destination);
+    arg
+}
+
 async fn download(update: &Update, progress: async_channel::Sender<u64>) -> Result<Installer> {
     let client = client()?;
     let small = |asset| client.get(update.url(asset)).send();
@@ -259,7 +307,7 @@ async fn download(update: &Update, progress: async_channel::Sender<u64>) -> Resu
     );
     let mut file = tempfile::Builder::new()
         .prefix("ra-verified-update-")
-        .suffix("-Installer.exe")
+        .suffix(&format!("-{name}"))
         .tempfile()?;
     let mut digest = Sha256::new();
     let mut downloaded = 0;
@@ -286,6 +334,7 @@ async fn download(update: &Update, progress: async_channel::Sender<u64>) -> Resu
     Ok(Installer {
         path: file.into_temp_path(),
         digest: expected,
+        nsis_destination: update.nsis_destination.clone(),
     })
 }
 
@@ -299,15 +348,20 @@ impl Studio {
     fn early_access(&self) -> bool {
         self.state.early_access
     }
+    pub(crate) fn reset_update_check(&mut self) {
+        self.update_checks.reset();
+        self.update_state = UpdateState::Idle;
+    }
     pub(crate) fn schedule_update_check(&mut self, cx: &mut Context<Self>) {
-        if self.update_checked {
+        let Some(epoch) = self.update_checks.schedule() else {
             return;
-        }
-        self.update_checked = true;
+        };
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(Duration::from_secs(8)).await;
             let _ = view.update(cx, |studio, cx| {
-                if matches!(studio.update_state, UpdateState::Idle) {
+                if studio.update_checks.epoch == epoch
+                    && matches!(studio.update_state, UpdateState::Idle)
+                {
                     studio.check_updates(cx);
                 }
             });
@@ -322,13 +376,15 @@ impl Studio {
             return;
         }
         let early = self.early_access();
+        let epoch = self.update_checks.epoch;
         let profile = self.state.store.dir.clone();
         self.update_state = UpdateState::Checking;
         let job = cx.background_spawn(async move { runtime()?.block_on(check(early)) });
         cx.spawn(async move |view, cx| {
             let result = job.await;
             let _ = view.update(cx, |studio, cx| {
-                if studio.state.store.dir == profile
+                if studio.update_checks.epoch == epoch
+                    && studio.state.store.dir == profile
                     && studio.early_access() == early
                     && matches!(studio.update_state, UpdateState::Checking)
                 {
@@ -472,7 +528,7 @@ impl Studio {
                         }
                         set_early_access(&studio.state.store.dir, !early)?;
                         studio.state.early_access = !early;
-                        studio.update_state = UpdateState::Idle;
+                        studio.reset_update_check();
                         studio.check_updates(cx);
                         Ok(())
                     },
@@ -580,6 +636,7 @@ mod tests {
             body: Some("# Highlights\n- Fixes".into()),
             assets: vec![
                 asset(format!("RA-Studio-Velocity-{}-Installer.exe", &tag[1..])),
+                asset(format!("RA-Studio-Velocity-{}-Setup.exe", &tag[1..])),
                 asset("SHA256SUMS.txt".into()),
                 asset("manifest.sig".into()),
             ],
@@ -597,13 +654,13 @@ mod tests {
         };
         let running = Version::parse("1.0.1-beta")?;
         assert_eq!(
-            select_release(candidates(), &running, false)
+            select_release(candidates(), &running, false, None)
                 .context("stable")?
                 .version,
             Version::parse("1.0.2")?
         );
         assert_eq!(
-            select_release(candidates(), &running, true)
+            select_release(candidates(), &running, true, None)
                 .context("early")?
                 .version,
             Version::parse("1.0.3-beta.10")?
@@ -614,9 +671,63 @@ mod tests {
             select_release(
                 vec![unsigned, release("v1.0.8-beta", false, false)],
                 &running,
-                false
+                false,
+                None,
             )
             .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn update_checks_reschedule_after_session_change_with_the_new_channel() -> Result<()> {
+        let mut checks = super::UpdateChecks::default();
+        let locked_epoch = checks.schedule().context("initial check")?;
+        assert!(checks.schedule().is_none());
+        checks.reset();
+        let next_epoch = checks.schedule().context("next profile check")?;
+        assert_ne!(locked_epoch, next_epoch);
+        let running = Version::parse("1.0.2-beta")?;
+        let profiles = tempfile::tempdir()?;
+        let early_profile = profiles.path().join("early");
+        std::fs::create_dir_all(early_profile.join("security"))?;
+        super::set_early_access(&early_profile, true)?;
+        assert!(
+            select_release(
+                vec![release("v1.0.3-beta", true, false)],
+                &running,
+                super::early_access(profiles.path()),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            select_release(
+                vec![release("v1.0.3-beta", true, false)],
+                &running,
+                super::early_access(&early_profile),
+                None
+            )
+            .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn installer_asset_and_nsis_arguments_preserve_the_installation_format() -> Result<()> {
+        use std::path::Path;
+        let running = Version::parse("1.0.2-beta")?;
+        let folder = Path::new(r"C:\Apps\Studio Velocity");
+        let candidate = || vec![release("v1.0.3", false, false)];
+        let native = select_release(candidate(), &running, false, None).context("native")?;
+        assert!(native.file_name().ends_with("-Installer.exe"));
+        assert!(native.nsis_destination.is_none());
+        let nsis = select_release(candidate(), &running, false, Some(folder)).context("NSIS")?;
+        assert!(nsis.file_name().ends_with("-Setup.exe"));
+        assert_eq!(nsis.nsis_destination.as_deref(), Some(folder));
+        assert_eq!(
+            super::nsis_destination_arg(folder),
+            r"/D=C:\Apps\Studio Velocity"
         );
         Ok(())
     }

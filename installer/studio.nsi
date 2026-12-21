@@ -68,6 +68,17 @@ Function .onInit
   StrCpy $startupChoice ${BST_UNCHECKED}
   SetShellVarContext current
   SetRegView 64
+  ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
+  ${If} $0 == $INSTDIR
+    ReadRegDWORD $1 HKCU "${UNKEY}" "Desktop"
+    ${If} $1 != 1
+      StrCpy $desktopChoice ${BST_UNCHECKED}
+    ${EndIf}
+    ReadRegStr $1 HKCU "${RUNKEY}" "RAStudioVelocity"
+    ${If} $1 == '"$INSTDIR\RA-Studio.exe"'
+      StrCpy $startupChoice ${BST_CHECKED}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function OpenTailscale

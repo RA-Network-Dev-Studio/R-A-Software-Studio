@@ -16,13 +16,44 @@ pub struct Options {
     pub menu: bool,
     pub registration: bool,
 }
-pub(super) fn registered_destination() -> Option<PathBuf> {
-    let registry = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(REGISTRY)
-        .ok()?;
+const NSIS_REGISTRY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RA-Studio-Velocity";
+
+fn registry_destination(key: &str) -> Option<PathBuf> {
+    let registry = RegKey::predef(HKEY_CURRENT_USER).open_subkey(key).ok()?;
     let value: std::ffi::OsString = registry.get_value("InstallLocation").ok()?;
     let path = PathBuf::from(value);
     (path.is_absolute() && normal(&path) && path.join(APP).is_file()).then_some(path)
+}
+
+pub(super) fn registered_destination() -> Option<PathBuf> {
+    registry_destination(REGISTRY).or_else(|| registry_destination(NSIS_REGISTRY))
+}
+
+pub(crate) fn nsis_update_destination() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    matching_destination(exe.parent()?, registry_destination(NSIS_REGISTRY)?)
+}
+
+fn matching_destination(running: &Path, registered: PathBuf) -> Option<PathBuf> {
+    let running = running.canonicalize().ok()?;
+    (registered.canonicalize().ok().as_ref() == Some(&running)).then_some(registered)
+}
+
+#[cfg(test)]
+#[test]
+fn nsis_registry_location_must_match_the_running_installation() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let native = root.path().join("native");
+    let setup = root.path().join("standard setup");
+    fs::create_dir(&native)?;
+    fs::create_dir(&setup)?;
+    assert_eq!(
+        matching_destination(&setup, setup.clone()),
+        Some(setup.clone())
+    );
+    assert!(matching_destination(&native, setup).is_none());
+    Ok(())
 }
 
 pub fn wide(path: &std::ffi::OsStr) -> Vec<u16> {

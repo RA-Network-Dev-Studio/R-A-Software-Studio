@@ -1004,6 +1004,7 @@ impl Studio {
                         studio.state.auth = Some(auth);
                         studio.state.reset_fields();
                         studio.state.images();
+                        studio.schedule_update_check(cx);
                     }
                     Err(error) => studio.state.report_error(&error),
                 }
