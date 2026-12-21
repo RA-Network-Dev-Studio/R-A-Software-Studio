@@ -1,7 +1,7 @@
 [package]
 default-run = "ra-studio"
 name = "ra-studio"
-version = "1.0.0-beta.1"
+version = "1.0.1-beta"
 edition = "2024"
 publish = false
 
@@ -96,7 +96,6 @@ zeroize="1"
 base64="0.22"
 windows-sys={version="0.61",features=["Win32_Security_Cryptography","Win32_Foundation"]}
 winresource = "0.1.34"
-ring = "0.17.14"
 
 [patch.crates-io]
 dtls = { path = "vendor/dtls" }

@@ -4,7 +4,7 @@ Use [private vulnerability reporting](https://github.com/RA-Network-Dev-Studio/R
 
 | Line | Support |
 | --- | --- |
-| Velocity v1.0.0-beta.1 | Current staff test build. Report regressions here |
+| Velocity v1.0.1-beta | Current staff test build. Report regressions here |
 | Native 1.0.0.9 and earlier | Historical builds. Upgrade on a backed-up copy |
 | Electron Alpha | Separate legacy line, best effort only |
 
@@ -21,9 +21,15 @@ Use [private vulnerability reporting](https://github.com/RA-Network-Dev-Studio/R
 Get the chosen file and SHA256SUMS.txt from the same trusted release. In PowerShell run the following from the download folder, changing the file name as needed.
 
 ```powershell
-$file = 'RA-Studio-Velocity-1.0.0-beta.1-Setup.exe'
+$file = 'RA-Studio-Velocity-1.0.1-beta-Setup.exe'
 $entry = @(Get-Content SHA256SUMS.txt | Where-Object { $_ -match ('^[a-f0-9]{64}  ' + [regex]::Escape($file) + '$') })
 if ($entry.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $entry[0].Substring(0,64)) { throw 'Missing or mismatched checksum' }
 ```
 
 Stop if validation fails. A checksum from the same source cannot authenticate a compromised publisher. This preview is unsigned. The app's own sidecar checks local consistency only.
+
+### Provision a release signing key
+
+1. Run `pwsh -File scripts/provision-manifest-key.ps1` once and commit only the public pin.
+2. Authenticate GitHub CLI with repository secret permissions, then run `pwsh -File scripts/provision-manifest-key.ps1 -Upload` to send the seed directly to GitHub Actions Secrets.
+3. Confirm `RA_MANIFEST_SIGNING_KEY_HEX` appears in `gh secret list`, then trigger the release workflow.

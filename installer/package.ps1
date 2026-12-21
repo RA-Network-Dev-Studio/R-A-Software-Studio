@@ -1,11 +1,17 @@
 param(
     [string]$Compiler,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$UseLocalManifestKey
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$originalRequirement = $env:RA_REQUIRE_MANIFEST_SIGNATURE
+$originalSigningKey = $env:RA_MANIFEST_SIGNING_KEY_HEX
+$signingKey = $originalSigningKey
+$env:RA_MANIFEST_SIGNING_KEY_HEX = $null
 Push-Location -LiteralPath $root
 try {
+    if ($UseLocalManifestKey -or $signingKey) { $env:RA_REQUIRE_MANIFEST_SIGNATURE = '1' }
     $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
     if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid Cargo version' }
     if (!$Compiler) {
@@ -46,15 +52,35 @@ try {
     Set-StudioSignature 'target/release/ra-studio.exe'
     $digest=(Get-FileHash -LiteralPath target/release/ra-studio.exe -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath target/release/ra-studio.exe.sha256 -Value $digest -Encoding Ascii
-    if ($env:RA_MANIFEST_SIGNING_KEY_HEX) {
-        & 'target/release/ra-studio.exe' '--sign-manifest' 'target/release/ra-studio.exe'
-        if ($LASTEXITCODE) { throw 'Ed25519 integrity manifest signing failed' }
+    if ($UseLocalManifestKey -and !$signingKey) {
+        . (Join-Path $root 'scripts/manifest-key.ps1')
+        $seed = Read-LocalManifestSigningSeed
+        try {
+            $signingKey = [Convert]::ToHexString($seed).ToLowerInvariant()
+        } finally {
+            [Array]::Clear($seed, 0, $seed.Length)
+        }
+    }
+    if ($signingKey) {
+        try {
+            $env:RA_MANIFEST_SIGNING_KEY_HEX = $signingKey
+            $signer = Start-Process -WindowStyle Hidden -FilePath 'target/release/ra-studio.exe' `
+                -WorkingDirectory $root -ArgumentList '--sign-manifest', 'target/release/ra-studio.exe' -Wait -PassThru
+            if ($signer.ExitCode -ne 0) { throw 'Ed25519 integrity manifest signing or verification failed' }
+        } finally {
+            $env:RA_MANIFEST_SIGNING_KEY_HEX = $null
+        }
     } elseif ($env:RA_REQUIRE_MANIFEST_SIGNATURE -eq '1') {
         throw 'A release requires RA_MANIFEST_SIGNING_KEY_HEX'
+    } else {
+        foreach ($path in 'target/release/manifest.json', 'target/release/manifest.sig') {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
     }
     $hasManifest = Test-Path -LiteralPath 'target/release/manifest.json'
     $hasSignature = Test-Path -LiteralPath 'target/release/manifest.sig'
     if ($hasManifest -ne $hasSignature) { throw 'Integrity manifest files are incomplete' }
+    if ($env:RA_REQUIRE_MANIFEST_SIGNATURE -eq '1' -and !$hasManifest) { throw 'Signed integrity manifest is missing' }
     $crt = Get-ChildItem -Path 'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT','C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
     if (!$crt) { throw 'Install the x64 VC143 redistributable files from Visual Studio.' }
     New-Item -ItemType Directory -Path target/runtime -Force | Out-Null
@@ -116,5 +142,7 @@ try {
         $manifest
     }
 } finally {
+    $env:RA_REQUIRE_MANIFEST_SIGNATURE = $originalRequirement
+    $env:RA_MANIFEST_SIGNING_KEY_HEX = $originalSigningKey
     Pop-Location
 }

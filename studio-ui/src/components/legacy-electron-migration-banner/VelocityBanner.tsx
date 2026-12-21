@@ -17,7 +17,7 @@ export function VelocityBanner({ language }: { language: "he" | "en" }) {
   const he = language === "he";
   const t = (a: string, b: string) => he ? a : b;
   if (dismissed || typeof window.velocityDownload !== "function") return null;
-  const title = <div className="vel-identity" dir="ltr"><i aria-hidden="true" /><div><strong>R&amp;A Studio Velocity</strong><small>v1.0.0-beta.1 · Windows x64</small></div></div>;
+  const title = <div className="vel-identity" dir="ltr"><i aria-hidden="true" /><div><strong>R&amp;A Studio Velocity</strong><small>v1.0.1-beta · Windows x64</small></div></div>;
   const download = t("הורדה","Download");
   return <aside className="vel-banner" dir={he ? "rtl" : "ltr"}>
     <button type="button" className="vel-x" aria-label={t("סגירה","Dismiss")} onClick={() => { localStorage.setItem(DISMISS_KEY, "1"); dismiss(true); }}>×</button>

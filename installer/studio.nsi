@@ -7,7 +7,7 @@ RequestExecutionLevel user
 !include "x64.nsh"
 !define PRODUCT "R&A Studio Velocity"
 !ifndef PACKAGE_VERSION
-!define PACKAGE_VERSION "1.0.0-beta.1"
+!define PACKAGE_VERSION "1.0.1-beta"
 !endif
 !define VERSION "v${PACKAGE_VERSION}"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RA-Studio-Velocity"
@@ -23,7 +23,7 @@ InstallDir "$LOCALAPPDATA\RA-Studio-Velocity"
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "1.0.0.10"
+VIProductVersion "1.0.1.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "ProductVersion" "${VERSION}"

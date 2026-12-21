@@ -3,36 +3,23 @@ mod secret;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use zeroize::{Zeroize, Zeroizing};
 fn manifest_public_key() {
-    use ring::signature::{Ed25519KeyPair, KeyPair};
-
-    println!("cargo:rerun-if-env-changed=RA_MANIFEST_SIGNING_KEY_HEX");
-    let secret = Zeroizing::new(if std::env::var("PROFILE").as_deref() == Ok("release") {
-        std::env::var("RA_MANIFEST_SIGNING_KEY_HEX").unwrap_or_default()
-    } else {
-        String::new()
-    });
-    let public = if secret.is_empty() {
-        String::new()
-    } else {
-        assert!(
-            secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "RA_MANIFEST_SIGNING_KEY_HEX must contain a 32-byte hexadecimal seed"
-        );
-        let seed: Zeroizing<Vec<u8>> = Zeroizing::new(
-            (0..secret.len())
-                .step_by(2)
-                .map(|index| u8::from_str_radix(&secret[index..index + 2], 16).unwrap())
-                .collect(),
-        );
-        let pair =
-            Ed25519KeyPair::from_seed_unchecked(&seed).expect("Invalid manifest signing seed");
-        pair.public_key()
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
+    const PATH: &str = "src/integrity-public-key.hex";
+    let public = include_str!("src/integrity-public-key.hex").trim();
+    assert!(
+        public.len() == 64
+            && public
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "Invalid pinned Ed25519 public key"
+    );
+    println!("cargo:rerun-if-changed={PATH}");
     println!("cargo:rustc-env=RA_MANIFEST_PUBLIC_KEY_HEX={public}");
+    println!("cargo:rerun-if-env-changed=RA_REQUIRE_MANIFEST_SIGNATURE");
+    if std::env::var("PROFILE").as_deref() == Ok("release")
+        && std::env::var("RA_REQUIRE_MANIFEST_SIGNATURE").as_deref() == Ok("1")
+    {
+        println!("cargo:rustc-env=RA_MANIFEST_SIGNATURE_REQUIRED=1");
+    }
 }
 fn user_secret(value: &str) -> Option<Zeroizing<String>> {
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
@@ -148,8 +135,8 @@ fn main() {
         res.append_rc_content("STRINGTABLE\nBEGIN\n  101 \"R&A Studio Velocity\"\nEND\n")
             .set_icon("assets/velocity-dark.ico")
             .set_icon_with_id("assets/velocity-light.ico", "2")
-            .set_version_info(winresource::VersionInfo::FILEVERSION, 0x000100000000000a)
-            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, 0x000100000000000a)
+            .set_version_info(winresource::VersionInfo::FILEVERSION, 0x0001000000010000)
+            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, 0x0001000000010000)
             .set("FileVersion", concat!("v", env!("CARGO_PKG_VERSION")))
             .set("ProductVersion", concat!("v", env!("CARGO_PKG_VERSION")))
             .set("ProductName", "R&A Studio Velocity")

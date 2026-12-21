@@ -14,7 +14,7 @@
 [![Security Audited](https://img.shields.io/badge/Security_Audited-internal-287963)](docs/SECURITY_AUDIT_1.0.0.9.md)
 ![Beta](https://img.shields.io/badge/version-v1.0.0--beta-556481)
 
-[Get the beta](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/tag/v1.0.0-beta.1) · [Verify a download](SECURITY.md) · [Build locally](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
+[Get the beta](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/tag/v1.0.1-beta) · [Verify a download](SECURITY.md) · [Build locally](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
 </div>
 
 ## Windows 11 staff preview
@@ -23,9 +23,9 @@ Choose **one** download from the tagged pre-release. Release links become live a
 
 | Download | Use it for |
 | --- | --- |
-| [Installer.exe](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.0-beta.1/RA-Studio-Velocity-1.0.0-beta.1-Installer.exe) | Animated GPUI introduction, performance comparison and guided setup |
-| [Setup.exe](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.0-beta.1/RA-Studio-Velocity-1.0.0-beta.1-Setup.exe) | Standard per-user Windows setup, without the introduction |
-| [Portable ZIP](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.0-beta.1/RA-Studio-Velocity-1.0.0-beta.1-Portable.zip) | Extract the entire folder and run RA-Studio.exe. Keep the DLLs and SHA-256 sidecar beside it. Data still belongs to your Windows account |
+| [Installer.exe](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.1-beta/RA-Studio-Velocity-1.0.1-beta-Installer.exe) | Animated GPUI introduction, performance comparison and guided setup |
+| [Setup.exe](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.1-beta/RA-Studio-Velocity-1.0.1-beta-Setup.exe) | Standard per-user Windows setup, without the introduction |
+| [Portable ZIP](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.1-beta/RA-Studio-Velocity-1.0.1-beta-Portable.zip) | Extract the entire folder and run RA-Studio.exe. Keep the DLLs and SHA-256 sidecar beside it. Data still belongs to your Windows account |
 
 Back up your workspace before testing. Close Alpha before the first launch so Velocity can read a consistent copy of supported preferences and the profile. Alpha stays installed. The beta uses its own installation and `%APPDATA%\RA-Studio-Rust` data directory. Avoid running both clients on the same sync folder or port. Both peers must run compatible native builds. Enable Tailscale for direct collaboration.
 

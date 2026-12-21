@@ -1,4 +1,4 @@
-# R&A Studio Velocity · v1.0.0-beta.1
+# R&A Studio Velocity · v1.0.1-beta
 
 ## ארכיטקטורה ותקציב משאבים
 

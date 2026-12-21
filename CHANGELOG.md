@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.1-beta
+
+- Add typed bilingual messages, isolated peer identifiers, and copyable diagnostic summaries.
+- Add keyboard focus traversal in shared controls, installer navigation, and an optional high-contrast theme.
+- Lock on Windows session lock or configured inactivity. Sensitive clipboard entries expire after 30 seconds if unchanged.
+- Include the signed integrity manifest workflow, portable recovery, and built-in cryptographic self-tests from the hardening branch.
+
 ## v1.0.0-beta.1
 
 - Added optional Windows-bound sign-in with explicit revocation on lock.

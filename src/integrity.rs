@@ -76,12 +76,11 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 pub fn verify(executable: &Path) -> Result<Option<VerifiedManifest>> {
     let key = option_env!("RA_MANIFEST_PUBLIC_KEY_HEX").unwrap_or_default();
-    if key.is_empty() {
-        let (manifest, signature) = manifest_paths(executable)?;
-        ensure!(
-            !manifest.exists() && !signature.exists(),
-            "Signed manifest cannot be verified by this build"
-        );
+    let (manifest, signature) = manifest_paths(executable)?;
+    if option_env!("RA_MANIFEST_SIGNATURE_REQUIRED").is_none()
+        && !manifest.try_exists()?
+        && !signature.try_exists()?
+    {
         return Ok(None);
     }
     verify_with_public_key(
@@ -154,6 +153,7 @@ pub fn sign_from_environment(executable: &Path) -> Result<()> {
     crate::storage::atomic(&signature_path, signature.as_bytes())?;
     let sidecar = format!("{}\n", hex::encode(digest));
     crate::storage::atomic(&executable.with_extension("exe.sha256"), sidecar.as_bytes())?;
+    verify_with_public_key(executable, pair.public_key().as_ref())?;
     Ok(())
 }
 
