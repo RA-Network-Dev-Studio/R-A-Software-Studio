@@ -5402,7 +5402,7 @@ dependencies = [
  "cpal",
  "data-encoding",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
  "gpui_renderer_d3d11",
