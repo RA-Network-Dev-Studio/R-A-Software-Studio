@@ -954,6 +954,7 @@ impl Studio {
     ) -> Stateful<Div> {
         center()
             .id(id)
+            .keyboard_control()
             .cursor_pointer()
             .bg(paint(if primary { BLUE } else { FIELD }))
             .rounded(px(8.))

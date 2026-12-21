@@ -275,6 +275,7 @@ impl Studio {
     ) -> Stateful<Div> {
         content
             .id(id)
+            .keyboard_control()
             .cursor_pointer()
             .hover(move |s| {
                 if matches!(id, "he" | "en") {
@@ -1759,7 +1760,17 @@ impl Studio {
                         ))
                         .child(self.choices(
                             THEME,
-                            &[("dark", "כהה"), ("light", "בהיר"), ("system", "מערכת")],
+                            &[
+                                ("dark", "כהה"),
+                                ("light", "בהיר"),
+                                ("system", "מערכת"),
+                                (
+                                    "high-contrast",
+                                    crate::locale::typed(
+                                        crate::locale::Message::AppearanceContrast,
+                                    ),
+                                ),
+                            ],
                             cx,
                         )),
                 )

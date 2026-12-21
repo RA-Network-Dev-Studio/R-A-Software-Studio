@@ -236,7 +236,7 @@ impl Studio {
         self.search_start = Some(Instant::now());
         self.search = true;
     }
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.modifiers.control
             && key.modifiers.shift
@@ -286,6 +286,27 @@ impl Studio {
             && !self.search
         {
             self.toggle_chat();
+            cx.notify();
+            return;
+        }
+        if key.key == "tab" && !key.modifiers.control && !key.modifiers.alt {
+            if self.search {
+                let count = self.results().len().max(1);
+                self.selected = if key.modifiers.shift {
+                    (self.selected + count - 1) % count
+                } else {
+                    (self.selected + 1) % count
+                };
+            } else {
+                self.live.focus = None;
+                self.state.input = None;
+                if key.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            cx.stop_propagation();
             cx.notify();
             return;
         }
@@ -351,6 +372,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         view.id(id)
+            .keyboard_control()
             .cursor_pointer()
             .hover(|s| s.opacity(0.8))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -691,7 +713,9 @@ impl Studio {
                     .when(crate::locale::english(), |s| s.justify_start())
                     .px(px(12.))
                     .gap(px(10.))
-                    .when(pos == self.selected, |s| s.bg(paint(0x203044)))
+                    .when(pos == self.selected, |s| {
+                        s.bg(paint(0x203044)).border_2().border_color(rgb(0x58a6ff))
+                    })
                     .cursor_pointer()
                     .hover(|s| s.bg(paint(BORDER)))
                     .when(hit.action == "restart", |r| {

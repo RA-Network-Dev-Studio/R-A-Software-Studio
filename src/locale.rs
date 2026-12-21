@@ -9,9 +9,11 @@ use std::cell::Cell;
 // once per render, including when Windows changes appearance.
 thread_local! {
  static LIGHT:Cell<bool>=const{Cell::new(false)};
+ static CONTRAST:Cell<bool>=const{Cell::new(false)};
  static EN:Cell<bool>=const{Cell::new(false)};
 }
 pub fn configure(s: &Store, appearance: WindowAppearance) {
+    CONTRAST.set(s.get(THEME, "dark") == "high-contrast");
     LIGHT.set(match s.get(THEME, "dark") {
         "light" => true,
         "system" => matches!(
@@ -43,6 +45,7 @@ macro_rules! catalog {
     };
 }
 catalog! {
+    (AppearanceContrast, "appearance.contrast", "High contrast", "ניגודיות גבוהה"),
     (SyncReceiveOnly, "sync.receive_only", "Receive only", "קבלה בלבד"),
     (SyncReceiveOnlyActive, "sync.receive_only_active", "Receive-only mode is active", "מצב קבלה בלבד פעיל"),
     (SyncTwoWayActive, "sync.two_way_active", "Two-way sync is active", "הסנכרון הדו־כיווני פעיל"),
@@ -158,7 +161,19 @@ fn bilingual_catalog_is_complete_and_isolates_inline_values() {
     assert!(retry_login(3).contains(&isolate("3")));
 }
 
+fn contrast_color(token: u32) -> u32 {
+    match token {
+        CANVAS | PANEL | FIELD => 0x000000,
+        BORDER | LINE => 0x8b9aad,
+        TEXT | MUTED | SUBTLE => 0xffffff,
+        BLUE | ACTIVE | HOVER => 0x58a6ff,
+        _ => token,
+    }
+}
 pub fn color(token: u32) -> u32 {
+    if CONTRAST.get() {
+        return contrast_color(token);
+    }
     if !LIGHT.get() {
         return token;
     }
@@ -589,5 +604,31 @@ fn source_text(s: &str) -> &str {
         "המרה" => "Convert",
         "אורך סיסמה · 24" => "Password length · 24",
         _ => s,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn high_contrast_text_and_focus_meet_wcag_thresholds() {
+    fn luminance(color: u32) -> f64 {
+        [16, 8, 0]
+            .into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(shift, weight)| {
+                let channel = f64::from((color >> shift) & 255) / 255.;
+                weight
+                    * if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    }
+            })
+            .sum()
+    }
+    for color in [TEXT, MUTED, SUBTLE, BLUE] {
+        assert!(
+            (luminance(contrast_color(color)) + 0.05) / (luminance(contrast_color(CANVAS)) + 0.05)
+                >= 4.5
+        );
     }
 }

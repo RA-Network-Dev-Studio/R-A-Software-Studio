@@ -520,7 +520,7 @@ impl Target {
         active: bool,
         style: Style,
         cx: &Context<Studio>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let raw = if style.secret {
             "•".repeat(value.graphemes(true).count())
         } else if !style.multi {
@@ -553,13 +553,26 @@ impl Target {
         let drag = view.clone();
         let down = view.clone();
         let wheel = view.clone();
+        let id: ElementId = match self {
+            Self::Account(field) => ("account-editor", field as usize).into(),
+            Self::Live(field) => (ElementId::from("live-editor"), field).into(),
+            Self::Search => "search-editor".into(),
+            Self::Feedback(field) => ("feedback-editor", field as usize).into(),
+        };
         div()
+            .id(id)
+            .keyboard_control()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .cursor_text()
+            .on_key_down(cx.listener(move |s, event: &KeyDownEvent, _, _| {
+                if !matches!(event.keystroke.key.as_str(), "tab" | "escape") {
+                    self.change(s, |_| {});
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
