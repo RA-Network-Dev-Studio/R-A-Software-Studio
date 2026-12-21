@@ -2,3 +2,13 @@ name = "ra-velocity-feedback"
 main = "cloudflare-feedback-worker.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
+
+[[ratelimits]]
+name = "PER_IP"
+namespace_id = "51001"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "RELAY_LIMIT"
+namespace_id = "51002"
+simple = { limit = 30, period = 60 }

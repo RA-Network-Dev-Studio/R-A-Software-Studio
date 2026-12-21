@@ -40,26 +40,35 @@ test("relay applies server-owned branding and keeps sanitized attachment data", 
   assert.equal(mocked.mock.callCount(), 1);
 });
 
-test("free relay serves both routes and limits requests without bindings", async (t) => {
-  const env = { DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/" + "1".repeat(18) + "/" + "x".repeat(40) };
-  const post = (route) => {
+test("relay requires bindings unless fallback is explicit and resets quotas after a minute", async (t) => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const env = { ALLOW_IN_MEMORY_RATE_LIMIT: "1", DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/" + "1".repeat(18) + "/" + "x".repeat(40) };
+  const post = (route, settings = env) => {
     const body = new FormData();
     body.set("payload_json", JSON.stringify({ embeds: [{ title: "Test", description: "Body" }] }));
     return worker.fetch(new Request("https://relay.invalid" + route, {
       method: "POST", body, headers: { "CF-Connecting-IP": "192.0.2.2" },
-    }), env);
+    }), settings);
   };
   const delivery = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
   assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), env)).status, 204);
   assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), {})).status, 503);
+  const disabled = { ...env, ALLOW_IN_MEMORY_RATE_LIMIT: "0" };
+  assert.equal((await post("/", disabled)).status, 503);
+  assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), disabled)).status, 503);
   for (const route of ["/", "/feedback", "/", "/feedback", "/"]) assert.equal((await post(route)).status, 204);
   assert.equal((await post("/")).status, 429);
   assert.equal(delivery.mock.callCount(), 5);
+  now += 60_001;
+  assert.equal((await post("/")).status, 204);
+  assert.equal(delivery.mock.callCount(), 6);
 });
 
 test("relay follows a Discord API redirect without forwarding the webhook to another host", async (t) => {
   const url = "https://discord.com/api/webhooks/" + "1".repeat(18) + "/" + "x".repeat(40);
-  const env = { DISCORD_WEBHOOK_URL: url };
+  const limit = { limit: async () => ({ success: true }) };
+  const env = { DISCORD_WEBHOOK_URL: url, PER_IP: limit, RELAY_LIMIT: limit };
   const send = (ip) => {
     const body = new FormData();
     body.set("payload_json", JSON.stringify({ embeds: [{ title: "Redirect", description: "Report" }] }));

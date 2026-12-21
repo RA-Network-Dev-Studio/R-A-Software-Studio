@@ -18,7 +18,7 @@ let currentWindow = -1;
 const quotas = new Map();
 
 async function allowed(binding, key, limit) {
-  if (binding) return (await binding.limit({ key })).success;
+  if (typeof binding?.limit === "function") return (await binding.limit({ key })).success;
   const window = Math.floor(Date.now() / 60_000);
   if (window !== currentWindow) {
     quotas.clear();
@@ -107,15 +107,17 @@ async function cleanForm(request, contentType) {
 export default {
   async fetch(request, env) {
     if (!["/", "/feedback"].includes(new URL(request.url).pathname)) return reply(404);
-    if (request.method === "HEAD") return reply(webhook(env.DISCORD_WEBHOOK_URL) ? 204 : 503);
-    if (request.method !== "POST") return reply(405);
+    if (request.method !== "HEAD" && request.method !== "POST") return reply(405);
+    const hasLimits = typeof env.PER_IP?.limit === "function" && typeof env.RELAY_LIMIT?.limit === "function";
+    if (!hasLimits && env.ALLOW_IN_MEMORY_RATE_LIMIT !== "1") return reply(503);
+    const target = webhook(env.DISCORD_WEBHOOK_URL);
+    if (!target) return reply(503);
+    if (request.method === "HEAD") return reply(204);
     const type = request.headers.get("Content-Type") ?? "";
     const size = request.headers.get("Content-Length");
     if (!request.body || !/^multipart\/form-data;\s*boundary=[A-Za-z0-9_-]{16,70}$/.test(type)) return reply(415);
     if (size !== null && (!/^\d+$/.test(size) || Number(size) > MAX)) return reply(413);
     const ip = request.headers.get("CF-Connecting-IP");
-    const target = webhook(env.DISCORD_WEBHOOK_URL);
-    if (!target) return reply(503);
 
     let stage = "rate-limit";
     try {
