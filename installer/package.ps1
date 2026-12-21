@@ -1,7 +1,8 @@
 param(
     [string]$Compiler,
     [switch]$VerifyOnly,
-    [switch]$UseLocalManifestKey
+    [switch]$UseLocalManifestKey,
+    [switch]$RequireManifestSignature
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -11,7 +12,13 @@ $signingKey = $originalSigningKey
 $env:RA_MANIFEST_SIGNING_KEY_HEX = $null
 Push-Location -LiteralPath $root
 try {
-    if ($UseLocalManifestKey -or $signingKey) { $env:RA_REQUIRE_MANIFEST_SIGNATURE = '1' }
+    if ($RequireManifestSignature -or $UseLocalManifestKey -or $signingKey) {
+        $env:RA_REQUIRE_MANIFEST_SIGNATURE = '1'
+    }
+    if ($env:RA_REQUIRE_MANIFEST_SIGNATURE -eq '1' -and
+        !$UseLocalManifestKey -and [string]::IsNullOrWhiteSpace($signingKey)) {
+        throw 'Signed packaging requires RA_MANIFEST_SIGNING_KEY_HEX or -UseLocalManifestKey.'
+    }
     $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
     if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid Cargo version' }
     if (!$Compiler) {

@@ -1473,6 +1473,12 @@ impl Disk {
             .is_some()
             || (path.is_file() && fs::metadata(&path)?.len() > MAX)
         {
+            self.queue.events.remove(event_index);
+            self.queue.record(QueueOp::Ack {
+                workspace: root.to_path_buf(),
+                peer_id: id.to_owned(),
+                sync_id: text(&message, "syncId").to_owned(),
+            });
             return Ok(None);
         }
         if path.is_dir() {

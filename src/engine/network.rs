@@ -624,7 +624,9 @@ async fn session(
     } else {
         None
     };
-    let (send, mut rx) = mpsc::channel(8);
+    let (control, mut rx) = mpsc::channel(8);
+    let (files, mut file_rx) = mpsc::channel(8);
+    let send = super::Client { control, files };
     let id = Uuid::new_v4();
     if s.tx
         .send(Event::Join(id, role, ip, display_name, send, None))
@@ -643,6 +645,7 @@ async fn session(
     let mut ack_deadline = None;
     loop {
         let (out, send_timeout) = if let Some(message) = pending_chunk.take() {
+            ack_deadline = Some(Instant::now() + ms(15000));
             let send_timeout = chunk_timeout(&message, ms(2000));
             let Ok(out) = session_message(&mut secure, &message) else {
                 break;
@@ -651,13 +654,21 @@ async fn session(
         } else {
             tokio::select! {
                 _=tokio::time::sleep_until(ack_deadline.unwrap_or_else(|| Instant::now()+ms(60000)).into()),if ack_deadline.is_some()=>break,
-                item=rx.recv(), if chunk_sender.is_none()=>match item {
+                item=rx.recv()=>match item {
+                    Some(value) => {
+                        let Ok(out) = session_message(&mut secure, &value) else { break };
+                        (out, ms(2000))
+                    }
+                    None=>break
+                },
+                item=file_rx.recv(), if chunk_sender.is_none()=>match item {
                     Some(value) => {
                         let message = match ChunkSender::new(value.clone()) {
                             Ok(Some(sender)) => {
                                 let begin = sender.begin();
                                 let _ = s.tx.try_send(Event::Publish(sender.progress(0)));
                                 chunk_sender = Some(sender);
+                                ack_deadline = Some(Instant::now() + ms(15000));
                                 begin
                             }
                             Ok(None) => (*value).clone(),
@@ -724,7 +735,6 @@ async fn session(
         if !matches!(timeout(send_timeout, sock.send(out)).await, Ok(Ok(()))) {
             break;
         }
-        ack_deadline = chunk_sender.as_ref().map(|_| Instant::now() + ms(15000));
     }
     let _ = s.tx.send(Event::Gone(id)).await;
 }
@@ -803,7 +813,9 @@ pub async fn dial(
     } else {
         None
     };
-    let (send, mut rx) = mpsc::channel(8);
+    let (control, mut rx) = mpsc::channel(8);
+    let (files, mut file_rx) = mpsc::channel(8);
+    let send = super::Client { control, files };
     let id = Uuid::new_v4();
     tx.send(Event::Join(
         id,
@@ -823,6 +835,7 @@ pub async fn dial(
     let mut ack_deadline = None;
     loop {
         let (out, send_timeout) = if let Some(message) = pending_chunk.take() {
+            ack_deadline = Some(Instant::now() + ms(15000));
             let send_timeout = chunk_timeout(&message, ms(6000));
             let Ok(out) = dial_message(&mut secure, &message) else {
                 break;
@@ -831,13 +844,21 @@ pub async fn dial(
         } else {
             tokio::select! {
                 _=tokio::time::sleep_until(ack_deadline.unwrap_or_else(|| Instant::now()+ms(60000)).into()),if ack_deadline.is_some()=>break,
-                message=rx.recv(), if chunk_sender.is_none()=>match message {
+                message=rx.recv()=>match message {
+                    Some(value) => {
+                        let Ok(out) = dial_message(&mut secure, &value) else { break };
+                        (out, ms(6000))
+                    }
+                    None=>break
+                },
+                message=file_rx.recv(), if chunk_sender.is_none()=>match message {
                     Some(value) => {
                         let message = match ChunkSender::new(value.clone()) {
                             Ok(Some(sender)) => {
                                 let begin = sender.begin();
                                 let _ = tx.try_send(Event::Publish(sender.progress(0)));
                                 chunk_sender = Some(sender);
+                                ack_deadline = Some(Instant::now() + ms(15000));
                                 begin
                             }
                             Ok(None) => (*value).clone(),
@@ -899,7 +920,6 @@ pub async fn dial(
         if !matches!(timeout(send_timeout, sock.send(out)).await, Ok(Ok(()))) {
             break;
         }
-        ack_deadline = chunk_sender.as_ref().map(|_| Instant::now() + ms(15000));
     }
     let _ = tx.send(Event::Gone(id)).await;
     Ok(())

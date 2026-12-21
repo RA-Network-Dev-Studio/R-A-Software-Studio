@@ -22,6 +22,7 @@ pub fn valid(v: &V) -> bool {
     if !v["timestamp"].is_number() {
         return false;
     }
+    let exact_command = v.as_object().is_some_and(|object| object.len() == 3);
     let s = |k: &str, n: usize| v[k].as_str().is_some_and(|s| s.encode_utf16().count() <= n);
     let opt = |k: &str, n| v.get(k).is_none() || s(k, n);
     let obj = |k: &str, n| v[k].is_object() && v[k].to_string().encode_utf16().count() <= n;
@@ -29,6 +30,12 @@ pub fn valid(v: &V) -> bool {
     match text(v, "type") {
         "PING" | "PONG" | "SYNC_READY" | "PEER_LIST_REQUEST" | "DISCONNECT_PEER"
         | "UNWATCH_FOLDER" | "SNAPSHOT_CREATE" => true,
+        "SET_RECEIVE_ONLY" => exact_command && v["enabled"].is_boolean(),
+        "APPROVE_PENDING_FILE" | "REJECT_PENDING_FILE" => {
+            exact_command
+                && text(v, "id").len() == 36
+                && uuid::Uuid::parse_str(text(v, "id")).is_ok()
+        }
         "FORGET_DEVICE" => s("node", 255) && !text(v, "node").is_empty(),
         "ENGINE_CONFIG" => v
             .get("pollIntervalMs")

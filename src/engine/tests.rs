@@ -615,6 +615,7 @@ fn hub(tx: Tx, ui: async_channel::Sender<V>) -> Hub {
         started: Instant::now(),
         clients: HashMap::new(),
         peer: None,
+        replay_pending: VecDeque::new(),
         retry: None,
         attempt: None,
         disk: Disk::default(),
@@ -708,7 +709,7 @@ async fn folder_events_ack_conflict_and_stale_socket() -> Result<()> {
         Role::Peer,
         "127.0.0.1".into(),
         String::new(),
-        send,
+        send.into(),
         None,
     ))
     .await?;
@@ -854,7 +855,7 @@ async fn outbound_dial_reconnect_and_explicit_stop() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
+async fn two_engines_transfer_files_simultaneously_and_commit_receipts() -> Result<()> {
     timeout(ms(30000), async {
         let (a, source) = folder()?;
         let (b, target) = folder()?;
@@ -899,6 +900,8 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
         .await?;
         let path = a.path().join("repo/actual.txt");
         let dest = b.path().join("repo/actual.txt");
+        let reverse = b.path().join("repo/reverse.txt");
+        let reverse_dest = a.path().join("repo/reverse.txt");
         let mut sent = false;
         let mut saw_progress = false;
         let mut sas_left = None;
@@ -946,13 +949,21 @@ async fn two_engines_transfer_file_and_commit_receipt() -> Result<()> {
             }
             if !sent && left.peer.is_some() && right.peer.is_some() {
                 fs::write(&path, vec![b'x'; 15 * 1024 * 1024])?;
+                fs::write(&reverse, vec![b'y'; 768 * 1024])?;
+                let outgoing = left.disk.local("actual.txt", "add", "left")?.context("left file")?;
+                let returning = right.disk.local("reverse.txt", "add", "right")?.context("right file")?;
+                left.peer_send(outgoing);
+                right.peer_send(returning);
                 sent = true;
             }
-            if sent && dest.exists() && left.disk.replay("other").count() == 0 {
+            if sent && dest.exists() && reverse_dest.exists()
+                && left.disk.replay("other").count() == 0
+                && right.disk.replay("other").count() == 0 {
                 break;
             }
         }
         assert_eq!(fs::read(&path)?, fs::read(&dest)?);
+        assert_eq!(fs::read(&reverse)?, fs::read(&reverse_dest)?);
         assert!(saw_progress, "UI did not receive transfer progress");
         assert!(sas_left.is_some() && sas_left == sas_right);
         assert!(left.peer.as_ref().is_some_and(|(_, peer)| {
@@ -1067,7 +1078,8 @@ async fn peer_approval_only_accepts_local_decisions() -> Result<()> {
     let decision =
         json!({"type":"LOCAL_PAIR_DECISION","request":request["request"],"approve":true});
     let peer = Uuid::new_v4();
-    h.clients.insert(peer, (Role::Peer, mpsc::channel(1).0));
+    h.clients
+        .insert(peer, (Role::Peer, mpsc::channel(1).0.into()));
     h.frame(peer, decision.clone()).await?;
     assert!(h.pairing.is_some());
     h.frame(Uuid::nil(), decision).await?;
@@ -1227,5 +1239,275 @@ fn immediate_edit_after_remote_write_and_baseline_after_reopen() -> Result<()> {
     assert!(reopened.local("a", "unlink", "receiver")?.is_none());
     fs::write(&destination, "recreated locally")?;
     assert!(reopened.local("a", "add", "receiver")?.is_some());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_approval_commands_validate_and_dispatch() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    let (tx, _) = mpsc::channel(8);
+    let (ui, messages) = async_channel::bounded(8);
+    let send_command = |kind: &str, id: &V| json!({"type":kind,"id":id,"timestamp":now()});
+    let mut h = hub(tx, ui);
+    for name in ["approved.exe", "rejected.exe"] {
+        disk.apply(&incoming_file(
+            name,
+            b"test content",
+            &Uuid::new_v4().to_string(),
+        ))?
+        .context("sensitive file was not quarantined")?;
+    }
+    h.disk = disk;
+    let approvals = h.disk.pending_approvals();
+    let approval_id = |name: &str| -> Result<&V> {
+        Ok(&approvals
+            .iter()
+            .find(|item| item["relativePath"] == name)
+            .context("approval")?["id"])
+    };
+    for command in [
+        json!({"type":"SET_RECEIVE_ONLY","enabled":"true","timestamp":now()}),
+        send_command("APPROVE_PENDING_FILE", &json!("not a UUID")),
+        send_command("REJECT_PENDING_FILE", &V::Null),
+    ] {
+        assert!(!valid(&command));
+    }
+    h.frame(
+        Uuid::nil(),
+        json!({"type":"SET_RECEIVE_ONLY","enabled":true,"timestamp":now()}),
+    )
+    .await?;
+    assert_eq!(messages.try_recv()?["type"], "RECEIVE_ONLY_STATUS");
+    assert!(h.disk.receive_only());
+    h.frame(
+        Uuid::nil(),
+        send_command("APPROVE_PENDING_FILE", approval_id("approved.exe")?),
+    )
+    .await?;
+    assert_eq!(
+        messages.try_recv()?["type"],
+        "PENDING_FILE_APPROVAL_REMOVED"
+    );
+    h.frame(
+        Uuid::nil(),
+        send_command("REJECT_PENDING_FILE", approval_id("rejected.exe")?),
+    )
+    .await?;
+    assert_eq!(
+        messages.try_recv()?["type"],
+        "PENDING_FILE_APPROVAL_REMOVED"
+    );
+    assert_eq!(
+        fs::read(tmp.path().join("repo/approved.exe"))?,
+        b"test content"
+    );
+    assert!(!tmp.path().join("repo/rejected.exe").exists());
+    assert!(h.disk.pending_approvals().is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_skips_an_oversized_outbox_entry_and_keeps_replaying() -> Result<()> {
+    let (local, mut source) = folder()?;
+    let (remote, mut target) = folder()?;
+    source.bind("other")?;
+    let root = local.path().join("repo");
+    for path in ["grown.txt", "queued.txt"] {
+        fs::write(root.join(path), b"offline edit")?;
+        assert!(source.local(path, "add", "local")?.is_some());
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("grown.txt"))?
+        .set_len(15 * 1024 * 1024 + 1)?;
+    let (tx, _) = mpsc::channel(8);
+    let (ui, _) = async_channel::bounded(8);
+    let (send, mut peer) = mpsc::channel(8);
+    let mut h = hub(tx, ui);
+    h.disk = source;
+    let id = Uuid::new_v4();
+    h.handle(Event::Join(
+        id,
+        Role::Peer,
+        "127.0.0.1".into(),
+        String::new(),
+        send.into(),
+        None,
+    ))
+    .await?;
+    assert_eq!(peer.try_recv()?["type"], "SYNC_READY");
+    let message = peer.try_recv()?;
+    assert_eq!(message["relativePath"], "queued.txt");
+    assert!(target.apply(&message)?.is_none());
+    assert_eq!(
+        fs::read(remote.path().join("repo/queued.txt"))?,
+        b"offline edit"
+    );
+    assert!(peer.try_recv().is_err());
+    h.disk.queue.flush()?;
+    h.disk.queue = Queue::load(local.path().join("queue"), None)?;
+    let queued: Vec<_> = h
+        .disk
+        .replay("other")
+        .map(|v| text(v, "relativePath"))
+        .collect();
+    assert_eq!(queued, ["queued.txt"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_engine_uses_new_recovery_key_for_immediate_snapshot() -> Result<()> {
+    let (tmp, _) = folder()?;
+    let root = tmp.path().join("repo");
+    fs::write(root.join("fixture.txt"), b"snapshot fixture")?;
+    let mut auth = crate::auth::Auth::open(tmp.path())?;
+    auth.run(
+        crate::auth::Action::Register("Snapshot".into()),
+        "fixture-password",
+    )?;
+    auth.protect_workspace("fixture-password")?;
+    let session = auth.session.as_ref().context("session")?;
+    let identity = Arc::new(channel::Identity::new(
+        session.peer_key()?,
+        tmp.path().into(),
+        session.data_key(),
+    )?);
+    let (engine, ui) = Engine::start(identity, 60000);
+    engine.send(json!({"type":"WATCH_FOLDER","folderPath":root}))?;
+    let code = zeroize::Zeroizing::new(auth.enable_recovery()?);
+    engine.set_recovery_key(
+        auth.session
+            .as_ref()
+            .and_then(|session| session.recovery_key())
+            .cloned(),
+    );
+    engine.send(msg("SNAPSHOT_CREATE"))?;
+    let result = timeout(ms(10000), async {
+        loop {
+            let message = ui.recv().await?;
+            if message["type"] == "SNAPSHOT_RESULT" {
+                return Ok::<_, anyhow::Error>(message);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(result["success"], true, "{result}");
+    let archive = std::path::PathBuf::from(text(&result, "filePath"));
+    let restored = tmp.path().join("restored.zip");
+    let key = crate::recovery::decode(&code)?;
+    let export = crate::archive::export_with_recovery(&archive, &restored, None, Some(&key));
+    fs::remove_file(&archive)?;
+    if let Some(parent) = archive.parent() {
+        fs::remove_dir(parent)?;
+    }
+    export?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(restored)?)?;
+    let mut restored_text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("fixture.txt")?, &mut restored_text)?;
+    assert_eq!(restored_text, "snapshot fixture");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_engine_flushes_debounced_outbox_and_baseline() -> Result<()> {
+    let (tmp, _) = folder()?;
+    let root = tmp.path().join("repo");
+    let identity = Arc::new(channel::Identity::new(
+        zeroize::Zeroizing::new([41; 32]),
+        tmp.path().into(),
+        None,
+    )?);
+    identity.trust("other", &[42; 32])?;
+    let (engine, ui) = Engine::start(identity, 60000);
+    engine.send(json!({"type":"WATCH_FOLDER","folderPath":root}))?;
+    timeout(ms(8000), async {
+        let mut watch_ready = false;
+        let mut initial_scan_done = false;
+        while !watch_ready || !initial_scan_done {
+            let event = ui.recv().await?;
+            watch_ready |= event["type"] == "WATCH_STATUS" && event["active"] == true;
+            initial_scan_done |= event["type"] == "PEER_LIST_RESPONSE";
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("watch setup and initial scan")??;
+    engine
+        .tx
+        .send(Event::Scan(
+            false,
+            Ok(json!({"connected":true,"self":{"online":true},
+        "peers":[{"id":"other","tailscaleIp":"127.0.0.1","online":true}]})),
+        ))
+        .await?;
+    let (client, mut incoming) = mpsc::channel(16);
+    let id = Uuid::new_v4();
+    engine
+        .tx
+        .send(Event::Join(
+            id,
+            Role::Peer,
+            "127.0.0.1".into(),
+            String::new(),
+            client.into(),
+            None,
+        ))
+        .await?;
+    timeout(ms(5000), async {
+        while let Some(frame) = incoming.recv().await {
+            if frame["type"] == "SYNC_READY" {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+        anyhow::bail!("peer disconnected")
+    })
+    .await
+    .context("join readiness")??;
+    fs::write(root.join("quick.txt"), b"local edit")?;
+    timeout(ms(5000), async {
+        loop {
+            let event = ui.recv().await?;
+            if event["type"] == "FILE_SYNC_EVENT" && event["relativePath"] == "quick.txt" {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await
+    .context("local watcher event")??;
+    let sync = Uuid::new_v4().to_string();
+    engine
+        .tx
+        .send(Event::Frame(
+            id,
+            incoming_file("baseline.txt", b"remote version", &sync),
+        ))
+        .await?;
+    timeout(ms(5000), async {
+        while let Some(frame) = incoming.recv().await {
+            if frame["type"] == "SYNC_ACK" && frame["syncId"] == sync {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+        anyhow::bail!("peer disconnected")
+    })
+    .await
+    .context("remote baseline ACK")??;
+    // No extra wait for the 350 ms journal timer after the ACK.
+    drop(engine);
+    let mut restored = Disk::default();
+    restored.queue = Queue::load(crate::storage::outbox_path(tmp.path()), None)?;
+    restored.set(Some(root.clone()))?;
+    assert_eq!(
+        restored.replay("other").next().context("outbox")?["relativePath"],
+        "quick.txt"
+    );
+    let mut update = incoming_file(
+        "baseline.txt",
+        b"later version",
+        &Uuid::new_v4().to_string(),
+    );
+    update["action"] = json!("change");
+    assert!(restored.apply(&update)?.is_none(), "baseline was lost");
+    assert_eq!(fs::read(root.join("baseline.txt"))?, b"later version");
     Ok(())
 }

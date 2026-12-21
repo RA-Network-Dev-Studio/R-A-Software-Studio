@@ -33,7 +33,33 @@ fn join_failure(task: &str, failure: tokio::task::JoinError) -> anyhow::Error {
     }
 }
 type Tx = mpsc::Sender<Event>;
-type Client = mpsc::Sender<Arc<V>>;
+#[derive(Debug)]
+struct Client {
+    control: mpsc::Sender<Arc<V>>,
+    files: mpsc::Sender<Arc<V>>,
+}
+impl Client {
+    fn try_send(&self, message: Arc<V>) -> bool {
+        let sender = if text(&message, "type") == "FILE_SYNC_EVENT" {
+            &self.files
+        } else {
+            &self.control
+        };
+        sender.try_send(message).is_ok()
+    }
+    fn is_closed(&self) -> bool {
+        self.control.is_closed()
+    }
+}
+#[cfg(test)]
+impl From<mpsc::Sender<Arc<V>>> for Client {
+    fn from(control: mpsc::Sender<Arc<V>>) -> Self {
+        Self {
+            files: control.clone(),
+            control,
+        }
+    }
+}
 const MAX_PAIRING_QUEUE: usize = 16;
 const PAIRING_BACKOFF_MS: u64 = 1000;
 const MAX_PAIRING_BACKOFF_MS: u64 = 60000;
@@ -63,6 +89,7 @@ pub struct Engine {
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
     tx: Tx,
     worker: Option<std::thread::JoinHandle<()>>,
+    identity: Option<Arc<channel::Identity>>,
 }
 impl Engine {
     pub fn stopped() -> Self {
@@ -71,6 +98,7 @@ impl Engine {
             cancel: None,
             tx: mpsc::channel(1).0,
             worker: None,
+            identity: None,
         }
     }
     pub fn start(
@@ -81,6 +109,7 @@ impl Engine {
         let (ui, events) = async_channel::bounded(256);
         let (cancel, stop) = tokio::sync::oneshot::channel();
         let bus = tx.clone();
+        let worker_identity = identity.clone();
         let errors = ui.clone();
         let thread_errors = ui.clone();
         let result = std::thread::Builder::new()
@@ -93,13 +122,7 @@ impl Engine {
                 {
                     Ok(rt) => {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            rt.block_on(async move {
-                                tokio::select! {
-                                    biased;
-                                    _ = stop => {},
-                                    _ = run(bus, rx, ui, interval, identity) => {},
-                                }
-                            })
+                            rt.block_on(run(bus, rx, ui, interval, worker_identity, stop))
                         }));
                         if result.is_err() {
                             let _ = thread_errors.try_send(error(
@@ -126,9 +149,15 @@ impl Engine {
                 cancel: Some(cancel),
                 tx,
                 worker,
+                identity: Some(identity),
             },
             events,
         )
+    }
+    pub fn set_recovery_key(&self, key: Option<crate::recovery::RecoveryKey>) {
+        if let Some(identity) = &self.identity {
+            identity.set_recovery_key(key);
+        }
     }
     pub fn runtime(&self) -> tokio::sync::oneshot::Receiver<tokio::runtime::Handle> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -235,6 +264,7 @@ struct Hub {
     port: u16,
     started: Instant,
     peer: Option<(Uuid, V)>,
+    replay_pending: VecDeque<String>,
     attempt: Option<Uuid>,
     disk: Disk,
     main: Monitor,
@@ -420,6 +450,7 @@ impl Hub {
     }
     fn detach(&mut self) {
         self.attempt = None;
+        self.replay_pending.clear();
         if let Some((id, _)) = self.peer.take() {
             self.clients.remove(&id);
         }
@@ -486,7 +517,7 @@ impl Hub {
     fn peer_send(&self, m: V) {
         if let Some((id, _)) = &self.peer
             && let Some((_, tx)) = self.clients.get(id)
-            && tx.try_send(Arc::new(m)).is_err()
+            && !tx.try_send(Arc::new(m))
         {
             self.publish(error("תור השליחה מלא. התחבר מחדש כדי לחדש את הסנכרון"))
         }
@@ -500,8 +531,8 @@ impl Hub {
         self.peer_send(peer_event);
         self.publish(event);
     }
-    async fn resume(&mut self, ready: bool) -> Result<()> {
-        let Some((id, p)) = &self.peer else {
+    fn resume(&mut self, ready: bool) -> Result<()> {
+        let Some((_, p)) = &self.peer else {
             return Ok(());
         };
         if self.disk.root.is_none() {
@@ -510,14 +541,38 @@ impl Hub {
         let peer = text(p, "id");
         if ready {
             block_in_place(|| self.disk.bind(peer))?;
-            self.peer_send(msg("SYNC_READY"))
+            self.peer_send(msg("SYNC_READY"));
         }
-        if let Some((_, tx)) = self.clients.get(id) {
-            let count = self.disk.replay(peer).count();
-            for index in 0..count {
-                let m = block_in_place(|| self.disk.replay_event(peer, index))?
-                    .context("outbox entry disappeared during replay")?;
-                tokio::time::timeout(ms(6000), tx.send(Arc::new(m.clone()))).await??;
+        self.replay_pending = self
+            .disk
+            .replay(peer)
+            .map(|message| text(message, "syncId").to_owned())
+            .collect();
+        self.pump_replay()
+    }
+    fn pump_replay(&mut self) -> Result<()> {
+        let Some((id, peer)) = &self.peer else {
+            return Ok(());
+        };
+        let Some((_, tx)) = self.clients.get(id) else {
+            return Ok(());
+        };
+        let peer = text(peer, "id");
+        while !self.replay_pending.is_empty() {
+            let Ok(permit) = tx.files.try_reserve() else {
+                break;
+            };
+            let Some(sync_id) = self.replay_pending.pop_front() else {
+                break;
+            };
+            let index = self
+                .disk
+                .replay(peer)
+                .position(|message| text(message, "syncId") == sync_id);
+            if let Some(index) = index
+                && let Some(message) = block_in_place(|| self.disk.replay_event(peer, index))?
+            {
+                permit.send(Arc::new(message));
             }
         }
         Ok(())
@@ -744,7 +799,7 @@ impl Hub {
                 }
                 self.publish(event);
             }
-            "SYNC_READY" if role == Role::Peer => self.resume(false).await?,
+            "SYNC_READY" if role == Role::Peer => self.resume(false)?,
             "SYNC_ACK" if role == Role::Peer => {
                 if let Some((_, peer)) = &self.peer {
                     block_in_place(|| {
@@ -880,7 +935,7 @@ impl Hub {
                 self.publish(
                     json!({"type":"SYNC_SKIPPED_FILES","items":skipped,"timestamp":now()}),
                 );
-                self.resume(true).await?;
+                self.resume(true)?;
             }
             "SET_RECEIVE_ONLY" => {
                 match block_in_place(|| self.disk.set_receive_only(v["enabled"] == true)) {
@@ -993,7 +1048,7 @@ impl Hub {
                 let recovery_key = self
                     .identity
                     .as_ref()
-                    .and_then(|identity| identity.recovery_key.clone());
+                    .and_then(|identity| identity.recovery_key());
                 let retention_count =
                     v["retentionCount"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
                 let retention_bytes = v["retentionBytes"]
@@ -1077,7 +1132,7 @@ impl Hub {
                         self.peer_send(json!({"type":"VOICE_PRESENCE","joined":*keys.voice.borrow(),"timestamp":now()}));
                     }
                     self.refresh_voice_watch();
-                    self.resume(true).await?
+                    self.resume(true)?
                 } else if role == Role::Ui {
                     self.direct(id,json!({"type":"ENGINE_HELLO","timestamp":now(),"version":VERSION,"port":self.port,"self":self.main.scan["self"],"connectedPeer":self.peer.as_ref().map(|p|&p.1),"watchedFolder":self.disk.root,"pollIntervalMs":self.main.interval}))
                 }
@@ -1188,6 +1243,9 @@ impl Hub {
             self.publish(json!({"type":"PAIR_REQUEST_CANCELLED","request":request}));
             self.advance_pairing();
         }
+        if let Err(e) = self.pump_replay() {
+            self.publish(error(e));
+        }
         if let Err(e) = self.disk.queue.flush_due() {
             self.publish(error(e));
         }
@@ -1211,7 +1269,10 @@ impl Hub {
                 self.core_event("FILE_EVENT", v)
             }
         }
-        for (rel, a) in self.main.changes(160) {
+        self.collect_main_changes(160);
+    }
+    fn collect_main_changes(&mut self, delay: u64) {
+        for (rel, a) in self.main.changes(delay) {
             match a {
                 "refresh-skipped" => {
                     let skipped = self
@@ -1328,6 +1389,7 @@ async fn run(
     ui: async_channel::Sender<V>,
     interval: u64,
     identity: Arc<channel::Identity>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
     let port = std::env::var("ENGINE_PORT")
         .ok()
@@ -1372,6 +1434,7 @@ async fn run(
         started: Instant::now(),
         clients: HashMap::new(),
         peer: None,
+        replay_pending: VecDeque::new(),
         retry: None,
         attempt: None,
         disk: Disk::default(),
@@ -1408,7 +1471,7 @@ async fn run(
     health.tick().await;
     loop {
         let watching = h.main.watch.is_some() || h.core.watch.is_some();
-        let ticking = watching || h.disk.queue.save_pending();
+        let ticking = watching || h.disk.queue.save_pending() || !h.replay_pending.is_empty();
         let deadline = [
             h.main.next.filter(|_| !h.main.scanning),
             h.core.next.filter(|_| !h.core.scanning),
@@ -1418,7 +1481,11 @@ async fn run(
         .flatten()
         .min()
         .unwrap_or_else(|| Instant::now() + ms(60000));
+        if stop.try_recv() != Err(tokio::sync::oneshot::error::TryRecvError::Empty) {
+            break;
+        }
         let event = tokio::select! {
+        _=&mut stop=>break,
         _=tick.tick(),if ticking=>{h.tick();continue},
         _=tokio::time::sleep_until(deadline.into()),if !watching=>{h.tick();continue},
         _=health.tick(), if h.diagnostics=>{h.diagnose();continue},
@@ -1466,6 +1533,13 @@ async fn run(
             }
         }
     }
+    rx.close();
+    if let Some(watch) = &mut h.main.watch {
+        watch.rx.close();
+    }
+    h.detach();
+    h.collect_main_changes(0);
+    // The journal contains both outbox entries and baseline updates.
     if let Err(e) = block_in_place(|| h.disk.queue.flush()) {
         h.publish(error(e));
     }

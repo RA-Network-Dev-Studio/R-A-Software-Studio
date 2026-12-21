@@ -384,7 +384,10 @@ impl Store {
                 let profile = src.join("security/profile.rastudio");
                 let target = dir.join("security/profile.rastudio");
                 if profile.try_exists()? && !target.try_exists()? {
-                    atomic(&target, &crate::vault::bounded(&profile, 22 * 1024 * 1024)?)?;
+                    atomic(
+                        &target,
+                        &crate::vault::bounded(&profile, crate::auth::MAX_PROFILE_BYTES)?,
+                    )?;
                 }
                 match legacy(src) {
                     Ok(p) => data = p,

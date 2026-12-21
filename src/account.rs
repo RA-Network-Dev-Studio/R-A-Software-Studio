@@ -1434,13 +1434,10 @@ impl Studio {
                         ),
                         cx,
                         |v, _| {
-                            let code = v
-                                .state
-                                .auth
-                                .as_mut()
-                                .context("SESSION_LOCKED")?
-                                .enable_recovery()?;
-                            v.state.recovery_code = Some(Zeroizing::new(code));
+                            let auth = v.state.auth.as_mut().context("SESSION_LOCKED")?;
+                            let code = Zeroizing::new(auth.enable_recovery()?);
+                            v.engine.set_recovery_key(auth.session.as_ref().and_then(|session| session.recovery_key()).cloned());
+                            v.state.recovery_code = Some(code);
                             Ok(())
                         },
                     ))

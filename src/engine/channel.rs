@@ -35,7 +35,7 @@ fn short_authentication_string(handshake_hash: &[u8]) -> Result<String> {
 pub struct Identity {
     key: Zeroizing<[u8; 32]>,
     pub(super) data_key: Option<crate::sealed::DataKey>,
-    pub(super) recovery_key: Option<crate::recovery::RecoveryKey>,
+    recovery_key: std::sync::Mutex<Option<crate::recovery::RecoveryKey>>,
     pub(super) dir: PathBuf,
     allowed: Mutex<HashMap<String, String>>,
     pins: Mutex<HashMap<String, PinRecord>>,
@@ -91,7 +91,7 @@ impl Identity {
         Ok(Self {
             key,
             data_key,
-            recovery_key: None,
+            recovery_key: std::sync::Mutex::new(None),
             dir,
             allowed: Default::default(),
             pins: Mutex::new(pins),
@@ -101,8 +101,17 @@ impl Identity {
             voice: tokio::sync::watch::channel(false).0,
         })
     }
-    pub fn set_recovery_key(&mut self, key: Option<crate::recovery::RecoveryKey>) {
-        self.recovery_key = key;
+    pub fn set_recovery_key(&self, key: Option<crate::recovery::RecoveryKey>) {
+        *self
+            .recovery_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = key;
+    }
+    pub(super) fn recovery_key(&self) -> Option<crate::recovery::RecoveryKey> {
+        self.recovery_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub fn refresh(&self, scan: &V) {
         if let Ok(mut peers) = self.allowed.lock() {
@@ -156,7 +165,7 @@ impl Identity {
         Ok(true)
     }
     #[cfg(test)]
-    fn trust(&self, node: &str, key: &[u8]) -> Result<()> {
+    pub(super) fn trust(&self, node: &str, key: &[u8]) -> Result<()> {
         self.trust_at(node, key, self.pin_revision.load(Ordering::Acquire))
     }
     fn trust_at(&self, node: &str, key: &[u8], revision: u64) -> Result<()> {

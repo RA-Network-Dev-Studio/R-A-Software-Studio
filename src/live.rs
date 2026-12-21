@@ -269,7 +269,7 @@ impl Studio {
         let Some(session) = state.auth.as_ref().and_then(|a| a.session.as_ref()) else {
             return Engine::stopped();
         };
-        let Ok(mut identity) = session.peer_key().and_then(|k| {
+        let Ok(identity) = session.peer_key().and_then(|k| {
             crate::engine::channel::Identity::new(k, store.dir.clone(), session.data_key())
         }) else {
             return Engine::stopped();
