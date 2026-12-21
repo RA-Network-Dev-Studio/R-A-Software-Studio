@@ -13,6 +13,31 @@ const reply = (status) => new Response(null, {
 });
 const valid = (text, max) => typeof text === "string" && text.trim() && text.length <= max;
 
+// Fallback quotas are bounded per Worker isolate, not shared across locations.
+let currentWindow = -1;
+const quotas = new Map();
+
+async function allowed(binding, key, limit) {
+  if (binding) return (await binding.limit({ key })).success;
+  const window = Math.floor(Date.now() / 60_000);
+  if (window !== currentWindow) {
+    quotas.clear();
+    currentWindow = window;
+  }
+  const count = quotas.get(key) ?? 0;
+  if (count >= limit || (!count && quotas.size >= 1024)) return false;
+  quotas.set(key, count + 1);
+  return true;
+}
+
+function webhook(value) {
+  let target;
+  try { target = new URL(value); } catch { return null; }
+  return target.origin === "https://discord.com" && !target.username && !target.password &&
+    !target.search && !target.hash && /^\/api\/webhooks\/\d{15,20}\/[\w-]{32,200}$/.test(target.pathname)
+    ? target : null;
+}
+
 async function cleanForm(request, contentType) {
   let size = 0;
   let tooLarge = false;
@@ -81,22 +106,20 @@ async function cleanForm(request, contentType) {
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname !== "/feedback") return reply(404);
-    if (request.method === "HEAD") return reply(204);
+    if (!["/", "/feedback"].includes(new URL(request.url).pathname)) return reply(404);
+    if (request.method === "HEAD") return reply(webhook(env.DISCORD_WEBHOOK_URL) ? 204 : 503);
     if (request.method !== "POST") return reply(405);
     const type = request.headers.get("Content-Type") ?? "";
     const size = request.headers.get("Content-Length");
     if (!request.body || !/^multipart\/form-data;\s*boundary=[A-Za-z0-9_-]{16,70}$/.test(type)) return reply(415);
     if (size !== null && (!/^\d+$/.test(size) || Number(size) > MAX)) return reply(413);
     const ip = request.headers.get("CF-Connecting-IP");
-    if (!ip || !env.PER_IP || !env.RELAY_LIMIT || !env.DISCORD_WEBHOOK_URL) return reply(503);
+    const target = webhook(env.DISCORD_WEBHOOK_URL);
+    if (!target) return reply(503);
 
     try {
-      if (!(await env.PER_IP.limit({ key: ip })).success ||
-          !(await env.RELAY_LIMIT.limit({ key: "feedback" })).success) return reply(429);
-      const target = new URL(env.DISCORD_WEBHOOK_URL);
-      if (target.origin !== "https://discord.com" || target.username || target.password || target.search ||
-          target.hash || !/^\/api\/webhooks\/\d{15,20}\/[\w-]{32,200}$/.test(target.pathname)) return reply(503);
+      if (!(await allowed(env.PER_IP, "ip:" + (ip || "unknown"), 5)) ||
+          !(await allowed(env.RELAY_LIMIT, "feedback", 30))) return reply(429);
       target.searchParams.set("wait", "true");
       const body = await cleanForm(request, type);
       if (body instanceof Response) return body;

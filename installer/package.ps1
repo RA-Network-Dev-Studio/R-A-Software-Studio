@@ -56,6 +56,11 @@ try {
     if ($LASTEXITCODE) { throw "tests" }
     cargo build --release --locked
     if ($LASTEXITCODE) { throw "release" }
+    if ($env:RA_FEEDBACK_PROXY_URL) {
+        $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path 'target/release/ra-studio.exe')))
+        $relay = [uri]$env:RA_FEEDBACK_PROXY_URL
+        if (!$binary.Contains($relay.AbsoluteUri)) { throw 'Release binary is missing the configured feedback relay.' }
+    }
     Set-StudioSignature 'target/release/ra-studio.exe'
     $digest=(Get-FileHash -LiteralPath target/release/ra-studio.exe -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath target/release/ra-studio.exe.sha256 -Value $digest -Encoding Ascii

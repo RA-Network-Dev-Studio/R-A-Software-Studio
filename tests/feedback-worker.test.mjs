@@ -39,3 +39,20 @@ test("relay applies server-owned branding and keeps sanitized attachment data", 
   assert.equal(response.status, 204);
   assert.equal(mocked.mock.callCount(), 1);
 });
+
+test("free relay serves both routes and limits requests without bindings", async (t) => {
+  const env = { DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/" + "1".repeat(18) + "/" + "x".repeat(40) };
+  const post = (route) => {
+    const body = new FormData();
+    body.set("payload_json", JSON.stringify({ embeds: [{ title: "Test", description: "Body" }] }));
+    return worker.fetch(new Request("https://relay.invalid" + route, {
+      method: "POST", body, headers: { "CF-Connecting-IP": "192.0.2.2" },
+    }), env);
+  };
+  const delivery = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), env)).status, 204);
+  assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), {})).status, 503);
+  for (const route of ["/", "/feedback", "/", "/feedback", "/"]) assert.equal((await post(route)).status, 204);
+  assert.equal((await post("/")).status, 429);
+  assert.equal(delivery.mock.callCount(), 5);
+});

@@ -358,10 +358,8 @@ impl Feedback {
                     }))
                     .on_click(cx.listener(|s, _, _, cx| s.attach(None, cx))),
             )
-            .child(hint(tr(
-                "PNG · JPG · WEBP · GIF · MP4 · WEBM   עד 10 MiB לקובץ ו־25 MiB לכל הפנייה",
-                "PNG · JPG · WEBP · GIF · MP4 · WEBM   10 MiB per file, 25 MiB per request",
-            )));
+            .child(hint(crate::locale::feedback_attachment_limits()))
+            .child(hint("PNG · JPG · WEBP · GIF · MP4 · WEBM"));
         for (i, file) in self.files.iter().enumerate() {
             area = area.child(
                 row()
