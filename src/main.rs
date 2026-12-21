@@ -15,6 +15,7 @@ mod live;
 mod locale;
 mod measure;
 mod media;
+mod profiles;
 mod recovery;
 mod repair;
 mod screens;
@@ -24,6 +25,7 @@ mod session_guard;
 mod shell;
 mod storage;
 mod ui;
+mod updater;
 mod vault;
 mod workspace;
 
@@ -219,6 +221,17 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     match command.as_ref().and_then(|s| s.to_str()) {
+        Some("--sign-release-checksums") => {
+            let Some((source, output)) = args.next().zip(args.next()) else {
+                std::process::exit(2);
+            };
+            if let Err(error) = integrity::sign_release_checksums(source.as_ref(), output.as_ref())
+            {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
         Some("--sign-manifest") => {
             let Some(path) = args.next() else {
                 std::process::exit(2)

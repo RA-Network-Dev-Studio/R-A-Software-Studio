@@ -1,3 +1,6 @@
+const BRAND = "R&A Studio Velocity";
+const AVATAR = "https://raw.githubusercontent.com/RA-Network-Dev-Studio/R-A-Software-Studio/main/assets/branding/ra-velocity-dark.png";
+const CATEGORIES = new Map([[0xef4444, "Bug Report"], [0x58a6ff, "Feature Request"], [0x94a3b8, "Other"]]);
 const MAX = 25 * 1024 * 1024;
 const FILE_MAX = 10 * 1024 * 1024;
 const MIME = new Map([
@@ -38,12 +41,17 @@ async function cleanForm(request, contentType) {
   if (!Array.isArray(source?.embeds) || source.embeds.length !== 1 ||
       !valid(embed?.title, 150) || !valid(embed?.description, 4096)) return reply(400);
 
-  const clean = { title: embed.title, description: embed.description };
-  if (Number.isInteger(embed.color) && embed.color >= 0 && embed.color <= 0xffffff) clean.color = embed.color;
-  if (valid(embed.author?.name, 80)) clean.author = { name: embed.author.name };
-  if (valid(embed.footer?.text, 256)) clean.footer = { text: embed.footer.text };
+  const color = CATEGORIES.has(embed.color) ? embed.color : 0x94a3b8;
+  const supplied = (name) => Array.isArray(embed.fields)
+    ? embed.fields.find((field) => field?.name === name)?.value : undefined;
+  const reportedVersion = supplied("Version");
+  const version = valid(reportedVersion, 64) && /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(reportedVersion)
+    ? reportedVersion : "Unknown";
+  const os = supplied("OS / Arch");
+  const environment = valid(os, 96) && /^[\w .·-]+$/.test(os) ? os : "Unknown";
   const result = new FormData();
-  result.set("payload_json", JSON.stringify({ allowed_mentions: { parse: [] }, embeds: [clean] }));
+  const field = (name, value) => ({ name, value, inline: true });
+  let attachments = 0;
 
   for (const [name, file] of input) {
     if (name === "payload_json") continue;
@@ -51,7 +59,23 @@ async function cleanForm(request, contentType) {
         !MIME.has(file.type) || !file.size) return reply(400);
     if (file.size > FILE_MAX) return reply(413);
     result.set(name, file, "media-" + name[6] + "." + MIME.get(file.type));
+    attachments += 1;
   }
+  result.set("payload_json", JSON.stringify({
+    username: BRAND + " · Feedback", avatar_url: AVATAR,
+    allowed_mentions: { parse: [] },
+    embeds: [{
+      title: embed.title, description: embed.description, color,
+      author: { name: BRAND + " · " + CATEGORIES.get(color), icon_url: AVATAR },
+      fields: [
+        field("Category", CATEGORIES.get(color)), field("Version", version),
+        field("Channel", version === "Unknown" ? version : version.includes("-") ? "Pre-release" : "Stable"),
+        field("OS / Arch", environment), field("Attachments", String(attachments)),
+      ],
+      footer: { text: "R&A Network Dev Studio · Telemetry Relay", icon_url: AVATAR },
+      timestamp: new Date().toISOString(),
+    }],
+  }));
   return result;
 }
 

@@ -146,6 +146,18 @@ try {
             "$($hash.Hash.ToLowerInvariant())  $file"
         }
         Set-Content -Encoding Ascii -LiteralPath 'target/SHA256SUMS.txt' -Value $manifest
+        if ($signingKey) {
+            try {
+                $env:RA_MANIFEST_SIGNING_KEY_HEX = $signingKey
+                $signer = Start-Process -WindowStyle Hidden -FilePath 'target/release/ra-studio.exe' `
+                    -WorkingDirectory $root -ArgumentList '--sign-release-checksums', 'target/SHA256SUMS.txt', 'target/manifest.sig' -Wait -PassThru
+                if ($signer.ExitCode -ne 0) { throw 'Release checksum signature failed.' }
+            } finally {
+                $env:RA_MANIFEST_SIGNING_KEY_HEX = $null
+            }
+        } elseif (Test-Path -LiteralPath 'target/manifest.sig') {
+            Remove-Item -LiteralPath 'target/manifest.sig'
+        }
         $manifest
     }
 } finally {

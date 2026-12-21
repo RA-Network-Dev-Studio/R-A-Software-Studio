@@ -753,9 +753,11 @@ impl Render for Wizard {
 }
 pub fn run() {
     use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
-    let destination = payload::known(&FOLDERID_LocalAppData)
-        .unwrap_or_default()
-        .join("R&A Studio Velocity");
+    let destination = payload::registered_destination().unwrap_or_else(|| {
+        payload::known(&FOLDERID_LocalAppData)
+            .unwrap_or_default()
+            .join("R&A Studio Velocity")
+    });
     gpui_platform::application().run(move |cx| {
         let _ = cx
             .text_system()

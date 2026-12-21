@@ -129,7 +129,7 @@ pub fn verify_with_public_key(executable: &Path, public_key: &[u8]) -> Result<Ve
     })
 }
 
-pub fn sign_from_environment(executable: &Path) -> Result<()> {
+fn signing_key() -> Result<Ed25519KeyPair> {
     let secret = Zeroizing::new(
         std::env::var("RA_MANIFEST_SIGNING_KEY_HEX")
             .context("RA_MANIFEST_SIGNING_KEY_HEX is required to sign a release")?,
@@ -144,6 +144,47 @@ pub fn sign_from_environment(executable: &Path) -> Result<()> {
         "Manifest signing key does not match the embedded public key"
     );
 
+    Ok(pair)
+}
+
+fn signed_checksums(checksums: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        !checksums.is_empty() && checksums.len() <= 16 * 1024,
+        "Invalid release checksums"
+    );
+    Ok([b"RA-Studio/release-checksums/v1\n".as_slice(), checksums].concat())
+}
+
+pub(crate) fn verify_release_checksums(checksums: &[u8], signature: &[u8]) -> Result<()> {
+    let public = hex::decode(env!("RA_MANIFEST_PUBLIC_KEY_HEX"))?;
+    verify_release_checksums_with_key(checksums, signature, &public)
+}
+
+fn verify_release_checksums_with_key(
+    checksums: &[u8],
+    signature: &[u8],
+    public: &[u8],
+) -> Result<()> {
+    ensure!(signature.len() <= 256, "Invalid release signature");
+    let signature = hex::decode(std::str::from_utf8(signature)?.trim())?;
+    UnparsedPublicKey::new(&ED25519, public)
+        .verify(&signed_checksums(checksums)?, &signature)
+        .map_err(|_| anyhow::anyhow!("Invalid release checksum signature"))
+}
+
+pub fn sign_release_checksums(source: &Path, output: &Path) -> Result<()> {
+    let key = signing_key()?;
+    let checksums = read_limited(source, 16 * 1024)?;
+    let signature = format!(
+        "{}\n",
+        hex::encode(key.sign(&signed_checksums(&checksums)?).as_ref())
+    );
+    verify_release_checksums(&checksums, signature.as_bytes())?;
+    crate::storage::atomic(output, signature.as_bytes())
+}
+
+pub fn sign_from_environment(executable: &Path) -> Result<()> {
+    let pair = signing_key()?;
     let digest = digest_file(executable)?;
     let manifest = manifest_bytes(&digest)?;
     let signature = pair.sign(&manifest);
@@ -262,4 +303,25 @@ mod tests {
             "replacing both the binary and unsigned checksum must not bypass the signature"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn detached_release_signature_binds_the_exact_checksums() -> Result<()> {
+    let key = Ed25519KeyPair::from_seed_unchecked(&[0x42; 32])
+        .map_err(|_| anyhow::anyhow!("test signing key"))?;
+    let original = b"checksum  installer.exe\n";
+    let signature = hex::encode(key.sign(&signed_checksums(original)?).as_ref());
+    let public = key.public_key().as_ref();
+    verify_release_checksums_with_key(original, signature.as_bytes(), public)?;
+    assert!(
+        verify_release_checksums_with_key(
+            b"modified  installer.exe\n",
+            signature.as_bytes(),
+            public
+        )
+        .is_err()
+    );
+    assert!(verify_release_checksums_with_key(original, signature.as_bytes(), &[5; 32]).is_err());
+    Ok(())
 }

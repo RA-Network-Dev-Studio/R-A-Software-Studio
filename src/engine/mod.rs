@@ -1134,6 +1134,7 @@ impl Hub {
                     .identity
                     .as_ref()
                     .and_then(|identity| identity.recovery_key());
+                let profile = self.identity.as_ref().map(|identity| identity.dir.clone());
                 let retention_count =
                     v["retentionCount"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
                 let retention_bytes = v["retentionBytes"]
@@ -1146,6 +1147,7 @@ impl Hub {
                         files::snapshot(
                             &root
                                 .context("No repository folder is currently selected for sync.")?,
+                            profile.as_deref(),
                             key,
                             recovery_key,
                             retention_count,

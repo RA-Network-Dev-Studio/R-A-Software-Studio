@@ -383,6 +383,12 @@ impl Auth {
         Ok(crate::recovery::encode(&key))
     }
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_mode(root, true)
+    }
+    pub(crate) fn open_locked(root: &Path) -> Result<Self> {
+        Self::open_mode(root, false)
+    }
+    fn open_mode(root: &Path, auto_unlock: bool) -> Result<Self> {
         crate::vault::secure_dir(&root.join("security"))?;
         let mut auth = Self {
             dir: root.join("security"),
@@ -395,6 +401,10 @@ impl Auth {
         if auth.profile().try_exists()? {
             let v = Envelope::read(&auth.profile())?;
             auth.username = Some(v.username.clone());
+            if !auto_unlock {
+                auth.remember = auth.has_remembered();
+                return Ok(auth);
+            }
             if auth.remembered().try_exists()? {
                 let result = (|| -> Result<Session> {
                     let raw = crate::vault::bounded(&auth.remembered(), 16384)?;
@@ -548,6 +558,9 @@ impl Auth {
         );
         let token = Zeroizing::new(hex::encode(s.key.as_slice()));
         atomic(&self.token(), &dpapi(token.as_bytes(), true)?)
+    }
+    pub(crate) fn has_remembered(&self) -> bool {
+        self.remembered().is_file() || self.token().is_file()
     }
     fn remembered(&self) -> PathBuf {
         self.dir.join("remembered-session.enc")

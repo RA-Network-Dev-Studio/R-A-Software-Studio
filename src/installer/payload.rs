@@ -16,6 +16,15 @@ pub struct Options {
     pub menu: bool,
     pub registration: bool,
 }
+pub(super) fn registered_destination() -> Option<PathBuf> {
+    let registry = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(REGISTRY)
+        .ok()?;
+    let value: std::ffi::OsString = registry.get_value("InstallLocation").ok()?;
+    let path = PathBuf::from(value);
+    (path.is_absolute() && normal(&path) && path.join(APP).is_file()).then_some(path)
+}
+
 pub fn wide(path: &std::ffi::OsStr) -> Vec<u16> {
     path.encode_wide().chain([0]).collect()
 }

@@ -63,8 +63,22 @@ fn feedback() {
     for var in [WEBHOOK, PROXY, PRIVATE, "CI"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
+    if std::env::var("CI").as_deref() == Ok("true") {
+        println!("cargo:rustc-env=RA_FEEDBACK_CI_BUILD=1");
+    }
     let value = Zeroizing::new(std::env::var(WEBHOOK).unwrap_or_default());
     let proxy = std::env::var(PROXY).unwrap_or_default();
+    let proxy = if proxy.is_empty()
+        && std::env::var("PROFILE").as_deref() == Ok("release")
+        && std::env::var("CI").as_deref() != Ok("true")
+    {
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey("Environment")
+            .and_then(|key| key.get_value::<String, _>(PROXY))
+            .unwrap_or_default()
+    } else {
+        proxy
+    };
     if !proxy.is_empty() {
         assert!(
             !proxy.bytes().any(|b| b.is_ascii_control()),

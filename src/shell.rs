@@ -31,6 +31,8 @@ pub const PAGES: [(Page, &str, Icon); 11] = [
     (Page::Welcome, "מסך פתיחה", glyph!("sparkles")),
 ];
 pub struct Studio {
+    pub(crate) update_state: crate::updater::UpdateState,
+    pub(crate) update_checked: bool,
     pub(crate) auto_lock: Option<Task<()>>,
     pub(crate) pending_session_lock: bool,
     pub(crate) feedback: Option<Box<crate::feedback::Feedback>>,
@@ -86,6 +88,8 @@ impl Studio {
             state.status = "מגש המערכת אינו זמין. סגירת החלון תסיים את התוכנית.".into()
         }
         let mut studio = Self {
+            update_state: crate::updater::UpdateState::Idle,
+            update_checked: false,
             grid: cx.new(|_| Grid),
             settings_scroll: Default::default(),
             search_start: None,
@@ -134,6 +138,7 @@ impl Studio {
         if !studio.state.locked() {
             studio.start_storage_writer(cx);
         }
+        studio.schedule_update_check(cx);
         studio
     }
     pub(crate) fn start_storage_writer(&mut self, cx: &mut Context<Self>) {
@@ -914,47 +919,51 @@ impl Render for Studio {
             .text_color(paint(TEXT))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key));
-        let content = if self.state.busy {
-            root.child(
-                center()
-                    .size_full()
-                    .child(label("בודק את הפרופיל…", 14., MUTED)),
-            )
-        } else if self.state.locked() {
-            root.child(self.login(window, cx))
-        } else {
-            root.child(self.header(window, cx)).child(
-                row()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        self.grid
-                            .clone()
-                            .cached(StyleRefinement::default().absolute().size_full().inset_0()),
+        let content =
+            if self.state.busy {
+                root.child(
+                    center()
+                        .size_full()
+                        .child(label("בודק את הפרופיל…", 14., MUTED)),
+                )
+            } else if self.state.locked() {
+                root.child(self.login(window, cx))
+            } else {
+                root.child(self.header(window, cx))
+                    .when(
+                        matches!(self.update_state, crate::updater::UpdateState::Available(_))
+                            && self.page != Page::Settings,
+                        |root| root.child(self.update_banner(cx)),
                     )
                     .child(
-                        col()
+                        row()
                             .relative()
+                            .w_full()
                             .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .opacity(t)
-                            .top(px(6. * (1. - t)))
-                            .left(px(
-                                (if crate::locale::english() { -4. } else { 4. }) * (1. - t)
+                            .min_h_0()
+                            .child(self.grid.clone().cached(
+                                StyleRefinement::default().absolute().size_full().inset_0(),
                             ))
-                            .child(self.screen(
-                                window.viewport_size().width >= px(1024.),
-                                window,
-                                cx,
-                            )),
+                            .child(
+                                col()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .opacity(t)
+                                    .top(px(6. * (1. - t)))
+                                    .left(px((if crate::locale::english() { -4. } else { 4. })
+                                        * (1. - t)))
+                                    .child(self.screen(
+                                        window.viewport_size().width >= px(1024.),
+                                        window,
+                                        cx,
+                                    )),
+                            )
+                            .child(self.rail(cx)),
                     )
-                    .child(self.rail(cx)),
-            )
-        };
+            };
         let picker = self.picker_panel(window, cx);
         content
             .when(
