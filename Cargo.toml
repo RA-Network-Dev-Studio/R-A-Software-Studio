@@ -10,7 +10,7 @@ windows = { version = "0.62", features = ["Win32_UI_Shell_PropertiesSystem","Win
 gpui_renderer_d3d11 = "0.3.0"
 memchr="2"
 argon2={version="0.5",features=["zeroize"]}
-hkdf="0.12"
+hkdf="0.13"
 snow="0.10"
 aes={version="0.8",features=["zeroize"]}
 
