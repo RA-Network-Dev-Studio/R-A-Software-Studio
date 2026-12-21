@@ -11,8 +11,15 @@ use windows_sys::Win32::System::Threading::*;
 enum Status {
     Ok,
     Review,
+    VerifiedEd25519,
+    Information,
     Unknown,
     Failed,
+}
+impl Status {
+    fn satisfactory(self) -> bool {
+        matches!(self, Self::Ok | Self::VerifiedEd25519 | Self::Information)
+    }
 }
 const COUNT: usize = 9;
 pub struct Scan {
@@ -106,7 +113,11 @@ fn binary_with_verification(
             if signed_manifest_verified && let Some(dir) = backup {
                 let _ = crate::repair::remember(dir, &digest);
             }
-            return Status::Review;
+            return if signed_manifest_verified {
+                Status::VerifiedEd25519
+            } else {
+                Status::Review
+            };
         }
         integrity::AuthenticodeStatus::Valid => {}
     }
@@ -538,8 +549,13 @@ impl Studio {
                                 }
                                 match transport::protected_config() {
                                     Some(true) => Status::Ok,
-                                    None => Status::Unknown,
-                                    _ => Status::Review,
+                                    None if option_env!("RA_MANIFEST_SIGNATURE_REQUIRED")
+                                        != Some("1") =>
+                                    {
+                                        Status::Information
+                                    }
+                                    None => Status::Review,
+                                    _ => Status::Failed,
                                 }
                             })
                             .await
@@ -548,6 +564,13 @@ impl Studio {
                         cx.background_executor()
                             .spawn(async {
                                 match crate::feedback::transport::binary_check() {
+                                    Some(true)
+                                        if !crate::feedback::transport::configured()
+                                            && option_env!("RA_MANIFEST_SIGNATURE_REQUIRED")
+                                                != Some("1") =>
+                                    {
+                                        Status::Information
+                                    }
                                     Some(true) => Status::Ok,
                                     Some(false) => Status::Failed,
                                     None => Status::Unknown,
@@ -602,7 +625,7 @@ impl Studio {
         let fix = scan.and_then(|s| s.repair);
         let verified = !running
             && checks.len() == COUNT
-            && checks.iter().all(|c| *c == Status::Ok)
+            && checks.iter().all(|c| c.satisfactory())
             && fix != Some(false);
         let (title, color) = if running {
             (tr("סריקה בתהליך", "Scanning"), BLUE)
@@ -610,10 +633,10 @@ impl Studio {
             (tr("טרם בוצעה סריקה", "Not scanned yet"), MUTED)
         } else if fix != Some(false)
             && checks.first() == Some(&Status::Review)
-            && checks.iter().skip(1).all(|c| *c == Status::Ok)
+            && checks.iter().skip(1).all(|c| c.satisfactory())
         {
             (crate::locale::message("security.local_unsigned"), AMBER)
-        } else if fix != Some(false) && checks.iter().all(|c| *c == Status::Ok) {
+        } else if fix != Some(false) && checks.iter().all(|c| c.satisfactory()) {
             (crate::locale::message("security.verified_signed"), GREEN)
         } else if checks.contains(&Status::Failed) {
             (tr("נמצאה בעיית תקינות", "Integrity check failed"), RED)
@@ -668,18 +691,12 @@ impl Studio {
                 ),
             ),
             (
-                tr("משוב מאובטח", "Feedback security"),
-                tr(
-                    "בדיקת ההגדרה המוצפנת ולקוח HTTPS מקומי ללא שליחה",
-                    "Check protected configuration and HTTPS client locally without sending",
-                ),
+                crate::locale::message("security.feedback"),
+                crate::locale::message("security.feedback_detail"),
             ),
             (
-                tr("בדיקת סוד המשוב", "Feedback secret check"),
-                tr(
-                    "חיפוש הכתובת המוגדרת בקובץ ההרצה בלבד",
-                    "Scan the executable for the configured URL only",
-                ),
+                crate::locale::message("security.feedback_secret"),
+                crate::locale::message("security.feedback_secret_detail"),
             ),
             (
                 crate::locale::message("security.crypto_kat"),
@@ -690,7 +707,13 @@ impl Studio {
         .enumerate()
         {
             let (status, c) = match checks.get(i) {
-                Some(Status::Ok) => (tr("תקין", "Passed"), GREEN),
+                Some(Status::Ok) => (crate::locale::message("security.passed"), GREEN),
+                Some(Status::VerifiedEd25519) => {
+                    (crate::locale::message("security.verified_ed"), GREEN)
+                }
+                Some(Status::Information) => {
+                    (crate::locale::message("security.local_relay"), MUTED)
+                }
                 Some(Status::Failed) => (tr("נכשל", "Failed"), RED),
                 Some(Status::Review) if i == 0 => {
                     (crate::locale::message("security.local_unsigned"), AMBER)
@@ -719,7 +742,7 @@ impl Studio {
         let mut steps = Vec::new();
         if !running && checks.len() == COUNT {
             for (i, result) in checks.iter().enumerate() {
-                if *result == Status::Ok {
+                if result.satisfactory() {
                     continue;
                 }
                 let advice = match i {
@@ -750,16 +773,13 @@ impl Studio {
                         "עצרו שליחת משוב. פנו למנהל המערכת לבדיקת הגרסה והחלפת פרטי החיבור.",
                         "Stop sending feedback. Ask the administrator to verify the build and rotate credentials.",
                     ),
-                    _ => tr(
-                        "בקשו ממנהל הצוות להגדיר משוב בחשבון המקומי. פתחו מחדש את היישום וסרקו.",
-                        "Ask the team administrator to configure feedback for this account. Reopen and scan again.",
-                    ),
+                    _ => crate::locale::message("security.feedback_setup"),
                 };
                 if !steps.contains(&advice) {
                     steps.push(advice)
                 }
             }
-            if fix == Some(false) && checks[0] == Status::Ok {
+            if fix == Some(false) && checks[0].satisfactory() {
                 steps.push(tr(
                     "בדקו הרשאות כתיבה בתיקיית הנתונים בחשבון הנוכחי ונסו שוב.",
                     "Check write access to the data folder under this account and retry.",
@@ -964,7 +984,7 @@ mod tests {
                 verification,
                 integrity::AuthenticodeStatus::Unsigned
             ),
-            Status::Review
+            Status::VerifiedEd25519
         );
 
         std::fs::write(&executable, b"replacement")?;

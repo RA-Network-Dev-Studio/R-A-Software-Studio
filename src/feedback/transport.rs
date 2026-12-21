@@ -107,8 +107,9 @@ fn os() -> String {
 }
 fn embed(r: &Report) -> Zeroizing<String> {
     let mut value = json!({"allowed_mentions":{"parse":[]},"embeds":[{
-    "title":r.title.trim(),"description":r.body.trim(),"color":r.category.color(),
+    "title":r.title.trim(),"description":r.body.trim(),"color":r.category.report_color(),
     "author":{"name":r.category.name(true)},
+    "fields":[{"name":"Version","value":env!("CARGO_PKG_VERSION")},{"name":"OS / Arch","value":os()}],
     "footer":{"text":format!("R&A Studio Velocity {} · {}",crate::engine::VERSION,os())}
     }]});
     let result = Zeroizing::new(value.to_string());
@@ -231,17 +232,44 @@ fn destination() -> Option<Zeroizing<String>> {
     }
 }
 pub(crate) fn protected_config() -> Option<bool> {
-    configured().then(|| destination().is_some())
+    configured().then(|| {
+        if PROXY.is_empty() {
+            embedded_destination().is_some()
+        } else {
+            url::Url::parse(PROXY).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+        }
+    })
 }
 // Stream the executable, including matches across read boundaries. No process dump.
+fn has_plain_webhook(bytes: &[u8]) -> bool {
+    memchr::memmem::find_iter(bytes, b"/webhooks/").any(|offset| {
+        let suffix = &bytes[offset + 10..];
+        let Some(split) = suffix.iter().take(21).position(|byte| *byte == b'/') else {
+            return false;
+        };
+        let (id, token) = (&suffix[..split], &suffix[split + 1..]);
+        (15..=20).contains(&id.len())
+            && id.iter().all(u8::is_ascii_digit)
+            && token
+                .iter()
+                .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                .take(32)
+                .count()
+                == 32
+    })
+}
 pub fn binary_check() -> Option<bool> {
-    let secret = embedded_destination()?;
-    let wide = Zeroizing::new(
-        secret
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
+    let secret = embedded_destination();
+    let wide = Zeroizing::new(secret.as_deref().map_or_else(Vec::new, |url| {
+        url.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }));
     let mut f = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
     let mut buf = Zeroizing::new(vec![0u8; 65536]);
     let mut carry = 0;
@@ -251,12 +279,27 @@ pub fn binary_check() -> Option<bool> {
             return Some(true);
         }
         let end = carry + n;
-        for pattern in [secret.as_bytes(), wide.as_slice()] {
-            if memchr::memmem::find(&buf[..end], pattern).is_some() {
-                return Some(false);
-            }
+        let bytes = &buf[..end];
+        if has_plain_webhook(bytes)
+            || (0..2).any(|offset| {
+                let ascii: Vec<_> = bytes
+                    .get(offset..)
+                    .unwrap_or_default()
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| if pair[1] == 0 { pair[0] } else { 0 })
+                    .collect();
+                has_plain_webhook(&ascii)
+            })
+            || secret
+                .as_deref()
+                .is_some_and(|url| memchr::memmem::find(bytes, url.as_bytes()).is_some())
+            || (!wide.is_empty() && memchr::memmem::find(bytes, &wide).is_some())
+        {
+            return Some(false);
         }
-        carry = end.min(wide.len() - 1);
+        carry = end.min(512.max(wide.len()));
         buf.copy_within(end - carry..end, 0);
     }
 }
@@ -375,4 +418,12 @@ mod tests {
         assert!(kind("jpg", b"GIF89a").is_err());
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plaintext_webhook_scan_does_not_treat_relay_paths_as_credentials() {
+    assert!(!has_plain_webhook(b"https://example.invalid/feedback"));
+    let fixture = [b"/webhooks/".as_slice(), &[b'1'; 18], b"/", &[b'x'; 40]].concat();
+    assert!(has_plain_webhook(&fixture));
 }

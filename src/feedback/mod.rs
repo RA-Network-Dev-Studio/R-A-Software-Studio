@@ -30,6 +30,13 @@ impl Category {
             (Self::Other, false) => "משהו אחר",
         }
     }
+    fn report_color(self) -> u32 {
+        match self {
+            Self::Bug => 0xef4444,
+            Self::Feature => 0x58a6ff,
+            Self::Other => 0x94a3b8,
+        }
+    }
     fn color(self) -> u32 {
         match self {
             Self::Bug => 0xf87171,

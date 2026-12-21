@@ -24,3 +24,10 @@ simple = { limit = 40, period = 60 }
 The Worker enforces a 25 MiB total request limit, 10 MiB per attachment and at most ten attachments. It disables Discord mentions and returns status without the upstream response. The Free plan has platform quotas. The public endpoint is unauthenticated, with counters scoped per Cloudflare location. [Rate limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) · [Free plan quotas](https://developers.cloudflare.com/workers/platform/pricing/)
 
 Without a relay URL, the build displays a configuration message in Feedback. Only local private builds may embed a direct webhook by setting `RA_ALLOW_PRIVATE_EMBEDDED_WEBHOOK=1` and `RA_FEEDBACK_WEBHOOK_URL`. Those executables contain recoverable credentials and must stay private.
+
+### Release builds
+
+Set the GitHub Actions secret `RA_FEEDBACK_PROXY_URL` to the public HTTPS relay URL.
+The release workflow accepts the repository variable of the same name as a fallback.
+For local packaging, the build helper also reads the Windows user environment.
+The client receives the relay URL; the Discord credential stays in the Worker secret.

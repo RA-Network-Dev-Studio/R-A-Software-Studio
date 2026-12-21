@@ -6,7 +6,7 @@ You are an AI coding assistant operating inside the **Tailscale Studio** monorep
 
 ## 1. Language Rule (Strict & Non-Negotiable)
 - **Conversation & Explanations**: You MUST communicate with the developers **strictly in Hebrew** (`עברית`) in all chat messages, explanations, architectural notes, PR summaries, and debugging steps.
-- **Codebase & Technical Artifacts**: You MUST write **all source code, filenames, directory names, TypeScript types, variable/function names, code comments, commit messages, and console/runtime logs strictly in English**. Never mix Hebrew strings into source code, comments, or log statements.
+- **Codebase & Technical Artifacts**: You MUST write **all source code, filenames, directory names, TypeScript types, variable/function names, code comments, commit messages, and console/runtime logs strictly in English**. Bilingual Hebrew and English user-facing strings are explicitly permitted in dedicated localization catalogs (such as `src/locale.rs`) and migration UI copy. This exception applies only to user-facing copy.
 
 ---
 
@@ -19,6 +19,7 @@ Tailscale Studio is a **zero-cloud, peer-to-peer (P2P) collaborative desktop stu
 ├── PROTOCOL.md          # Single source of truth for the WebSocket wire protocol
 ├── CLAUDE.md            # AI system instructions (mirrored in .cursorrules)
 ├── .cursorrules         # Cursor AI instructions (mirrored from CLAUDE.md)
+├── Cargo.toml / src/  # Native R&A Studio Velocity desktop client (Rust + GPUI)
 ├── /engine              # Local Backend & Network Engine (Node.js + TypeScript)
 └── /studio-ui           # Desktop Application & Custom Tray (Electron + React + Vite + Tailwind + Framer Motion)
 ```
@@ -46,4 +47,4 @@ Because two developers work concurrently on separate GitHub branches (typically 
 - **Ignore Heavy Directories**: The file watcher and snapshot archiver MUST always exclude `.git`, `node_modules`, `dist`, `.next`, and `.studio-snapshots`.
 - **Zero Cloud Dependencies**: Never introduce Firebase, Supabase, MongoDB Atlas, AWS S3, or external signaling/relay servers. State lives locally in memory/disk and synchronizes P2P over Tailscale.
 - **Clean, Modular MVP Code**: Write complete, production-ready TypeScript with strict typing—no `any` leaks, no `// TODO` placeholders, and no unnecessary abstraction layers.
-- **Version Discipline**: Current release target is **Alpha 1.0.0** (`1.0.0-alpha.1`). Maintain consistent versioning across `package.json` files and the UI badge.
+- **Version Discipline**: The legacy Electron release target is **Alpha 1.0.0** (`1.0.0-alpha.1`). Maintain consistent versioning across `package.json` files and the UI badge.

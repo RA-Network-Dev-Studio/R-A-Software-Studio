@@ -13,7 +13,6 @@ concurrency:
 jobs:
   package:
     env:
-      RA_FEEDBACK_PROXY_URL: ${{ vars.RA_FEEDBACK_PROXY_URL }}
       RA_ALLOW_PRIVATE_EMBEDDED_WEBHOOK: "0"
       RA_REQUIRE_MANIFEST_SIGNATURE: "1"
     runs-on: windows-latest
@@ -48,6 +47,7 @@ jobs:
           }
       - run: ./installer/package.ps1
         env:
+          RA_FEEDBACK_PROXY_URL: ${{ secrets.RA_FEEDBACK_PROXY_URL || vars.RA_FEEDBACK_PROXY_URL }}
           RA_MANIFEST_SIGNING_KEY_HEX: ${{ secrets.RA_MANIFEST_SIGNING_KEY_HEX }}
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
@@ -67,6 +67,7 @@ jobs:
             target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Setup.exe
             target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Portable.zip
             target/SHA256SUMS.txt
+            target/manifest.sig
             docs/GITHUB_RELEASE_NOTES_${{ steps.version.outputs.tag }}.md
 
   publish:
@@ -89,9 +90,10 @@ jobs:
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
           base="RA-Studio-Velocity-${TAG#v}"
-          assets=("${base}-Installer.exe" "${base}-Setup.exe" "${base}-Portable.zip" SHA256SUMS.txt)
+          assets=("${base}-Installer.exe" "${base}-Setup.exe" "${base}-Portable.zip" SHA256SUMS.txt manifest.sig)
           (
             cd target
+            test -s manifest.sig
             for file in "${assets[@]:0:3}"; do sha256sum -b "$file" | sed 's/ [*]/  /'; done | sort > ../expected
             tr -d '\r' < SHA256SUMS.txt | sort | diff -u ../expected -
           )
@@ -109,6 +111,7 @@ jobs:
             # A CLI-created release also triggers tag CI. Preserve its already published bytes.
             if [[ "$GITHUB_EVENT_NAME" == push ]]; then
               gh release download "$TAG" -D existing
+              test -s existing/manifest.sig
               (
                 cd existing
                 for file in "${assets[@]:0:3}"; do sha256sum -b "$file" | sed 's/ [*]/  /'; done | sort > ../published

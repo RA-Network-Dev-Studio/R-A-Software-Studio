@@ -30,6 +30,7 @@ pub(crate) enum Mode {
 }
 pub struct Account {
     pub store: Store,
+    pub(crate) early_access: bool,
     pub(crate) auth: Option<Auth>,
     pub status: String,
     diagnostic: Option<String>,
@@ -52,6 +53,7 @@ pub struct Account {
     confirm: Zeroizing<String>,
     show: Option<Field>,
     pub(crate) language_open: bool,
+    profile_choices: Option<Vec<crate::profiles::Choice>>,
     import: Option<PathBuf>,
     avatar: Option<Arc<Image>>,
     banner: Option<Arc<Image>>,
@@ -110,6 +112,7 @@ impl Account {
             auth.lock().unwrap_or_else(|e| fatal(e));
         }
         let mut state = Self {
+            early_access: crate::updater::early_access(&store.dir),
             store,
             auth: Some(auth),
             status: String::new(),
@@ -133,6 +136,7 @@ impl Account {
             confirm: Default::default(),
             show: None,
             language_open: false,
+            profile_choices: None,
             import: None,
             avatar: None,
             banner: None,
@@ -144,6 +148,10 @@ impl Account {
         state.reset_fields();
         state.status = status;
         state.images();
+        let name = state.name();
+        if !name.is_empty() {
+            let _ = crate::profiles::remember_name(&state.store.dir, &name);
+        }
         if let Some(msg) = &state.store.warning {
             state.status = msg.clone()
         }
@@ -175,6 +183,7 @@ impl Account {
         self.username = self.name();
         self.show = None;
         self.language_open = false;
+        self.profile_choices = None;
         self.column_menu = false;
         self.edits.clear();
         self.volume_drag = None;
@@ -264,7 +273,7 @@ impl Studio {
                 .into_any_element()
         }
     }
-    fn button(
+    pub(crate) fn button(
         &self,
         id: &'static str,
         content: Div,
@@ -600,6 +609,10 @@ impl Studio {
                         v.state.confirm = Default::default();
                     }
                 } else {
+                    let name = v.state.name();
+                    if !name.is_empty() {
+                        let _ = crate::profiles::remember_name(&v.state.store.dir, &name);
+                    }
                     v.state.reset_fields();
                     v.state.images();
                     match fresh {
@@ -657,7 +670,8 @@ impl Studio {
             .edit(&self.state.username, image)?;
         self.state.reset_fields();
         self.state.images();
-        self.state.status = "השינויים נשמרו".into();
+        crate::profiles::remember_name(&self.state.store.dir, &self.state.name())?;
+        self.state.status = crate::locale::message("accounts.saved").into();
         Ok(())
     }
     fn pick(&mut self, banner: bool) -> Result<()> {
@@ -690,9 +704,13 @@ impl Studio {
     fn import_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         self.button(
             "import",
-            chip(glyph!("upload"), "ייבוא פרופיל מוצפן", false)
-                .h(px(36.))
-                .when(self.state.locked(), |d| d.w_full()),
+            chip(
+                glyph!("upload"),
+                crate::locale::message("accounts.import"),
+                false,
+            )
+            .h(px(36.))
+            .w_full(),
             cx,
             |v, _| {
                 if let Some(file) = rfd::FileDialog::new()
@@ -884,16 +902,8 @@ impl Studio {
             .border_1()
             .border_color(paint(if checked { BLUE } else { LINE }))
             .child(stack(
-                if en {
-                    "Stay signed in on this device"
-                } else {
-                    "הישאר מחובר במחשב זה"
-                },
-                if en {
-                    "Protected by your Windows account"
-                } else {
-                    "מוגן באמצעות חשבון Windows שלך"
-                },
+                crate::locale::message("accounts.remember"),
+                crate::locale::message("accounts.remember_detail"),
             ))
             .child(icon(
                 if checked {
@@ -957,173 +967,308 @@ impl Studio {
                 })
             })
     }
+    fn change_profile(&mut self, id: Option<uuid::Uuid>, create: bool, cx: &mut Context<Self>) {
+        if self.state.busy || !self.state.locked() {
+            return;
+        }
+        self.state.busy = true;
+        let current_language = self.state.store.get(LANGUAGE, "he").to_owned();
+        let job = cx.background_spawn(async move {
+            let home = crate::profiles::home()?;
+            let id = if create {
+                Some(crate::profiles::create(&home)?)
+            } else {
+                id
+            };
+            let dir = crate::profiles::resolved(&home, id)?;
+            let mut store = Store::open(dir.clone(), None)?;
+            let auth = Auth::open_locked(&dir)?;
+            // A locked workspace cannot read its encrypted UI preferences yet.
+            if store.get(LANGUAGE, "").is_empty() {
+                store.prefs.insert(LANGUAGE.into(), current_language.into());
+            }
+            store.park();
+            crate::profiles::select(&home, id)?;
+            let early_access = crate::updater::early_access(&dir);
+            Ok::<_, anyhow::Error>((store, auth, early_access))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            let _ = view.update(cx, |studio, cx| {
+                studio.state.busy = false;
+                match result {
+                    Ok((store, auth, early_access)) => {
+                        studio.stop_session();
+                        studio.state.store = store;
+                        studio.state.early_access = early_access;
+                        studio.state.auth = Some(auth);
+                        studio.state.reset_fields();
+                        studio.state.images();
+                        studio.schedule_update_check(cx);
+                    }
+                    Err(error) => studio.state.report_error(&error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn profile_switcher(&self, cx: &Context<Self>) -> Div {
+        use crate::locale::{english, message};
+        let header = row()
+            .w_full()
+            .h(px(70.))
+            .px(px(14.))
+            .gap(px(12.))
+            .justify_end()
+            .when(english(), |d| d.flex_row_reverse())
+            .bg(paint(PANEL))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(paint(LINE))
+            .child(icon(glyph!("chevron-down"), 14., MUTED))
+            .child(div().flex_1())
+            .child(stack(
+                &if self.state.name().is_empty() {
+                    message("accounts.switch").to_owned()
+                } else {
+                    self.state.name()
+                },
+                message("accounts.protected"),
+            ))
+            .child(self.avatar(40.));
+        let mut panel = col().w_full().gap(px(6.)).child(self.button(
+            "profile-switcher",
+            header,
+            cx,
+            |studio, cx| {
+                if studio.state.profile_choices.take().is_some() {
+                    return Ok(());
+                }
+                studio.state.busy = true;
+                let job = cx.background_spawn(async move {
+                    crate::profiles::choices(&crate::profiles::home()?)
+                });
+                cx.spawn(async move |view, cx| {
+                    let result = job.await;
+                    let _ = view.update(cx, |studio, cx| {
+                        studio.state.busy = false;
+                        match result {
+                            Ok(choices) => studio.state.profile_choices = Some(choices),
+                            Err(error) => studio.state.report_error(&error),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                Ok(())
+            },
+        ));
+        if let Some(choices) = &self.state.profile_choices {
+            let mut list = group()
+                .id("profile-list")
+                .max_h(px(116.))
+                .overflow_y_scroll()
+                .p(px(4.));
+            for (index, choice) in choices.iter().enumerate() {
+                let id = choice.id;
+                let name = choice
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| message("accounts.default").into());
+                list = list.child(
+                    row()
+                        .id(("profile-choice", index))
+                        .keyboard_control()
+                        .h(px(31.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(paint(FIELD)))
+                        .when(!english(), |d| d.justify_end())
+                        .child(label(name, 12., TEXT))
+                        .on_click(cx.listener(move |s, _, _, cx| s.change_profile(id, false, cx))),
+                );
+            }
+            panel = panel.child(list);
+        }
+        panel
+    }
+
     pub fn auth_form(&self, cx: &Context<Self>) -> Div {
+        use crate::locale::{english, message};
         let reg = self.state.register();
         let recovering = self.state.mode == Mode::Recover;
+        let returning = !reg && !recovering;
         let form = col()
             .w(px(380.))
-            .gap(px(16.))
+            .gap(px(12.))
             .items_end()
-            .when(crate::locale::english(), |s| s.items_start());
+            .when(english(), |s| s.items_start());
         if self.state.mode == Mode::Import {
             return form.child(self.confirmation(cx));
         }
         form.child(
             col()
                 .items_end()
-                .when(crate::locale::english(), |s| s.items_start())
+                .when(english(), |s| s.items_start())
                 .gap(px(4.))
                 .child(bold(
-                    if recovering {
-                        crate::locale::message("recovery.restore_title")
+                    message(if recovering {
+                        "recovery.restore_title"
                     } else if reg {
-                        "יצירת פרופיל"
+                        "accounts.create_title"
                     } else {
-                        "התחברות ל־R&A Studio Velocity"
-                    },
+                        "accounts.signin_title"
+                    }),
                     24.,
                     TEXT,
                 ))
                 .child(label(
-                    if recovering {
-                        crate::locale::message("recovery.restore_detail")
+                    message(if recovering {
+                        "recovery.restore_detail"
                     } else if reg {
-                        "בחר סיסמה באורך 12 תווים לפחות"
+                        "accounts.choose_password"
                     } else {
-                        "הזן את הסיסמה שלך כדי לפתוח את סביבת העבודה."
-                    },
+                        "accounts.signin_detail"
+                    }),
                     13.,
                     MUTED,
                 )),
         )
-        .child(if reg || recovering {
+        .child(if returning {
+            self.profile_switcher(cx)
+        } else {
             self.input(
                 Field::Name,
-                if recovering {
-                    crate::locale::message("recovery.key_label")
+                message(if recovering {
+                    "recovery.key_label"
                 } else {
-                    "שם משתמש"
-                },
+                    "accounts.name"
+                }),
                 cx,
             )
-        } else {
-            row()
-                .justify_end()
-                .w_full()
-                .h(px(70.))
-                .px(px(14.))
-                .gap(px(12.))
-                .bg(paint(PANEL))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(paint(LINE))
-                .child(stack(&self.state.name(), "פרופיל מקומי מוגן"))
-                .child(self.avatar(40.))
         })
+        .when(reg && !recovering, |d| d.child(self.profile_switcher(cx)))
         .child(self.input(
             Field::Password,
-            if recovering {
-                crate::locale::message("recovery.new_password")
+            message(if recovering {
+                "recovery.new_password"
             } else {
-                "סיסמה"
-            },
+                "accounts.password"
+            }),
             cx,
         ))
         .when(recovering, |d| {
-            d.child(self.input(
-                Field::Confirm,
-                crate::locale::message("recovery.confirm_password"),
-                cx,
-            ))
+            d.child(self.input(Field::Confirm, message("recovery.confirm_password"), cx))
         })
-        .child(self.remember_toggle(true, cx))
-        .when(!reg && !recovering, |d| {
-            d.child(self.button(
-                "forget-device",
-                chip(
-                    glyph!("lock-keyhole"),
-                    if crate::locale::english() {
-                        "Forget this device"
-                    } else {
-                        "שכח חיבור שמור"
+        .child(
+            row()
+                .w_full()
+                .gap(px(6.))
+                .when(!english(), |d| d.flex_row_reverse())
+                .child(div().flex_1().child(self.remember_toggle(true, cx)))
+                .when(
+                    returning && self.state.auth.as_ref().is_some_and(Auth::has_remembered),
+                    |d| {
+                        d.child(self.button(
+                            "forget-device",
+                            chip(glyph!("lock-keyhole"), message("accounts.forget"), false),
+                            cx,
+                            |v, _| {
+                                v.state.remember_login = false;
+                                if let Some(auth) = v.state.auth.as_mut() {
+                                    auth.forget()?;
+                                }
+                                v.state.status = message("accounts.forgotten").into();
+                                Ok(())
+                            },
+                        ))
                     },
-                    false,
                 ),
-                cx,
-                |v, _| {
-                    v.state.remember_login = false;
-                    if let Some(auth) = v.state.auth.as_mut() {
-                        auth.forget()?;
-                    }
-                    v.state.status = if crate::locale::english() {
-                        "Saved sign-in cleared"
-                    } else {
-                        "החיבור השמור נמחק"
-                    }
-                    .into();
-                    Ok(())
-                },
-            ))
-        })
-        .when(!reg && !recovering, |d| {
-            d.child(self.button(
-                "recovery-open",
-                chip(
-                    glyph!("key-round"),
-                    crate::locale::message("recovery.open"),
-                    false,
-                ),
-                cx,
-                |v, _| {
-                    v.state.mode = Mode::Recover;
-                    v.state.username.clear();
-                    v.state.pass = Default::default();
-                    v.state.confirm = Default::default();
-                    v.state.input = Some(Field::Name);
-                    Ok(())
-                },
-            ))
-        })
-        .when(recovering, |d| {
-            d.child(self.button(
-                "recovery-cancel",
-                chip(
-                    glyph!("arrow-left"),
-                    crate::locale::message("recovery.cancel"),
-                    false,
-                ),
-                cx,
-                |v, _| {
-                    v.state.reset_fields();
-                    Ok(())
-                },
-            ))
-        })
+        )
         .child(
             self.button(
                 "submit",
                 chip(
                     glyph!("lock-keyhole"),
-                    if recovering {
-                        crate::locale::message("recovery.restore")
+                    message(if recovering {
+                        "recovery.restore"
                     } else if reg {
-                        "צור פרופיל"
+                        "accounts.create_title"
                     } else {
-                        "התחבר"
-                    },
+                        "accounts.signin"
+                    }),
                     true,
                 )
                 .w_full()
                 .h(px(44.))
                 .rounded(px(12.)),
                 cx,
-                |v, cx| {
-                    v.submit(cx);
+                |s, cx| {
+                    s.submit(cx);
                     Ok(())
                 },
             ),
         )
-        .child(self.import_button(cx))
+        .child(rule().w_full())
+        .child(
+            row()
+                .w_full()
+                .gap(px(8.))
+                .when(!english(), |d| d.flex_row_reverse())
+                .child(div().flex_1().min_w_0().child(self.import_button(cx)))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        self.button(
+                            "recovery-action",
+                            chip(
+                                glyph!("key-round"),
+                                message(if recovering {
+                                    "recovery.cancel"
+                                } else if returning {
+                                    "accounts.recovery"
+                                } else {
+                                    "accounts.back"
+                                }),
+                                false,
+                            )
+                            .w_full()
+                            .h(px(36.)),
+                            cx,
+                            move |s, cx| {
+                                if recovering {
+                                    s.state.reset_fields();
+                                } else if returning {
+                                    s.state.reset_fields();
+                                    s.state.mode = Mode::Recover;
+                                    s.state.username.clear();
+                                    s.state.input = Some(Field::Name);
+                                } else {
+                                    s.change_profile(None, false, cx);
+                                }
+                                Ok(())
+                            },
+                        ),
+                    ),
+                ),
+        )
+        .when(!recovering, |d| {
+            d.child(
+                self.button(
+                    "new-account",
+                    chip(glyph!("plus"), message("accounts.create"), false)
+                        .w_full()
+                        .h(px(34.)),
+                    cx,
+                    |s, cx| {
+                        s.change_profile(None, true, cx);
+                        Ok(())
+                    },
+                ),
+            )
+        })
     }
 
     fn choices(
@@ -1794,7 +1939,11 @@ impl Studio {
                     setting()
                         .child(self.button(
                             "welcome",
-                            chip(glyph!("sparkles"), "פתח מסך פתיחה", false),
+                            chip(
+                                glyph!("sparkles"),
+                                crate::locale::message("updates.welcome"),
+                                false,
+                            ),
                             cx,
                             |v, _| {
                                 v.navigate(Page::Welcome);
@@ -1908,16 +2057,14 @@ impl Studio {
                             cx,
                         )),
                 ),
-            _ => body.child(self.about_velocity(cx)),
+            _ => body
+                .child(self.about_velocity(cx))
+                .child(self.updates_card(cx)),
         }
     }
     fn about_velocity(&self, cx: &Context<Self>) -> Div {
         let en = crate::locale::english();
-        let description = if en {
-            "Built from scratch in Rust and GPUI for low memory and CPU usage. Native rendering targets 120 FPS on compatible displays."
-        } else {
-            "הסטודיו נבנה ב־\u{2066}Rust\u{2069} עם ממשק \u{2066}GPUI\u{2069} חסכוני בזיכרון ובמעבד."
-        };
+        let description = crate::locale::message("updates.about_description");
         group()
             .p(px(24.))
             .gap(px(18.))
@@ -1927,16 +2074,38 @@ impl Studio {
                     .gap(px(14.))
                     .child(brand_version())
                     .child(div().flex_1())
-                    .child(stack("R&A Studio Velocity", "אודות R&A Studio Velocity"))
+                    .child(stack(
+                        crate::locale::PRODUCT_NAME,
+                        crate::locale::message("updates.about"),
+                    ))
                     .child(self.logo(56.)),
             )
             .child(
-                col().gap(px(5.)).when(!en,|d|d.items_end()).child(label(description,13.,MUTED).whitespace_normal().when(!en, |d| d.text_right())).when(!en,|d|d.child(row().gap(px(4.)).child(label("120 FPS",13.,MUTED)).child(label("יעד התצוגה במסכים תומכים",13.,MUTED)))),
+                col()
+                    .gap(px(5.))
+                    .when(!en, |d| d.items_end())
+                    .child(
+                        label(description, 13., MUTED)
+                            .whitespace_normal()
+                            .when(!en, |d| d.text_right()),
+                    )
+                    .when(!en, |d| {
+                        d.child(
+                            row()
+                                .gap(px(4.))
+                                .child(label("120 FPS", 13., MUTED))
+                                .child(label(
+                                    crate::locale::message("updates.frame_target"),
+                                    13.,
+                                    MUTED,
+                                )),
+                        )
+                    }),
             )
             .child(rule())
             .child(stack(
-                "ארכיטקטורה",
-                if en { "Local workspace · Direct peer connections over Tailscale" } else {"העבודה מתבצעת מקומית. החיבור בין המחשבים עובר דרך \u{2066}Tailscale\u{2069}\u{200f}."},
+                crate::locale::message("updates.architecture"),
+                crate::locale::message("updates.architecture_detail"),
             ))
             .child(self.go(
                 "about-welcome",
@@ -1946,15 +2115,11 @@ impl Studio {
             ))
             .child(rule())
             .child(
-                label(
-                    "© 2026 R&A Network Dev Studio. All rights reserved.",
-                    12.,
-                    MUTED,
-                )
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .bg(glass(FIELD, 0.8)),
+                label(crate::locale::message("updates.copyright"), 12., MUTED)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .bg(glass(FIELD, 0.8)),
             )
     }
 }

@@ -33,3 +33,14 @@ Stop if validation fails. A checksum from the same source cannot authenticate a 
 1. Run `pwsh -File scripts/provision-manifest-key.ps1` once and commit only the public pin.
 2. Authenticate GitHub CLI with repository secret permissions, then run `pwsh -File scripts/provision-manifest-key.ps1 -Upload` to send the seed directly to GitHub Actions Secrets.
 3. Confirm `RA_MANIFEST_SIGNING_KEY_HEX` appears in `gh secret list`, then trigger the release workflow.
+
+### Native update verification
+
+Release assets include `SHA256SUMS.txt` and a detached `manifest.sig`.
+The detached signature binds the exact checksum file under the
+`RA-Studio/release-checksums/v1` signing context. The native updater verifies it
+with the embedded Ed25519 public key, checks the named installer and rechecks the
+staged executable before handing it to Windows. The `manifest.sig` **inside**
+each installer or portable bundle independently authenticates the application
+manifest. Older releases without the detached signature are ineligible for
+automatic installation.

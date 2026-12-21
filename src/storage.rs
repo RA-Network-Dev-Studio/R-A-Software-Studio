@@ -354,14 +354,11 @@ fn parse<T: serde::de::DeserializeOwned + Default>(p: &Map<String, Value>, k: &s
 }
 impl Store {
     pub fn load() -> Result<Self> {
-        let base = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA")?);
-        if let Some(dir) = std::env::var_os("RA_STUDIO_DATA_DIR") {
-            return Self::open(dir.into(), None);
-        }
-        Self::open(
-            base.join("RA-Studio-Rust"),
-            Some(&base.join("ra-studio-ui")),
-        )
+        let home = crate::profiles::home()?;
+        let active = crate::profiles::active(&home)?;
+        let legacy = (active == home && std::env::var_os("RA_STUDIO_DATA_DIR").is_none())
+            .then(|| home.with_file_name("ra-studio-ui"));
+        Self::open(active, legacy.as_deref())
     }
     pub fn open(dir: PathBuf, source: Option<&Path>) -> Result<Self> {
         crate::vault::secure_dir(&dir.join("security"))?;

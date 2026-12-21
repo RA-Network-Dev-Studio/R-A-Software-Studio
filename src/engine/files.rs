@@ -2614,6 +2614,7 @@ pub fn metadata(root: &Path, rel: &str, action: &str) -> Result<V> {
 }
 pub fn snapshot(
     root: &Path,
+    profile: Option<&Path>,
     key: Option<crate::sealed::DataKey>,
     recovery_key: Option<crate::recovery::RecoveryKey>,
     retention_count: usize,
@@ -2628,8 +2629,13 @@ pub fn snapshot(
             .to_ascii_lowercase()
             .as_bytes(),
     ));
-    let out = appdata
-        .join("RA-Studio-Rust")
+    let profile = profile.filter(|dir| {
+        dir.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "profiles")
+    });
+    let out = profile
+        .map_or_else(|| appdata.join("RA-Studio-Rust"), Path::to_path_buf)
         .join("snapshots")
         .join(workspace_id);
     fs::create_dir_all(&out)?;
