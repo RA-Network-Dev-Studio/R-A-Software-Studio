@@ -1114,17 +1114,23 @@ impl Studio {
                 .items_end()
                 .when(english(), |s| s.items_start())
                 .gap(px(4.))
-                .child(bold(
-                    message(if recovering {
-                        "recovery.restore_title"
-                    } else if reg {
-                        "accounts.create_title"
-                    } else {
-                        "accounts.signin_title"
-                    }),
-                    24.,
-                    TEXT,
-                ))
+                .child(if !recovering && !reg && !english() {
+                    row()
+                        .child(bold(crate::locale::PRODUCT_NAME, 24., TEXT))
+                        .child(bold(message("accounts.signin_title"), 24., TEXT))
+                } else {
+                    bold(
+                        message(if recovering {
+                            "recovery.restore_title"
+                        } else if reg {
+                            "accounts.create_title"
+                        } else {
+                            "accounts.signin_title"
+                        }),
+                        24.,
+                        TEXT,
+                    )
+                })
                 .child(label(
                     message(if recovering {
                         "recovery.restore_detail"
