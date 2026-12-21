@@ -44,18 +44,18 @@ macro_rules! catalog {
         const CATALOG: &[(&str, &str, &str)] = &[$(($key,$en,$he),)*];
     };
 }
-pub(crate) fn feedback_attachment_limits() -> &'static str {
+pub(crate) fn feedback_attachment_limits() -> &'static [&'static str] {
     if english() {
-        "10 MiB per file, 25 MiB total"
+        &["10 MiB per file, 25 MiB total"]
     } else {
-        "\u{2067}עד \u{2066}10 MiB\u{2069} לקובץ ו־\u{2066}25 MiB\u{2069} סה״כ\u{2069}"
+        &["סה״כ", "25 MiB", "לקובץ ו־", "10 MiB", "עד"]
     }
 }
 
 pub(crate) const PRODUCT_NAME: &str = "R&A Studio Velocity";
 
 catalog! {
-    (AccountSigninTitle, "accounts.signin_title", "Sign in to R&A Studio Velocity", "\u{2067}התחברות ל־\u{2066}R&A Studio Velocity\u{2069}\u{2069}"),
+    (AccountSigninTitle, "accounts.signin_title", "Sign in to R&A Studio Velocity", "התחברות ל־"),
     (AccountSignin, "accounts.signin", "Sign In", "התחבר"),
     (AccountSigninDetail, "accounts.signin_detail", "Enter your password to open the workspace.", "הזן את הסיסמה שלך כדי לפתוח את סביבת העבודה."),
     (AccountCreateTitle, "accounts.create_title", "Create encrypted profile", "יצירת פרופיל מוצפן"),

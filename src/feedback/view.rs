@@ -358,7 +358,14 @@ impl Feedback {
                     }))
                     .on_click(cx.listener(|s, _, _, cx| s.attach(None, cx))),
             )
-            .child(hint(crate::locale::feedback_attachment_limits()))
+            .child(
+                row().gap(px(3.)).children(
+                    crate::locale::feedback_attachment_limits()
+                        .iter()
+                        .copied()
+                        .map(hint),
+                ),
+            )
             .child(hint("PNG · JPG · WEBP · GIF · MP4 · WEBM"));
         for (i, file) in self.files.iter().enumerate() {
             area = area.child(
