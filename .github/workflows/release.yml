@@ -45,7 +45,10 @@ jobs:
             choco install nsis -y --no-progress
             if ($LASTEXITCODE) { throw 'NSIS installation failed' }
           }
-      - run: ./installer/package.ps1
+      - name: Package with the configured feedback relay
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RA_FEEDBACK_PROXY_URL)) { throw 'Configure RA_FEEDBACK_PROXY_URL before releasing.' }
+          ./installer/package.ps1
         env:
           RA_FEEDBACK_PROXY_URL: ${{ secrets.RA_FEEDBACK_PROXY_URL || vars.RA_FEEDBACK_PROXY_URL }}
           RA_MANIFEST_SIGNING_KEY_HEX: ${{ secrets.RA_MANIFEST_SIGNING_KEY_HEX }}
