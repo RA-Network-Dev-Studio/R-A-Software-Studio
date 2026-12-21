@@ -5,7 +5,7 @@ use crate::{
     storage::*,
     ui::*,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
@@ -26,11 +26,14 @@ pub(crate) enum Mode {
     Normal,
     Import,
     Delete,
+    Recover,
 }
 pub struct Account {
     pub store: Store,
     pub(crate) auth: Option<Auth>,
     pub status: String,
+    diagnostic: Option<String>,
+    show_diagnostic: bool,
     pub busy: bool,
     pub(crate) input: Option<Field>,
     pub draft_title: String,
@@ -40,6 +43,7 @@ pub struct Account {
     pub draft_body: String,
     pub code: bool,
     pub(crate) mode: Mode,
+    recovery_code: Option<Zeroizing<String>>,
     username: String,
     remember_login: bool,
     pass: Zeroizing<String>,
@@ -67,6 +71,28 @@ fn image(value: Option<&str>) -> Option<Arc<Image>> {
     )))
 }
 impl Account {
+    pub(crate) fn report_error(&mut self, error: &anyhow::Error) {
+        use crate::locale::{Message, RetryLogin, retry_login, typed};
+        self.show_diagnostic = false;
+        if let Some(retry) = error.downcast_ref::<RetryLogin>() {
+            self.status = retry_login(retry.0);
+            self.diagnostic = None;
+            return;
+        }
+        self.status = typed(Message::ErrorFailed).into();
+        self.diagnostic = Some(error.downcast_ref::<std::io::Error>().map_or_else(
+            || format!("{} · Operation failed", crate::engine::VERSION),
+            |io| {
+                format!(
+                    "{} · I/O {:?} · OS code {:?}",
+                    crate::engine::VERSION,
+                    io.kind(),
+                    io.raw_os_error()
+                )
+            },
+        ));
+    }
+
     pub fn new() -> Self {
         let mut store = Store::load().unwrap_or_else(|e| fatal(e));
         let mut auth = Auth::open(&store.dir).unwrap_or_else(|e| fatal(e));
@@ -87,6 +113,8 @@ impl Account {
             store,
             auth: Some(auth),
             status: String::new(),
+            diagnostic: None,
+            show_diagnostic: false,
             busy: false,
             input: None,
             draft_title: String::new(),
@@ -96,6 +124,7 @@ impl Account {
             draft_body: String::new(),
             code: false,
             mode: Mode::Normal,
+            recovery_code: None,
             username: String::new(),
             remember_login: false,
             pass: Default::default(),
@@ -157,7 +186,7 @@ impl Account {
         self.import = None;
         self.status.clear();
         self.input = if self.locked() {
-            Some(if self.register() {
+            Some(if self.register() || self.mode == Mode::Recover {
                 Field::Name
             } else {
                 Field::Password
@@ -167,15 +196,13 @@ impl Account {
         };
     }
     pub fn lock(&mut self) -> Result<()> {
-        self.auth
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("SESSION_LOCKED"))?
-            .lock()?;
+        let result = self.auth.as_mut().map_or(Ok(()), Auth::lock);
+        self.recovery_code = None;
         self.draft_title.clear();
         self.draft_body.clear();
         self.code = false;
         self.images();
-        Ok(())
+        result
     }
     fn set(&mut self, k: &str, v: &str) -> Result<()> {
         self.store.put(k, v)?;
@@ -246,6 +273,7 @@ impl Studio {
     ) -> Stateful<Div> {
         content
             .id(id)
+            .keyboard_control()
             .cursor_pointer()
             .hover(move |s| {
                 if matches!(id, "he" | "en") {
@@ -259,9 +287,11 @@ impl Studio {
                 if this.state.busy {
                     return;
                 }
-                this.state.status.clear();
+                if !matches!(id, "technical-details" | "copy-diagnostics") {
+                    this.state.status.clear();
+                }
                 if let Err(e) = action(this, cx) {
-                    this.state.status = e.to_string();
+                    this.state.report_error(&e);
                 }
                 cx.notify();
             }))
@@ -449,7 +479,13 @@ impl Studio {
         }
         self.state.status.clear();
         let limit = match f {
-            Field::Name => 32,
+            Field::Name => {
+                if self.state.mode == Mode::Recover {
+                    96
+                } else {
+                    32
+                }
+            }
             Field::Title => 128,
             Field::Body => 10000,
             _ => 1024,
@@ -487,6 +523,13 @@ impl Studio {
                 }
             }
             Mode::Delete => Action::Delete,
+            Mode::Recover => {
+                if !crate::vault::equal(self.state.pass.as_bytes(), self.state.confirm.as_bytes()) {
+                    self.state.status = crate::locale::message("recovery.password_mismatch").into();
+                    return;
+                }
+                Action::Recover(Zeroizing::new(std::mem::take(&mut self.state.username)))
+            }
             _ if self.state.register() => Action::Register(self.state.username.clone()),
             _ => Action::Login,
         };
@@ -503,7 +546,10 @@ impl Studio {
         if deleting {
             self.stop_session();
         }
-        let unlock = matches!(action, Action::Login | Action::Register(_));
+        let unlock = matches!(
+            action,
+            Action::Login | Action::Register(_) | Action::Recover(_)
+        );
         let remember = (unlock && self.state.remember_login) || (changed && auth.remember);
         let job = cx.background_spawn(async move {
             auth.remember = false;
@@ -529,6 +575,10 @@ impl Studio {
                 v.state.auth = Some(auth);
                 v.state.busy = false;
                 v.state.show = None;
+                if std::mem::take(&mut v.pending_session_lock) && !v.state.locked() {
+                    v.request_session_lock(cx);
+                    return;
+                }
                 if let Err(e) = result {
                     if deleting {
                         let key = v
@@ -544,7 +594,7 @@ impl Studio {
                             v.engine = Self::start_engine(&v.state, cx);
                         }
                     }
-                    v.state.status = e.to_string();
+                    v.state.report_error(&e);
                     v.state.input = Some(Field::Password);
                     if changed {
                         v.state.confirm = Default::default();
@@ -578,7 +628,7 @@ impl Studio {
                             .and_then(|key| v.state.store.enable_password(key))
                         {
                             let _ = v.state.lock();
-                            v.state.status = e.to_string();
+                            v.state.report_error(&e);
                             v.page = Page::Login;
                             cx.notify();
                             return;
@@ -872,8 +922,44 @@ impl Studio {
             },
         )
     }
+    pub(crate) fn status_view(&self, cx: &Context<Self>) -> Div {
+        use crate::locale::{Message, typed};
+        let details = self
+            .state
+            .diagnostic
+            .as_ref()
+            .filter(|_| self.state.status == typed(Message::ErrorFailed));
+        col()
+            .gap(px(4.))
+            .child(label(self.state.status.clone(), 12., AMBER).whitespace_normal())
+            .when_some(details, |view, details| {
+                let copy = details.clone();
+                view.child(self.button(
+                    "technical-details",
+                    center().child(label(typed(Message::ErrorDetails), 12., BLUE)),
+                    cx,
+                    |studio, _| {
+                        studio.state.show_diagnostic = !studio.state.show_diagnostic;
+                        Ok(())
+                    },
+                ))
+                .when(self.state.show_diagnostic, |view| {
+                    view.child(mono(details.clone(), 11., MUTED))
+                        .child(self.button(
+                            "copy-diagnostics",
+                            center().child(label(typed(Message::ErrorCopy), 12., BLUE)),
+                            cx,
+                            move |_, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                Ok(())
+                            },
+                        ))
+                })
+            })
+    }
     pub fn auth_form(&self, cx: &Context<Self>) -> Div {
         let reg = self.state.register();
+        let recovering = self.state.mode == Mode::Recover;
         let form = col()
             .w(px(380.))
             .gap(px(16.))
@@ -888,7 +974,9 @@ impl Studio {
                 .when(crate::locale::english(), |s| s.items_start())
                 .gap(px(4.))
                 .child(bold(
-                    if reg {
+                    if recovering {
+                        crate::locale::message("recovery.restore_title")
+                    } else if reg {
                         "יצירת פרופיל"
                     } else {
                         "התחברות ל־R&A Studio Velocity"
@@ -897,7 +985,9 @@ impl Studio {
                     TEXT,
                 ))
                 .child(label(
-                    if reg {
+                    if recovering {
+                        crate::locale::message("recovery.restore_detail")
+                    } else if reg {
                         "בחר סיסמה באורך 12 תווים לפחות"
                     } else {
                         "הזן את הסיסמה שלך כדי לפתוח את סביבת העבודה."
@@ -906,8 +996,16 @@ impl Studio {
                     MUTED,
                 )),
         )
-        .child(if reg {
-            self.input(Field::Name, "שם משתמש", cx)
+        .child(if reg || recovering {
+            self.input(
+                Field::Name,
+                if recovering {
+                    crate::locale::message("recovery.key_label")
+                } else {
+                    "שם משתמש"
+                },
+                cx,
+            )
         } else {
             row()
                 .justify_end()
@@ -922,9 +1020,24 @@ impl Studio {
                 .child(stack(&self.state.name(), "פרופיל מקומי מוגן"))
                 .child(self.avatar(40.))
         })
-        .child(self.input(Field::Password, "סיסמה", cx))
+        .child(self.input(
+            Field::Password,
+            if recovering {
+                crate::locale::message("recovery.new_password")
+            } else {
+                "סיסמה"
+            },
+            cx,
+        ))
+        .when(recovering, |d| {
+            d.child(self.input(
+                Field::Confirm,
+                crate::locale::message("recovery.confirm_password"),
+                cx,
+            ))
+        })
         .child(self.remember_toggle(true, cx))
-        .when(!reg, |d| {
+        .when(!reg && !recovering, |d| {
             d.child(self.button(
                 "forget-device",
                 chip(
@@ -952,12 +1065,48 @@ impl Studio {
                 },
             ))
         })
+        .when(!reg && !recovering, |d| {
+            d.child(self.button(
+                "recovery-open",
+                chip(
+                    glyph!("key-round"),
+                    crate::locale::message("recovery.open"),
+                    false,
+                ),
+                cx,
+                |v, _| {
+                    v.state.mode = Mode::Recover;
+                    v.state.username.clear();
+                    v.state.pass = Default::default();
+                    v.state.confirm = Default::default();
+                    v.state.input = Some(Field::Name);
+                    Ok(())
+                },
+            ))
+        })
+        .when(recovering, |d| {
+            d.child(self.button(
+                "recovery-cancel",
+                chip(
+                    glyph!("arrow-left"),
+                    crate::locale::message("recovery.cancel"),
+                    false,
+                ),
+                cx,
+                |v, _| {
+                    v.state.reset_fields();
+                    Ok(())
+                },
+            ))
+        })
         .child(
             self.button(
                 "submit",
                 chip(
                     glyph!("lock-keyhole"),
-                    if reg {
+                    if recovering {
+                        crate::locale::message("recovery.restore")
+                    } else if reg {
                         "צור פרופיל"
                     } else {
                         "התחבר"
@@ -994,10 +1143,16 @@ impl Studio {
                 }
             }
             "accentColor" => &notice.accent_color,
-            _ => self
-                .state
-                .store
-                .get(key, if key == THEME { "dark" } else { "10000" }),
+            _ => self.state.store.get(
+                key,
+                match key {
+                    THEME => "dark",
+                    crate::storage::AUTO_LOCK => "off",
+                    "snapshotRetentionCount" => "20",
+                    "snapshotRetentionBytes" => "1073741824",
+                    _ => "10000",
+                },
+            ),
         };
         if matches!(key, "position" | "soundPreset" | "accentColor") {
             let mut stack = col().w_full().gap(px(8.));
@@ -1079,7 +1234,12 @@ impl Studio {
                         .rounded(px(10.))
                         .child(label(title, 12.5, if active { BLUE } else { MUTED })),
                     cx,
-                    move |v, _| {
+                    move |v, cx| {
+                        if key == crate::storage::AUTO_LOCK {
+                            v.state.set(key, value)?;
+                            v.arm_auto_lock(cx);
+                            return Ok(());
+                        }
                         if key == THEME || key == "pollIntervalMs" {
                             v.state.set(key,value)?;if key=="pollIntervalMs"{v.send(serde_json::json!({"type":"ENGINE_CONFIG","pollIntervalMs":value.parse::<u64>()?}));}return Ok(());
                         }
@@ -1109,6 +1269,12 @@ impl Studio {
         )
     }
     fn security_settings(&self, body: Div, cx: &Context<Self>) -> Div {
+        let recovery_enabled = self
+            .state
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.session.as_ref())
+            .is_some_and(|session| session.recovery_enabled());
         body.child(
             panel()
                 .overflow_hidden()
@@ -1253,6 +1419,72 @@ impl Studio {
                 ))),
         )
         .child(
+            group()
+                .child(stack(
+                    crate::locale::message("recovery.title"),
+                    crate::locale::message("recovery.detail"),
+                ))
+                .when(!recovery_enabled, |d| {
+                    d.child(self.button(
+                        "recovery-create",
+                        chip(
+                            glyph!("key-round"),
+                            crate::locale::message("recovery.create"),
+                            false,
+                        ),
+                        cx,
+                        |v, _| {
+                            let auth = v.state.auth.as_mut().context("SESSION_LOCKED")?;
+                            let code = Zeroizing::new(auth.enable_recovery()?);
+                            v.engine.set_recovery_key(auth.session.as_ref().and_then(|session| session.recovery_key()).cloned());
+                            v.state.recovery_code = Some(code);
+                            Ok(())
+                        },
+                    ))
+                })
+                .when_some(self.state.recovery_code.as_ref(), |d, code| {
+                    let copy = code.clone();
+                    d.child(label(
+                        crate::locale::message("recovery.warning"),
+                        12.,
+                        MUTED,
+                    ))
+                    .child(mono(code.to_string(), 13., BLUE))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(self.button(
+                                "recovery-copy",
+                                chip(
+                                    glyph!("copy"),
+                                    crate::locale::message("recovery.copy"),
+                                    false,
+                                ),
+                                cx,
+                                move |v, cx| {
+                                    v.desktop.copy_sensitive(&copy, cx)?;
+                                    v.state.status =
+                                        crate::locale::message("recovery.copied").into();
+                                    Ok(())
+                                },
+                            ))
+                            .child(self.button(
+                                "recovery-hide",
+                                chip(
+                                    glyph!("x"),
+                                    crate::locale::message("recovery.dismiss"),
+                                    false,
+                                ),
+                                cx,
+                                |v, _| {
+                                    v.state.recovery_code = None;
+                                    Ok(())
+                                },
+                            )),
+                    )
+                }),
+        )
+        .child(
             panel().p(px(16.)).child(
                 row()
                     .gap(px(8.))
@@ -1340,6 +1572,15 @@ impl Studio {
                 ),
         )
         .child(self.remember_toggle(false, cx))
+        .child(group().child(stack(
+            crate::locale::typed(crate::locale::Message::AutoLock),
+            crate::locale::typed(crate::locale::Message::AutoLockDetail),
+        )).child(self.choices(crate::storage::AUTO_LOCK, &[
+            ("off", crate::locale::typed(crate::locale::Message::AutoLockOff)),
+            ("5", crate::locale::typed(crate::locale::Message::AutoLockFive)),
+            ("15", crate::locale::typed(crate::locale::Message::AutoLockFifteen)),
+            ("30", crate::locale::typed(crate::locale::Message::AutoLockThirty)),
+        ], cx)))
     }
     fn commit_volume(&mut self) {
         if let Some(volume) = self.state.volume_drag.take() {
@@ -1531,7 +1772,17 @@ impl Studio {
                         ))
                         .child(self.choices(
                             THEME,
-                            &[("dark", "כהה"), ("light", "בהיר"), ("system", "מערכת")],
+                            &[
+                                ("dark", "כהה"),
+                                ("light", "בהיר"),
+                                ("system", "מערכת"),
+                                (
+                                    "high-contrast",
+                                    crate::locale::typed(
+                                        crate::locale::Message::AppearanceContrast,
+                                    ),
+                                ),
+                            ],
                             cx,
                         )),
                 )
@@ -1631,6 +1882,31 @@ impl Studio {
                     setting()
                         .child(self.toggle("lowResourceMode", cx))
                         .child(bold("שמירה על משאבים", 14., TEXT)),
+                )
+                .child(
+                    group()
+                        .child(stack(
+                            crate::locale::message("snapshot.retention"),
+                            crate::locale::message("snapshot.count"),
+                        ))
+                        .child(self.choices(
+                            "snapshotRetentionCount",
+                            &[("10", "10"), ("20", "20"), ("50", "50")],
+                            cx,
+                        ))
+                        .child(stack(
+                            crate::locale::message("snapshot.size"),
+                            crate::locale::message("snapshot.size"),
+                        ))
+                        .child(self.choices(
+                            "snapshotRetentionBytes",
+                            &[
+                                ("536870912", "512 MiB"),
+                                ("1073741824", "1 GiB"),
+                                ("5368709120", "5 GiB"),
+                            ],
+                            cx,
+                        )),
                 ),
             _ => body.child(self.about_velocity(cx)),
         }

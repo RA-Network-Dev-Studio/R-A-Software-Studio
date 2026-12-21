@@ -1,8 +1,9 @@
 [package]
 default-run = "ra-studio"
 name = "ra-studio"
-version = "1.0.0-beta.1"
+version = "1.0.1-beta"
 edition = "2024"
+publish = false
 
 [dependencies]
 windows = { version = "0.62", features = ["Win32_UI_Shell_PropertiesSystem","Win32_System_Com_StructuredStorage","Win32_UI_WindowsAndMessaging"] }
@@ -29,7 +30,7 @@ sha2 = "0.10"
 getrandom = "0.3"
 hex = "0.4"
 zeroize = "1"
-windows-sys = { version = "0.61", features = ["Win32_Globalization","Win32_Security_Authorization","Win32_Security_Cryptography", "Win32_Foundation","Win32_System_ProcessStatus","Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell","Win32_UI_Controls", "Win32_Graphics_Dwm","Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_UI_HiDpi","Win32_Storage_Xps","Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization","Win32_Security","Win32_Security_Authorization","Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Foundation","Win32_System_ProcessStatus","Win32_System_RemoteDesktop","Win32_System_DataExchange","Win32_System_Memory","Win32_System_Ole","Win32_System_SystemInformation","Win32_UI_Input_KeyboardAndMouse","Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell","Win32_UI_Controls", "Win32_Graphics_Dwm","Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_UI_HiDpi","Win32_Storage_Xps","Win32_Storage_FileSystem"] }
 tempfile = "3"
 winreg = "0.56"
 rusty-leveldb = "4"
@@ -39,6 +40,7 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "pro
 axum = { version = "0.8", features = ["ws"] }
 tokio-tungstenite = "0.29"
 notify = "8"
+ignore = "0.4"
 walkdir = "3.1.1"
 chrono = "0.4.46"
 async-channel = "2.5.0"
@@ -61,6 +63,8 @@ hyper = {version="1",features=["client","http1"]}
 hyper-util = {version="0.1",features=["tokio"]}
 http-body-util = "0.1"
 ringbuf = "0.6"
+ring = "0.17.14"
+data-encoding = "2.11.1"
 
 [profile.dev.package.argon2]
 opt-level=3

@@ -9,9 +9,11 @@ use std::cell::Cell;
 // once per render, including when Windows changes appearance.
 thread_local! {
  static LIGHT:Cell<bool>=const{Cell::new(false)};
+ static CONTRAST:Cell<bool>=const{Cell::new(false)};
  static EN:Cell<bool>=const{Cell::new(false)};
 }
 pub fn configure(s: &Store, appearance: WindowAppearance) {
+    CONTRAST.set(s.get(THEME, "dark") == "high-contrast");
     LIGHT.set(match s.get(THEME, "dark") {
         "light" => true,
         "system" => matches!(
@@ -28,7 +30,159 @@ pub fn light() -> bool {
 pub fn english() -> bool {
     EN.get()
 }
+macro_rules! catalog {
+    ($(($variant:ident, $key:literal, $en:literal, $he:literal),)*) => {
+        #[derive(Clone, Copy)]
+        pub enum Message { $($variant,)* }
+        pub fn typed(key: Message) -> &'static str {
+            match key { $(Message::$variant => if english() { $en } else { $he },)* }
+        }
+        pub fn message(key: &'static str) -> &'static str {
+            match key { $($key => typed(Message::$variant),)* _ => key }
+        }
+        #[cfg(test)]
+        const CATALOG: &[(&str, &str, &str)] = &[$(($key,$en,$he),)*];
+    };
+}
+catalog! {
+    (AutoLock, "security.auto_lock", "Lock when inactive", "נעילה בחוסר פעילות"),
+    (AutoLockDetail, "security.auto_lock_detail", "The vault always locks when Windows locks.", "הכספת ננעלת תמיד כאשר חלונות ננעלת."),
+    (AutoLockOff, "security.auto_lock_off", "Off", "כבוי"),
+    (AutoLockFive, "security.auto_lock_five", "5 minutes", "5 דקות"),
+    (AutoLockFifteen, "security.auto_lock_fifteen", "15 minutes", "15 דקות"),
+    (AutoLockThirty, "security.auto_lock_thirty", "30 minutes", "30 דקות"),
+    (CopyFingerprint, "security.copy_fingerprint", "Copy fingerprint", "העתק טביעת מפתח"),
+    (CopySecret, "security.copy_secret", "Copy", "העתקה"),
+    (SecretCopied, "security.secret_copied", "Copied", "הועתק"),
+    (AppearanceContrast, "appearance.contrast", "High contrast", "ניגודיות גבוהה"),
+    (SyncReceiveOnly, "sync.receive_only", "Receive only", "קבלה בלבד"),
+    (SyncReceiveOnlyActive, "sync.receive_only_active", "Receive-only mode is active", "מצב קבלה בלבד פעיל"),
+    (SyncTwoWayActive, "sync.two_way_active", "Two-way sync is active", "הסנכרון הדו־כיווני פעיל"),
+    (SyncApprovalNotice, "sync.approval_notice", "Changes from peers wait for your approval", "שינויים מעמיתים ממתינים לאישורך"),
+    (SyncPendingApprovals, "sync.pending_approvals", "Incoming changes awaiting approval", "שינויים נכנסים ממתינים לאישור"),
+    (SyncApprove, "sync.approve", "Approve", "אישור"),
+    (SyncReject, "sync.reject", "Reject", "דחייה"),
+    (SyncKeepLocal, "sync.keep_local", "Keep local", "השאר מקומי"),
+    (SyncAcceptRemote, "sync.accept_remote", "Accept remote", "קבל מרוחק"),
+    (SyncCompare, "sync.compare", "Compare", "פתח השוואה"),
+    (SyncCompareTitle, "sync.compare_title", "Conflict comparison", "השוואת קבצים"),
+    (SyncCompareLocal, "sync.compare_local", "Local version", "הגרסה המקומית"),
+    (SyncCompareRemote, "sync.compare_remote", "Remote version", "הגרסה המרוחקת"),
+    (SyncCloseCompare, "sync.close_compare", "Close comparison", "סגור השוואה"),
+    (SyncCompareTextOnly, "sync.compare_text_only", "Comparison is available for text files only.", "השוואה זמינה לקובצי טקסט בלבד."),
+    (SyncConflictInvalid, "sync.conflict_invalid", "The conflict details are invalid.", "פרטי ההתנגשות אינם תקינים."),
+    (SyncConflictChanged, "sync.conflict_changed", "A file changed during conflict resolution; review it and try again.", "קובץ השתנה במהלך פתרון ההתנגשות; בדקו אותו ונסו שוב."),
+    (SyncConflictUnavailable, "sync.conflict_unavailable", "The preserved remote copy is unavailable.", "העותק המרוחק שנשמר אינו זמין."),
+    (SyncConflictCopyFailed, "sync.conflict_copy_failed", "Could not create a unique conflict copy.", "לא ניתן ליצור עותק התנגשות ייחודי."),
+    (SyncConflictReceiveOnly, "sync.conflict_receive_only", "Receive-only mode cannot publish a local conflict resolution.", "במצב קבלה בלבד אי אפשר להפיץ פתרון מקומי להתנגשות."),
+    (SyncSkippedFiles, "sync.skipped_files", "Skipped files", "קבצים שדולגו"),
+    (SyncSkippedIgnore, "sync.skipped_ignore", "Ignored by a workspace rule", "הוחרג לפי כלל בתיקייה"),
+    (SyncSkippedSize, "sync.skipped_size", "Larger than 15 MB", "גדול מ־15 MB"),
+    (SyncIgnoreInvalid, "sync.ignore_invalid", "Could not read the workspace ignore rules.", "לא ניתן לקרוא את כללי ההתעלמות בתיקייה."),
+    (SyncUpdate, "sync.update", "Update", "עדכון"),
+    (SyncRemove, "sync.remove", "Remove", "מחיקה"),
+    (SyncCreateDirectory, "sync.create_directory", "Create directory", "יצירת תיקייה"),
+    (SyncRemoveDirectory, "sync.remove_directory", "Remove directory", "מחיקת תיקייה"),
+    (PairNewDevice, "pair.new_device", "New unpinned device", "מכשיר חדש שטרם אומת"),
+    (PairCompareCodes, "pair.compare_codes", "Compare this six-digit code on both devices before approving.", "השוו את הקוד בן שש הספרות בשני המכשירים לפני האישור."),
+    (PairFingerprint, "pair.fingerprint", "Peer public-key fingerprint (SHA-256)", "טביעת מפתח ציבורי של העמית (SHA-256)"),
+    (PairApprove, "pair.approve", "Approve device", "אישור מכשיר"),
+    (PairReject, "pair.reject", "Reject", "דחייה"),
+    (PeerKeyChanged, "peer.key_changed", "Device key changed — possible MITM impersonation; connection blocked.", "מפתח המכשיר השתנה — חשד להתחזות (MITM); החיבור נחסם."),
+    (PeerTrustChanged, "peer.trust_changed", "Peer trust changed during pairing; connection cancelled.", "מפתח האמון השתנה במהלך האימות; החיבור בוטל."),
+    (PeerPairingDeclined, "peer.pairing_declined", "Peer pairing was declined or expired; reconnect manually to try again.", "בקשת הצימוד נדחתה או פג תוקפה; יש לנסות להתחבר מחדש ידנית."),
+    (DevicePinnedOn, "device.pinned_on", "Pinned on", "תאריך הצמדה"),
+    (DeviceDateUnknown, "device.date_unknown", "date unavailable", "התאריך אינו ידוע"),
+    (DeviceUnpinned, "device.unpinned", "Not yet trusted", "טרם אומת"),
+    (DeviceForget, "device.forget", "Forget device", "שכח מכשיר"),
+    (DeviceForgetTitle, "device.forget_title", "Forget this device?", "לשכוח את המכשיר הזה?"),
+    (DeviceForgetConfirm, "device.forget_confirm", "This removes its trust pin:", "פעולה זו תסיר את מפתח האמון של:"),
+    (DeviceCancel, "device.cancel", "Cancel", "ביטול"),
+    (DeviceForgotten, "device.forgotten", "Device trust pin removed.", "מפתח האמון של המכשיר הוסר."),
+    (DeviceIdentityUnavailable, "device.identity_unavailable", "Peer identity is unavailable.", "זהות המכשיר אינה זמינה."),
+    (DeviceNotPinned, "device.not_pinned", "This device has no trust pin.", "למכשיר זה אין מפתח אמון שמור."),
+    (DeviceConnect, "device.connect", "Connect", "חיבור"),
+    (SecurityLocalUnsigned, "security.local_unsigned", "Local Verification (Unsigned)", "אימות מקומי (ללא חתימת Authenticode)"),
+    (SecurityVerifiedSigned, "security.verified_signed", "Verified & Signed", "מאומת וחתום"),
+    (SecurityIntegrityDetail, "security.integrity_detail", "Verify the signed Ed25519 manifest and the Authenticode publisher signature", "אימות מניפסט Ed25519 חתום וחתימת המפיץ של Authenticode"),
+    (SecurityUnsignedAdvice, "security.unsigned_advice", "This build has local integrity data but no trusted publisher signature. Install a signed release for publisher verification.", "לבנייה זו יש נתוני תקינות מקומיים אך אין חתימת מפיץ מהימנה. התקינו גרסה חתומה לאימות המפיץ."),
+    (SecurityScanScope, "security.scan_scope", "Local checks only. Runtime memory contents are outside scope.", "בדיקות מקומיות בלבד. תוכן הזיכרון בזמן ריצה אינו נבדק."),
+    (SecurityCryptoKat, "security.crypto_kat", "Cryptographic self-tests", "בדיקות עצמיות קריפטוגרפיות"),
+    (SecurityCryptoKatDetail, "security.crypto_kat_detail", "Run AES-256-GCM, Argon2id, Ed25519, and Noise XX known-answer tests", "הרצת בדיקות Known-Answer עבור AES-256-GCM, Argon2id, Ed25519 ו־Noise XX"),
+    (RecoveryRestoreTitle, "recovery.restore_title", "Restore with a recovery key", "שחזור באמצעות מפתח שחזור"),
+    (RecoveryRestoreDetail, "recovery.restore_detail", "Enter your recovery key and choose a new password for this profile.", "הזינו מפתח שחזור ובחרו סיסמה חדשה לפרופיל."),
+    (RecoveryKeyLabel, "recovery.key_label", "Recovery key", "מפתח שחזור"),
+    (RecoveryNewPassword, "recovery.new_password", "New profile password", "סיסמה חדשה לפרופיל"),
+    (RecoveryConfirmPassword, "recovery.confirm_password", "Confirm new password", "אימות סיסמה חדשה"),
+    (RecoveryOpen, "recovery.open", "Restore with recovery key", "שחזור באמצעות מפתח שחזור"),
+    (RecoveryRestore, "recovery.restore", "Restore profile", "שחזור פרופיל"),
+    (RecoveryCancel, "recovery.cancel", "Cancel", "ביטול"),
+    (RecoveryPasswordMismatch, "recovery.password_mismatch", "The new passwords do not match.", "הסיסמאות החדשות אינן תואמות."),
+    (RecoveryTitle, "recovery.title", "Portable recovery key", "מפתח שחזור נייד"),
+    (RecoveryDetail, "recovery.detail", "Create a one-time 256-bit key for restoring this profile on another computer.", "צרו מפתח חד־פעמי בן 256 סיביות לשחזור הפרופיל במחשב אחר."),
+    (RecoveryCreate, "recovery.create", "Create and show recovery key", "יצירה והצגת מפתח שחזור"),
+    (RecoveryCopy, "recovery.copy", "Copy key", "העתקת מפתח"),
+    (RecoveryCopied, "recovery.copied", "Recovery key copied; store it somewhere safe.", "מפתח השחזור הועתק; שמרו אותו במקום בטוח."),
+    (RecoveryDismiss, "recovery.dismiss", "Hide key", "הסתרת המפתח"),
+    (RecoveryWarning, "recovery.warning", "This key is shown once. Anyone holding it can restore this profile.", "המפתח יוצג פעם אחת. כל מי שמחזיק בו יכול לשחזר את הפרופיל."),
+    (SnapshotRetention, "snapshot.retention", "Snapshot retention", "שמירת תמונות מצב"),
+    (SnapshotCount, "snapshot.count", "Maximum snapshots", "מספר תמונות מצב מרבי"),
+    (SnapshotSize, "snapshot.size", "Maximum total size", "נפח כולל מרבי"),
+    (ErrorFailed, "error.failed", "The operation could not be completed.", "לא ניתן להשלים את הפעולה."),
+    (ErrorDetails, "error.details", "Technical details", "פרטים טכניים"),
+    (ErrorCopy, "error.copy", "Copy diagnostics", "העתק אבחון"),
+}
+
+pub fn isolate(value: impl AsRef<str>) -> String {
+    format!("\u{2068}{}\u{2069}", value.as_ref())
+}
+
+#[derive(Debug)]
+pub struct RetryLogin(pub u64);
+impl std::fmt::Display for RetryLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Login temporarily limited for {} s", self.0)
+    }
+}
+impl std::error::Error for RetryLogin {}
+pub fn retry_login(seconds: u64) -> String {
+    if english() {
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        format!("Try again in {seconds} {unit}.")
+    } else if seconds == 1 {
+        "נסו שוב בעוד שנייה.".into()
+    } else {
+        format!("נסו שוב בעוד {} שניות.", isolate(seconds.to_string()))
+    }
+}
+#[cfg(test)]
+#[test]
+fn bilingual_catalog_is_complete_and_isolates_inline_values() {
+    let mut keys = std::collections::HashSet::new();
+    for (key, en, he) in CATALOG {
+        assert!(keys.insert(key) && !en.is_empty() && !he.is_empty());
+        assert!(
+            he.chars().any(|c| ('\u{0590}'..='\u{05ff}').contains(&c)),
+            "{key}"
+        );
+    }
+    assert_eq!(isolate("100.64.0.1"), "\u{2068}100.64.0.1\u{2069}");
+    assert!(retry_login(3).contains(&isolate("3")));
+}
+
+fn contrast_color(token: u32) -> u32 {
+    match token {
+        CANVAS | PANEL | FIELD => 0x000000,
+        BORDER | LINE => 0x8b9aad,
+        TEXT | MUTED | SUBTLE => 0xffffff,
+        BLUE | ACTIVE | HOVER => 0x58a6ff,
+        _ => token,
+    }
+}
 pub fn color(token: u32) -> u32 {
+    if CONTRAST.get() {
+        return contrast_color(token);
+    }
     if !LIGHT.get() {
         return token;
     }
@@ -459,5 +613,31 @@ fn source_text(s: &str) -> &str {
         "המרה" => "Convert",
         "אורך סיסמה · 24" => "Password length · 24",
         _ => s,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn high_contrast_text_and_focus_meet_wcag_thresholds() {
+    fn luminance(color: u32) -> f64 {
+        [16, 8, 0]
+            .into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(shift, weight)| {
+                let channel = f64::from((color >> shift) & 255) / 255.;
+                weight
+                    * if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    }
+            })
+            .sum()
+    }
+    for color in [TEXT, MUTED, SUBTLE, BLUE] {
+        assert!(
+            (luminance(contrast_color(color)) + 0.05) / (luminance(contrast_color(CANVAS)) + 0.05)
+                >= 4.5
+        );
     }
 }

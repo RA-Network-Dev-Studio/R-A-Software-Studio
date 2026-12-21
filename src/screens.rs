@@ -463,11 +463,7 @@ impl Studio {
     }
     pub fn login(&self, window: &Window, cx: &Context<Self>) -> Div {
         let form = self.auth_form(cx).when(!self.state.status.is_empty(), |d| {
-            d.child(
-                label(self.state.status.clone(), 12., AMBER)
-                    .whitespace_normal()
-                    .max_w(px(376.)),
-            )
+            d.child(self.status_view(cx).max_w(px(376.)))
         });
         let left = col()
             .h_full()

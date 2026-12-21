@@ -1,4 +1,4 @@
-use crate::{locale::english, shell::Studio, ui::*};
+use crate::{integrity, locale::english, shell::Studio, ui::*};
 use gpui::{prelude::*, *};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +14,7 @@ enum Status {
     Unknown,
     Failed,
 }
-const COUNT: usize = 8;
+const COUNT: usize = 9;
 pub struct Scan {
     checks: Vec<Status>,
     since: Instant,
@@ -34,39 +34,231 @@ impl Scan {
     }
 }
 fn binary(path: &Path, backup: Option<&Path>) -> Status {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".sha256");
-    let Ok(ref_file) = crate::vault::bounded(Path::new(&name), 128) else {
-        return Status::Unknown;
-    };
-    let mut expected = String::new();
-    if ref_file
-        .as_slice()
-        .take(128)
-        .read_to_string(&mut expected)
-        .is_err()
-        || expected.trim().len() != 64
-        || !expected.trim().bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Status::Unknown;
-    }
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return Status::Unknown;
-    };
-    let mut hash = Sha256::new();
-    if std::io::copy(&mut f, &mut hash).is_err() {
-        return Status::Unknown;
-    }
-    let digest = hash.finalize();
-    if hex::decode(expected.trim()).is_ok_and(|v| crate::vault::equal(&v, &digest)) {
-        if let Some(dir) = backup {
-            let _ = crate::repair::remember(dir, &digest);
-        }
-        Status::Ok
-    } else {
-        Status::Failed
-    }
+    binary_with_verification(
+        path,
+        backup,
+        integrity::verify(path),
+        integrity::authenticode_status(path),
+    )
 }
+fn binary_with_verification(
+    path: &Path,
+    backup: Option<&Path>,
+    verification: anyhow::Result<Option<integrity::VerifiedManifest>>,
+    authenticode: integrity::AuthenticodeStatus,
+) -> Status {
+    let signed_manifest_verified = matches!(&verification, Ok(Some(_)));
+    let digest = match verification {
+        Ok(Some(manifest)) => match hex::decode(manifest.sha256) {
+            Ok(digest) if digest.len() == 32 => digest,
+            _ => return Status::Failed,
+        },
+        Err(_) => return Status::Failed,
+        Ok(None) => {
+            if authenticode == integrity::AuthenticodeStatus::Valid {
+                let mut file = match std::fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(_) => return Status::Unknown,
+                };
+                let mut hash = Sha256::new();
+                if std::io::copy(&mut file, &mut hash).is_err() {
+                    return Status::Unknown;
+                }
+                hash.finalize().to_vec()
+            } else {
+                let mut name = path.as_os_str().to_owned();
+                name.push(".sha256");
+                let Ok(ref_file) = crate::vault::bounded(Path::new(&name), 128) else {
+                    return Status::Unknown;
+                };
+                let mut expected = String::new();
+                if ref_file
+                    .as_slice()
+                    .take(128)
+                    .read_to_string(&mut expected)
+                    .is_err()
+                    || expected.trim().len() != 64
+                    || !expected.trim().bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Status::Unknown;
+                }
+                let Ok(expected) = hex::decode(expected.trim()) else {
+                    return Status::Unknown;
+                };
+                let Ok(mut file) = std::fs::File::open(path) else {
+                    return Status::Unknown;
+                };
+                let mut hash = Sha256::new();
+                if std::io::copy(&mut file, &mut hash).is_err() {
+                    return Status::Unknown;
+                }
+                let digest = hash.finalize();
+                if !crate::vault::equal(&expected, &digest) {
+                    return Status::Failed;
+                }
+                digest.to_vec()
+            }
+        }
+    };
+    match authenticode {
+        integrity::AuthenticodeStatus::Invalid => return Status::Failed,
+        integrity::AuthenticodeStatus::Unsigned => {
+            if signed_manifest_verified && let Some(dir) = backup {
+                let _ = crate::repair::remember(dir, &digest);
+            }
+            return Status::Review;
+        }
+        integrity::AuthenticodeStatus::Valid => {}
+    }
+    if let Some(dir) = backup {
+        let _ = crate::repair::remember(dir, &digest);
+    }
+    Status::Ok
+}
+
+fn crypto_self_test() -> anyhow::Result<()> {
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::AeadInPlace};
+    use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+
+    let aes = Aes256Gcm::new_from_slice(&[0u8; 32])
+        .map_err(|_| anyhow::anyhow!("AES-256-GCM key initialization failed"))?;
+    let nonce = Nonce::from_slice(&[0u8; 12]);
+    let plaintext = [0u8; 16];
+    let mut ciphertext = plaintext.to_vec();
+    aes.encrypt_in_place(nonce, b"", &mut ciphertext)
+        .map_err(|_| anyhow::anyhow!("AES-256-GCM encryption failed"))?;
+    anyhow::ensure!(
+        ciphertext
+            == hex::decode("cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919")?,
+        "AES-256-GCM known-answer test failed"
+    );
+    aes.decrypt_in_place(nonce, b"", &mut ciphertext)
+        .map_err(|_| anyhow::anyhow!("AES-256-GCM verification failed"))?;
+    anyhow::ensure!(ciphertext == plaintext, "AES-256-GCM plaintext mismatch");
+
+    // RFC 9106 section 5.3 defines this small deterministic fixture.
+    let argon_params = argon2::ParamsBuilder::new()
+        .m_cost(32)
+        .t_cost(3)
+        .p_cost(4)
+        .output_len(32)
+        .data(argon2::AssociatedData::new(&[4u8; 12]).map_err(|error| {
+            anyhow::anyhow!("Argon2id test data initialization failed: {error}")
+        })?)
+        .build()
+        .map_err(|error| anyhow::anyhow!("Argon2id parameter initialization failed: {error}"))?;
+    let argon = argon2::Argon2::new_with_secret(
+        &[3u8; 8],
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon_params,
+    )
+    .map_err(|error| anyhow::anyhow!("Argon2id initialization failed: {error}"))?;
+    let mut argon_output = [0u8; 32];
+    argon
+        .hash_password_into(&[1u8; 32], &[2u8; 16], &mut argon_output)
+        .map_err(|error| anyhow::anyhow!("Argon2id derivation failed: {error}"))?;
+    anyhow::ensure!(
+        argon_output.as_slice()
+            == hex::decode("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")?,
+        "Argon2id known-answer test failed"
+    );
+
+    let ed25519_seed =
+        hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")?;
+    let ed25519_public =
+        hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")?;
+    let ed25519_signature = hex::decode(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+         5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+            .replace(' ', ""),
+    )?;
+    let pair = Ed25519KeyPair::from_seed_unchecked(&ed25519_seed)
+        .map_err(|_| anyhow::anyhow!("Ed25519 key initialization failed"))?;
+    anyhow::ensure!(
+        pair.public_key().as_ref() == ed25519_public.as_slice()
+            && pair.sign(b"").as_ref() == ed25519_signature.as_slice(),
+        "Ed25519 known-answer test failed"
+    );
+    UnparsedPublicKey::new(&ED25519, &ed25519_public)
+        .verify(b"", &ed25519_signature)
+        .map_err(|_| anyhow::anyhow!("Ed25519 signature verification failed"))?;
+
+    noise_xx_known_answer_test()?;
+    Ok(())
+}
+
+fn noise_xx_known_answer_test() -> anyhow::Result<()> {
+    let params: snow::params::NoiseParams = "Noise_XX_25519_ChaChaPoly_SHA256".parse()?;
+    let prologue = hex::decode("4a6f686e2047616c74")?;
+    let mut initiator = snow::Builder::new(params.clone())
+        .local_private_key(&hex::decode(
+            "e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1",
+        )?)?
+        .fixed_ephemeral_key_for_testing_only(&hex::decode(
+            "893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a",
+        )?)
+        .prologue(&prologue)?
+        .build_initiator()?;
+    let mut responder = snow::Builder::new(params)
+        .local_private_key(&hex::decode(
+            "4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893",
+        )?)?
+        .fixed_ephemeral_key_for_testing_only(&hex::decode(
+            "bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b",
+        )?)
+        .prologue(&prologue)?
+        .build_responder()?;
+
+    noise_xx_message(
+        &mut initiator,
+        &mut responder,
+        b"Ludwig von Mises",
+        "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79444c756477696720766f6e204d69736573",
+    )?;
+    noise_xx_message(
+        &mut responder,
+        &mut initiator,
+        b"Murray Rothbard",
+        "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f14480884381cbad1f276e038c48378ffce2b65285e08d6b68aaa3629a5a8639392490e5b9bd5269c2f1e4f488ed8831161f19b7815528f8982ffe09be9b5c412f8a0db50f8814c7194e83f23dbd8d162c9326ad",
+    )?;
+    noise_xx_message(
+        &mut initiator,
+        &mut responder,
+        b"F. A. Hayek",
+        "c7195ffacac1307ff99046f219750fc47693e23c3cb08b89c2af808b444850a80ae475b9df0f169ae80a89be0865b57f58c9fea0d4ec82a286427402f113e4b6ae769a1d95941d49b25030",
+    )?;
+    let expected_hash =
+        hex::decode("c8e5f64e846193be2a834104c2a009868d6c9f3bd3c186299888b488b2f1f58e")?;
+    anyhow::ensure!(
+        initiator.get_handshake_hash() == expected_hash
+            && responder.get_handshake_hash() == expected_hash,
+        "Noise XX known-answer test failed"
+    );
+    Ok(())
+}
+
+fn noise_xx_message(
+    sender: &mut snow::HandshakeState,
+    receiver: &mut snow::HandshakeState,
+    payload: &[u8],
+    expected_ciphertext: &str,
+) -> anyhow::Result<()> {
+    let mut ciphertext = vec![0u8; payload.len() + 256];
+    let ciphertext_len = sender.write_message(payload, &mut ciphertext)?;
+    anyhow::ensure!(
+        hex::encode(&ciphertext[..ciphertext_len]) == expected_ciphertext,
+        "Noise XX message known-answer test failed"
+    );
+    let mut plaintext = vec![0u8; payload.len() + 256];
+    let plaintext_len = receiver.read_message(&ciphertext[..ciphertext_len], &mut plaintext)?;
+    anyhow::ensure!(
+        &plaintext[..plaintext_len] == payload,
+        "Noise XX message verification failed"
+    );
+    Ok(())
+}
+
 fn memory() -> Status {
     let mut dep = [0u32; 2];
     let mut aslr = 0u32;
@@ -352,13 +544,24 @@ impl Studio {
                             })
                             .await
                     }
-                    _ => {
+                    7 => {
                         cx.background_executor()
                             .spawn(async {
                                 match crate::feedback::transport::binary_check() {
                                     Some(true) => Status::Ok,
                                     Some(false) => Status::Failed,
                                     None => Status::Unknown,
+                                }
+                            })
+                            .await
+                    }
+                    _ => {
+                        cx.background_executor()
+                            .spawn(async {
+                                if crypto_self_test().is_ok() {
+                                    Status::Ok
+                                } else {
+                                    Status::Failed
                                 }
                             })
                             .await
@@ -405,8 +608,13 @@ impl Studio {
             (tr("סריקה בתהליך", "Scanning"), BLUE)
         } else if checks.len() != COUNT {
             (tr("טרם בוצעה סריקה", "Not scanned yet"), MUTED)
+        } else if fix != Some(false)
+            && checks.first() == Some(&Status::Review)
+            && checks.iter().skip(1).all(|c| *c == Status::Ok)
+        {
+            (crate::locale::message("security.local_unsigned"), AMBER)
         } else if fix != Some(false) && checks.iter().all(|c| *c == Status::Ok) {
-            (tr("מוגן", "Protected"), GREEN)
+            (crate::locale::message("security.verified_signed"), GREEN)
         } else if checks.contains(&Status::Failed) {
             (tr("נמצאה בעיית תקינות", "Integrity check failed"), RED)
         } else {
@@ -422,10 +630,7 @@ impl Studio {
         for (i, (name, detail)) in [
             (
                 tr("תקינות היישום", "Application integrity"),
-                tr(
-                    "השוואת SHA-256 של קובץ ההרצה לערך המקומי שנוצר בבנייה",
-                    "Compare the executable to the local build SHA-256",
-                ),
+                crate::locale::message("security.integrity_detail"),
             ),
             (
                 tr("הצפנת הפרופיל", "Profile encryption"),
@@ -476,6 +681,10 @@ impl Studio {
                     "Scan the executable for the configured URL only",
                 ),
             ),
+            (
+                crate::locale::message("security.crypto_kat"),
+                crate::locale::message("security.crypto_kat_detail"),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -483,6 +692,9 @@ impl Studio {
             let (status, c) = match checks.get(i) {
                 Some(Status::Ok) => (tr("תקין", "Passed"), GREEN),
                 Some(Status::Failed) => (tr("נכשל", "Failed"), RED),
+                Some(Status::Review) if i == 0 => {
+                    (crate::locale::message("security.local_unsigned"), AMBER)
+                }
                 Some(Status::Review) => (tr("נדרשת בדיקה", "Review"), AMBER),
                 Some(Status::Unknown) => (tr("לא ניתן לאמת", "Unavailable"), AMBER),
                 None if running && checks.len() == i => (tr("בודק…", "Checking…"), BLUE),
@@ -511,6 +723,9 @@ impl Studio {
                     continue;
                 }
                 let advice = match i {
+                    0 if *result == Status::Review => {
+                        crate::locale::message("security.unsigned_advice")
+                    }
                     0 => tr(
                         "סגרו את היישום. אמתו את חבילת ההפצה והתקינו ממנה מחדש את היישום וקובץ האימות.",
                         "Exit the app. Verify the release package and reinstall the app with its checksum.",
@@ -685,10 +900,7 @@ impl Studio {
             })
             .child(list.flex_shrink_0())
             .child(align().child(label(
-                tr(
-                    "בדיקה מקומית בלבד. חתימת המפיץ ותוכן הזיכרון אינם נבדקים.",
-                    "Local checks only. Publisher signature and heap contents are outside scope.",
-                ),
+                crate::locale::message("security.scan_scope"),
                 12.,
                 MUTED,
             )))
@@ -697,19 +909,90 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn unsigned_binary(path: &Path) -> Status {
+        binary_with_verification(
+            path,
+            None,
+            integrity::verify(path),
+            integrity::AuthenticodeStatus::Unsigned,
+        )
+    }
     #[core::prelude::v1::test]
     fn digest_detects_changes() -> std::io::Result<()> {
         let d = tempfile::tempdir()?;
         let p = d.path().join("studio.exe");
         std::fs::write(&p, b"original")?;
-        assert_eq!(binary(&p, None), Status::Unknown);
+        assert_eq!(unsigned_binary(&p), Status::Unknown);
         std::fs::write(
             d.path().join("studio.exe.sha256"),
             hex::encode(Sha256::digest(b"original")),
         )?;
-        assert_eq!(binary(&p, None), Status::Ok);
+        assert_eq!(unsigned_binary(&p), Status::Review);
         std::fs::write(&p, b"changed")?;
-        assert_eq!(binary(&p, None), Status::Failed);
+        assert_eq!(unsigned_binary(&p), Status::Failed);
+        Ok(())
+    }
+    #[core::prelude::v1::test]
+    fn signed_manifest_integrity_is_not_replaced_by_a_new_checksum() -> anyhow::Result<()> {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("studio.exe");
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9u8; 32])
+            .map_err(|_| anyhow::anyhow!("test key"))?;
+        std::fs::write(&executable, b"signed executable")?;
+        let digest = Sha256::digest(b"signed executable");
+        let manifest = format!(
+            r#"{{"format":"ra-studio-integrity-v1","version":"{}","sha256":"{}"}}"#,
+            env!("CARGO_PKG_VERSION"),
+            hex::encode(digest)
+        );
+        let signature = pair.sign(manifest.as_bytes());
+        std::fs::write(dir.path().join("manifest.json"), manifest)?;
+        std::fs::write(
+            dir.path().join("manifest.sig"),
+            hex::encode(signature.as_ref()),
+        )?;
+        std::fs::write(dir.path().join("studio.exe.sha256"), hex::encode(digest))?;
+
+        let verification =
+            integrity::verify_with_public_key(&executable, pair.public_key().as_ref()).map(Some);
+        assert_eq!(
+            binary_with_verification(
+                &executable,
+                None,
+                verification,
+                integrity::AuthenticodeStatus::Unsigned
+            ),
+            Status::Review
+        );
+
+        std::fs::write(&executable, b"replacement")?;
+        std::fs::write(
+            dir.path().join("studio.exe.sha256"),
+            hex::encode(Sha256::digest(b"replacement")),
+        )?;
+        let verification =
+            integrity::verify_with_public_key(&executable, pair.public_key().as_ref()).map(Some);
+        assert_eq!(
+            binary_with_verification(
+                &executable,
+                None,
+                verification,
+                integrity::AuthenticodeStatus::Unsigned
+            ),
+            Status::Failed
+        );
+        Ok(())
+    }
+    #[core::prelude::v1::test]
+    fn cryptographic_known_answer_tests_complete_within_budget() -> anyhow::Result<()> {
+        let started = Instant::now();
+        crypto_self_test()?;
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "cryptographic known-answer tests exceeded the 50 ms budget"
+        );
         Ok(())
     }
     #[core::prelude::v1::test]

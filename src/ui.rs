@@ -271,3 +271,14 @@ pub fn ease_out(x: f32) -> f32 {
 pub fn frost() -> Hsla {
     hsla(0.58203125, 0.375, 0.0625, 0.60)
 }
+
+pub trait KeyboardControl {
+    fn keyboard_control(self) -> Self;
+}
+impl KeyboardControl for Stateful<Div> {
+    fn keyboard_control(self) -> Self {
+        self.focusable()
+            .tab_stop(true)
+            .focus_visible(|style| style.border_2().border_color(rgb(0x58a6ff)))
+    }
+}

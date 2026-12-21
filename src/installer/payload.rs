@@ -1,4 +1,4 @@
-use super::uninstall::{self, FILES, REGISTRY};
+use super::uninstall::{self, FILES, OPTIONAL_FILES, REGISTRY};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
@@ -89,6 +89,24 @@ fn normal(path: &Path) -> bool {
         )
     })
 }
+fn source_files(source: &Path) -> Result<Vec<&'static str>> {
+    let has_manifest = source.join(OPTIONAL_FILES[0]).is_file();
+    let has_signature = source.join(OPTIONAL_FILES[1]).is_file();
+    ensure!(
+        has_manifest == has_signature,
+        "Integrity manifest files are incomplete"
+    );
+    let verified = crate::integrity::verify(&source.join(APP))?;
+    ensure!(
+        verified.is_some() == has_manifest,
+        "Payload does not match its embedded integrity key"
+    );
+    let mut files = FILES.to_vec();
+    if has_manifest {
+        files.extend_from_slice(OPTIONAL_FILES);
+    }
+    Ok(files)
+}
 pub fn install(options: &Options, progress: impl FnMut(u8)) -> Result<PathBuf> {
     install_from(
         options,
@@ -177,12 +195,13 @@ fn install_with(
         normal(source) && source != dest,
         "Choose a separate destination"
     );
-    let total = FILES.iter().try_fold(0u64, |bytes, name| {
+    let files = source_files(source)?;
+    let total = files.iter().try_fold(0u64, |bytes, name| {
         fs::metadata(source.join(name)).map(|m| bytes.saturating_add(m.len()))
     })?;
     ensure!((1..CAPACITY).contains(&total), "Invalid payload size");
     let mut done = 0u64;
-    for name in FILES {
+    for name in &files {
         use std::io::{Read, Write};
         let path = source.join(name);
         ensure!(normal(&path), "Invalid payload entry");
@@ -224,9 +243,11 @@ fn install_with(
                 || (dest.join(APP).is_file()
                     && entries.iter().all(|e| {
                         e.file_type().is_ok_and(|ty| ty.is_file())
-                            && e.file_name()
-                                .to_str()
-                                .is_some_and(|n| FILES.contains(&n) || n == "Uninstall.exe")
+                            && e.file_name().to_str().is_some_and(|n| {
+                                FILES.contains(&n)
+                                    || OPTIONAL_FILES.contains(&n)
+                                    || n == "Uninstall.exe"
+                            })
                     })),
             "The destination contains files outside Velocity"
         );
@@ -339,8 +360,9 @@ pub fn pack(input: &Path, output: &Path) -> Result<()> {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Zstd)
         .compression_level(Some(22));
-    for name in FILES {
-        zip.start_file(*name, options)?;
+    let files = source_files(input)?;
+    for name in files {
+        zip.start_file(name, options)?;
         std::io::copy(&mut File::open(input.join(name))?, &mut zip)?;
     }
     zip.finish()?.sync_all()?;

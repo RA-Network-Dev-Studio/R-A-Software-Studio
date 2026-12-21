@@ -1,11 +1,24 @@
 param(
     [string]$Compiler,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$UseLocalManifestKey,
+    [switch]$RequireManifestSignature
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$originalRequirement = $env:RA_REQUIRE_MANIFEST_SIGNATURE
+$originalSigningKey = $env:RA_MANIFEST_SIGNING_KEY_HEX
+$signingKey = $originalSigningKey
+$env:RA_MANIFEST_SIGNING_KEY_HEX = $null
 Push-Location -LiteralPath $root
 try {
+    if ($RequireManifestSignature -or $UseLocalManifestKey -or $signingKey) {
+        $env:RA_REQUIRE_MANIFEST_SIGNATURE = '1'
+    }
+    if ($env:RA_REQUIRE_MANIFEST_SIGNATURE -eq '1' -and
+        !$UseLocalManifestKey -and [string]::IsNullOrWhiteSpace($signingKey)) {
+        throw 'Signed packaging requires RA_MANIFEST_SIGNING_KEY_HEX or -UseLocalManifestKey.'
+    }
     $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
     if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid Cargo version' }
     if (!$Compiler) {
@@ -46,6 +59,35 @@ try {
     Set-StudioSignature 'target/release/ra-studio.exe'
     $digest=(Get-FileHash -LiteralPath target/release/ra-studio.exe -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath target/release/ra-studio.exe.sha256 -Value $digest -Encoding Ascii
+    if ($UseLocalManifestKey -and !$signingKey) {
+        . (Join-Path $root 'scripts/manifest-key.ps1')
+        $seed = Read-LocalManifestSigningSeed
+        try {
+            $signingKey = [Convert]::ToHexString($seed).ToLowerInvariant()
+        } finally {
+            [Array]::Clear($seed, 0, $seed.Length)
+        }
+    }
+    if ($signingKey) {
+        try {
+            $env:RA_MANIFEST_SIGNING_KEY_HEX = $signingKey
+            $signer = Start-Process -WindowStyle Hidden -FilePath 'target/release/ra-studio.exe' `
+                -WorkingDirectory $root -ArgumentList '--sign-manifest', 'target/release/ra-studio.exe' -Wait -PassThru
+            if ($signer.ExitCode -ne 0) { throw 'Ed25519 integrity manifest signing or verification failed' }
+        } finally {
+            $env:RA_MANIFEST_SIGNING_KEY_HEX = $null
+        }
+    } elseif ($env:RA_REQUIRE_MANIFEST_SIGNATURE -eq '1') {
+        throw 'A release requires RA_MANIFEST_SIGNING_KEY_HEX'
+    } else {
+        foreach ($path in 'target/release/manifest.json', 'target/release/manifest.sig') {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
+    }
+    $hasManifest = Test-Path -LiteralPath 'target/release/manifest.json'
+    $hasSignature = Test-Path -LiteralPath 'target/release/manifest.sig'
+    if ($hasManifest -ne $hasSignature) { throw 'Integrity manifest files are incomplete' }
+    if ($env:RA_REQUIRE_MANIFEST_SIGNATURE -eq '1' -and !$hasManifest) { throw 'Signed integrity manifest is missing' }
     $crt = Get-ChildItem -Path 'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT','C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
     if (!$crt) { throw 'Install the x64 VC143 redistributable files from Visual Studio.' }
     New-Item -ItemType Directory -Path target/runtime -Force | Out-Null
@@ -53,6 +95,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $crt.FullName $dll) -Destination target/runtime -Force
     }
     $options = @('/INPUTCHARSET','UTF8','/V2',"/DPACKAGE_VERSION=$version")
+    if ($hasManifest) { $options += '/DHAS_MANIFEST' }
     if ($VerifyOnly) { $options += '/DVERIFY' }
     & $Compiler @options 'installer/studio.nsi'
     if ($LASTEXITCODE) { throw "NSIS" }
@@ -63,6 +106,9 @@ try {
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         Copy-Item -LiteralPath 'target/release/ra-studio.exe' -Destination (Join-Path $folder 'RA-Studio.exe')
         Copy-Item -LiteralPath 'target/release/ra-studio.exe.sha256' -Destination (Join-Path $folder 'RA-Studio.exe.sha256')
+        if ($hasManifest) {
+            Copy-Item -LiteralPath 'target/release/manifest.json','target/release/manifest.sig' -Destination $folder
+        }
         Copy-Item -LiteralPath 'target/runtime/vcruntime140.dll','target/runtime/vcruntime140_1.dll','assets/Heebo-LICENSE.txt','assets/Media-LICENSE.txt','assets/Lucide-LICENSE.txt','assets/LICENSE.txt' -Destination $folder
         Compress-Archive -LiteralPath $folder -DestinationPath "target/RA-Studio-Velocity-$version-Portable.zip" -Force
         $installer = "target/RA-Studio-Velocity-$version-Installer.exe"
@@ -103,5 +149,7 @@ try {
         $manifest
     }
 } finally {
+    $env:RA_REQUIRE_MANIFEST_SIGNATURE = $originalRequirement
+    $env:RA_MANIFEST_SIGNING_KEY_HEX = $originalSigningKey
     Pop-Location
 }

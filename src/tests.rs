@@ -308,3 +308,95 @@ fn workspace_immediate_park_and_resume_drains_latest_snapshot() -> Result<()> {
     assert_eq!(store.get(THEME, ""), "light");
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn dll_search_policy_excludes_rogue_current_directory() -> Result<()> {
+    use std::{os::windows::ffi::OsStrExt, process::Command};
+    use windows_sys::Win32::{
+        Foundation::FreeLibrary,
+        System::LibraryLoader::{LoadLibraryW, SetDllDirectoryW},
+    };
+
+    if std::env::var_os("RA_DLL_POLICY_TEST_CHILD").is_some() {
+        let current_dir: Vec<u16> = std::env::current_dir()?
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let name: Vec<u16> = "rogue_fixture.dll"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            assert_ne!(SetDllDirectoryW(current_dir.as_ptr()), 0);
+            let module = LoadLibraryW(name.as_ptr());
+            assert!(
+                !module.is_null(),
+                "fixture did not load from working directory"
+            );
+            FreeLibrary(module);
+            crate::initialize_windows_dll_policy().map_err(|error| {
+                anyhow::anyhow!("process DLL policy failed with Windows error {error}")
+            })?;
+            assert!(
+                LoadLibraryW(name.as_ptr()).is_null(),
+                "rogue DLL resolved from working directory after hardening"
+            );
+        }
+        return Ok(());
+    }
+
+    let working_dir = tempfile::tempdir()?;
+    let system_dll = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("WINDIR is unavailable"))?
+        .join("System32")
+        .join("winmm.dll");
+    std::fs::copy(system_dll, working_dir.path().join("rogue_fixture.dll"))?;
+    let output = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "tests::dll_search_policy_excludes_rogue_current_directory",
+        ])
+        .env("RA_DLL_POLICY_TEST_CHILD", "1")
+        .current_dir(working_dir.path())
+        .output()?;
+    assert!(
+        output.status.success(),
+        "child test failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn single_instance_mutex_rejects_duplicate_and_releases_cleanly() -> Result<()> {
+    let name = format!("Local\\RAStudioVelocity-test-{}", uuid::Uuid::new_v4());
+    let first = crate::acquire_instance_mutex(&name)
+        .map_err(|error| anyhow::anyhow!("CreateMutexW failed with Windows error {error}"))?;
+    assert!(first.is_some());
+    let second = crate::acquire_instance_mutex(&name)
+        .map_err(|error| anyhow::anyhow!("CreateMutexW failed with Windows error {error}"))?;
+    assert!(second.is_none());
+    drop(first);
+    assert!(
+        crate::acquire_instance_mutex(&name)
+            .map_err(|error| anyhow::anyhow!("CreateMutexW failed with Windows error {error}"))?
+            .is_some()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn panic_crash_report_contains_no_panic_payload() -> Result<()> {
+    let app_data = tempfile::tempdir()?;
+    let path = crate::write_sanitized_crash_report_at(app_data.path())?;
+    let report = std::fs::read_to_string(path)?;
+    assert!(report.contains("Panic payload and stack trace omitted"));
+    assert!(!report.contains("fixture-password"));
+    assert!(!report.contains("fixture-secret-token"));
+    Ok(())
+}

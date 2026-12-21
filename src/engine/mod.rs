@@ -10,7 +10,7 @@ use files::{Disk, Queue, Watch};
 use protocol::*;
 use serde_json::{Value as V, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -25,8 +25,90 @@ fn ms(n: u64) -> Duration {
 fn error(e: impl ToString) -> V {
     json!({"type":"ENGINE_ERROR","timestamp":now(),"message":e.to_string()})
 }
+fn join_failure(task: &str, failure: tokio::task::JoinError) -> anyhow::Error {
+    if failure.is_panic() {
+        anyhow::anyhow!("{task} task panicked")
+    } else {
+        anyhow::anyhow!("{task} task was cancelled")
+    }
+}
 type Tx = mpsc::Sender<Event>;
-type Client = mpsc::Sender<Arc<V>>;
+#[derive(Clone, Copy, Debug, Default)]
+struct FilePolicy {
+    generation: u64,
+    paused: bool,
+}
+impl FilePolicy {
+    fn allows(self, generation: u64) -> bool {
+        !self.paused && self.generation == generation
+    }
+}
+#[derive(Debug)]
+struct QueuedFile {
+    generation: u64,
+    message: Arc<V>,
+}
+#[derive(Debug)]
+struct Client {
+    control: mpsc::Sender<Arc<V>>,
+    files: mpsc::Sender<QueuedFile>,
+    file_policy: tokio::sync::watch::Sender<FilePolicy>,
+}
+struct ClientOutput {
+    control: mpsc::Receiver<Arc<V>>,
+    files: mpsc::Receiver<QueuedFile>,
+    file_policy: tokio::sync::watch::Receiver<FilePolicy>,
+}
+impl Client {
+    fn channel(capacity: usize) -> (Self, ClientOutput) {
+        let (control, control_rx) = mpsc::channel(capacity);
+        let (files, files_rx) = mpsc::channel(capacity);
+        let (file_policy, policy_rx) = tokio::sync::watch::channel(FilePolicy::default());
+        (
+            Self {
+                control,
+                files,
+                file_policy,
+            },
+            ClientOutput {
+                control: control_rx,
+                files: files_rx,
+                file_policy: policy_rx,
+            },
+        )
+    }
+    fn pause_files(&self, paused: bool) {
+        self.file_policy.send_if_modified(|policy| {
+            if policy.paused == paused {
+                return false;
+            }
+            policy.generation = policy.generation.wrapping_add(1);
+            policy.paused = paused;
+            true
+        });
+    }
+    fn try_send(&self, message: Arc<V>) -> bool {
+        if text(&message, "type") == "FILE_SYNC_EVENT" {
+            let policy = *self.file_policy.borrow();
+            !policy.paused
+                && self
+                    .files
+                    .try_send(QueuedFile {
+                        generation: policy.generation,
+                        message,
+                    })
+                    .is_ok()
+        } else {
+            self.control.try_send(message).is_ok()
+        }
+    }
+    fn is_closed(&self) -> bool {
+        self.control.is_closed()
+    }
+}
+const MAX_PAIRING_QUEUE: usize = 16;
+const PAIRING_BACKOFF_MS: u64 = 1000;
+const MAX_PAIRING_BACKOFF_MS: u64 = 60000;
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum Role {
     Core,
@@ -53,6 +135,7 @@ pub struct Engine {
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
     tx: Tx,
     worker: Option<std::thread::JoinHandle<()>>,
+    identity: Option<Arc<channel::Identity>>,
 }
 impl Engine {
     pub fn stopped() -> Self {
@@ -61,6 +144,7 @@ impl Engine {
             cancel: None,
             tx: mpsc::channel(1).0,
             worker: None,
+            identity: None,
         }
     }
     pub fn start(
@@ -71,7 +155,9 @@ impl Engine {
         let (ui, events) = async_channel::bounded(256);
         let (cancel, stop) = tokio::sync::oneshot::channel();
         let bus = tx.clone();
+        let worker_identity = identity.clone();
         let errors = ui.clone();
+        let thread_errors = ui.clone();
         let result = std::thread::Builder::new()
             .name("studio-engine".into())
             .spawn(move || {
@@ -81,7 +167,14 @@ impl Engine {
                     .build()
                 {
                     Ok(rt) => {
-                        rt.block_on(async move{tokio::select!{biased;_=stop=>{},_=run(bus,rx,ui,interval,identity)=>{}}});
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            rt.block_on(run(bus, rx, ui, interval, worker_identity, stop))
+                        }));
+                        if result.is_err() {
+                            let _ = thread_errors.try_send(error(
+                                "The engine worker stopped unexpectedly; connection state was reset.",
+                            ));
+                        }
                         rt.shutdown_timeout(ms(1800))
                     }
                     Err(e) => {
@@ -102,9 +195,15 @@ impl Engine {
                 cancel: Some(cancel),
                 tx,
                 worker,
+                identity: Some(identity),
             },
             events,
         )
+    }
+    pub fn set_recovery_key(&self, key: Option<crate::recovery::RecoveryKey>) {
+        if let Some(identity) = &self.identity {
+            identity.set_recovery_key(key);
+        }
     }
     pub fn runtime(&self) -> tokio::sync::oneshot::Receiver<tokio::runtime::Handle> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -146,7 +245,11 @@ impl Monitor {
         self.scanning = true;
         let tx = tx.clone();
         tokio::spawn(async move {
-            let result = network::scan(core).await;
+            let task = tokio::spawn(network::scan(core));
+            let result = match task.await {
+                Ok(result) => result,
+                Err(error) => Err(join_failure("Tailnet scan", error)),
+            };
             let _ = tx.send(Event::Scan(core, result)).await;
         });
     }
@@ -189,10 +292,16 @@ struct Retry {
     failures: usize,
     next: Option<Instant>,
 }
+struct PairingBackoff {
+    failures: u32,
+    retry_at: Instant,
+}
 struct Hub {
     voice_watch: bool,
     voice_jobs: HashMap<String, tokio::task::JoinHandle<()>>,
-    pairing: Option<(Uuid, tokio::sync::oneshot::Sender<bool>)>,
+    pairing: Option<(Uuid, String, tokio::sync::oneshot::Sender<bool>)>,
+    pairing_queue: VecDeque<(V, tokio::sync::oneshot::Sender<bool>)>,
+    pairing_backoff: HashMap<String, PairingBackoff>,
     identity: Option<Arc<channel::Identity>>,
     retry: Option<Retry>,
     tx: Tx,
@@ -201,6 +310,7 @@ struct Hub {
     port: u16,
     started: Instant,
     peer: Option<(Uuid, V)>,
+    replay_pending: VecDeque<String>,
     attempt: Option<Uuid>,
     disk: Disk,
     main: Monitor,
@@ -249,6 +359,90 @@ impl Hub {
     fn status(&self, status: &str, reason: &str) {
         self.publish(json!({"type":"PEER_STATUS","timestamp":now(),"status":status,"peer":self.peer.as_ref().map(|p|&p.1),"reason":reason}))
     }
+    fn pairing_throttled(&self, node: &str) -> bool {
+        self.pairing_backoff
+            .get(node)
+            .is_some_and(|backoff| Instant::now() < backoff.retry_at)
+    }
+    fn record_pairing_failure(&mut self, node: &str) {
+        if node.is_empty() {
+            return;
+        }
+        let backoff = self
+            .pairing_backoff
+            .entry(node.to_owned())
+            .or_insert(PairingBackoff {
+                failures: 0,
+                retry_at: Instant::now(),
+            });
+        let multiplier = 1u64 << backoff.failures.min(6);
+        let delay = PAIRING_BACKOFF_MS
+            .saturating_mul(multiplier)
+            .min(MAX_PAIRING_BACKOFF_MS);
+        backoff.failures = backoff.failures.saturating_add(1);
+        backoff.retry_at = Instant::now() + ms(delay);
+    }
+    fn show_pairing(&mut self, mut info: V, decision: tokio::sync::oneshot::Sender<bool>) {
+        let id = Uuid::new_v4();
+        let node = text(&info, "node").to_owned();
+        info["request"] = json!(id);
+        if self.ui.try_send(info).is_ok() {
+            self.pairing = Some((id, node, decision));
+        } else {
+            let _ = decision.send(false);
+            self.record_pairing_failure(&node);
+        }
+    }
+    fn advance_pairing(&mut self) {
+        while self.pairing.is_none() {
+            let Some((info, decision)) = self.pairing_queue.pop_front() else {
+                break;
+            };
+            let node = text(&info, "node").to_owned();
+            if decision.is_closed() {
+                self.record_pairing_failure(&node);
+                let _ = decision.send(false);
+                continue;
+            }
+            if self.pairing_throttled(&node) {
+                let _ = decision.send(false);
+                continue;
+            }
+            self.show_pairing(info, decision);
+        }
+    }
+    fn finish_pairing(&mut self, approved: bool) {
+        if let Some((_, node, decision)) = self.pairing.take() {
+            if approved {
+                self.pairing_backoff.remove(&node);
+            } else {
+                self.record_pairing_failure(&node);
+            }
+            let _ = decision.send(approved);
+        }
+        self.advance_pairing();
+    }
+    fn cancel_pairing(&mut self, node: &str) {
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|(_, paired_node, _)| paired_node == node)
+            && let Some((request, _, decision)) = self.pairing.take()
+        {
+            let _ = decision.send(false);
+            self.publish(json!({"type":"PAIR_REQUEST_CANCELLED","request":request}));
+        }
+        let mut queued = VecDeque::new();
+        while let Some((info, decision)) = self.pairing_queue.pop_front() {
+            if text(&info, "node") == node {
+                let _ = decision.send(false);
+            } else {
+                queued.push_back((info, decision));
+            }
+        }
+        self.pairing_queue = queued;
+        self.advance_pairing();
+    }
     fn connect(&mut self) {
         let Some(r) = self.retry.as_mut() else { return };
         r.next = None;
@@ -269,9 +463,22 @@ impl Hub {
         let identity = self.identity.clone();
         let port = self.port;
         tokio::spawn(async move {
-            if let Err(e) = network::dial(tx.clone(), ip, port, own, name, attempt, identity).await
-            {
-                let _ = tx.send(Event::Failed(attempt, e.to_string())).await;
+            let task = tokio::spawn(network::dial(
+                tx.clone(),
+                ip,
+                port,
+                own,
+                name,
+                attempt,
+                identity,
+            ));
+            let error = match task.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(join_failure("Peer connection", error).to_string()),
+            };
+            if let Some(error) = error {
+                let _ = tx.send(Event::Failed(attempt, error)).await;
             }
         });
     }
@@ -289,11 +496,24 @@ impl Hub {
     }
     fn detach(&mut self) {
         self.attempt = None;
+        self.replay_pending.clear();
         if let Some((id, _)) = self.peer.take() {
             self.clients.remove(&id);
         }
     }
     fn refresh_voice_watch(&mut self) {
+        let finished: Vec<_> = self
+            .voice_jobs
+            .iter()
+            .filter(|(_, job)| job.is_finished())
+            .map(|(ip, _)| ip.clone())
+            .collect();
+        for ip in finished {
+            self.voice_jobs.remove(&ip);
+            self.publish(error(format!(
+                "Voice-presence monitor for {ip} stopped unexpectedly."
+            )));
+        }
         let wanted: Vec<_> = self
             .identity
             .as_ref()
@@ -341,15 +561,35 @@ impl Hub {
         }
     }
     fn peer_send(&self, m: V) {
+        if self.disk.receive_only() && text(&m, "type") == "FILE_SYNC_EVENT" {
+            return;
+        }
         if let Some((id, _)) = &self.peer
             && let Some((_, tx)) = self.clients.get(id)
-            && tx.try_send(Arc::new(m)).is_err()
+            && !tx.try_send(Arc::new(m))
         {
             self.publish(error("תור השליחה מלא. התחבר מחדש כדי לחדש את הסנכרון"))
         }
     }
-    async fn resume(&mut self, ready: bool) -> Result<()> {
-        let Some((id, p)) = &self.peer else {
+    fn publish_conflict(&mut self, event: V) {
+        let mut peer_event = event.clone();
+        if let Some(fields) = peer_event.as_object_mut() {
+            fields.remove("conflictPath");
+            fields.insert("resolutionAvailable".into(), json!(false));
+        }
+        self.peer_send(peer_event);
+        self.publish(event);
+    }
+    fn update_file_policy(&self) {
+        if let Some((id, _)) = &self.peer
+            && let Some((_, client)) = self.clients.get(id)
+        {
+            client.pause_files(self.disk.root.is_none() || self.disk.receive_only());
+        }
+    }
+    fn resume(&mut self, ready: bool) -> Result<()> {
+        self.update_file_policy();
+        let Some((_, p)) = &self.peer else {
             return Ok(());
         };
         if self.disk.root.is_none() {
@@ -358,11 +598,45 @@ impl Hub {
         let peer = text(p, "id");
         if ready {
             block_in_place(|| self.disk.bind(peer))?;
-            self.peer_send(msg("SYNC_READY"))
+            self.peer_send(msg("SYNC_READY"));
         }
-        if let Some((_, tx)) = self.clients.get(id) {
-            for m in self.disk.replay(peer) {
-                tokio::time::timeout(ms(6000), tx.send(Arc::new(m.clone()))).await??;
+        self.replay_pending = self
+            .disk
+            .replay(peer)
+            .map(|message| text(message, "syncId").to_owned())
+            .collect();
+        self.pump_replay()
+    }
+    fn pump_replay(&mut self) -> Result<()> {
+        if self.disk.root.is_none() || self.disk.receive_only() {
+            return Ok(());
+        }
+        let Some((id, peer)) = &self.peer else {
+            return Ok(());
+        };
+        let Some((_, tx)) = self.clients.get(id) else {
+            return Ok(());
+        };
+        let peer = text(peer, "id");
+        while !self.replay_pending.is_empty() {
+            let Ok(permit) = tx.files.try_reserve() else {
+                break;
+            };
+            let Some(sync_id) = self.replay_pending.pop_front() else {
+                break;
+            };
+            let index = self
+                .disk
+                .replay(peer)
+                .position(|message| text(message, "syncId") == sync_id);
+            if let Some(index) = index
+                && let Some(message) = block_in_place(|| self.disk.replay_event(peer, index))?
+            {
+                let generation = tx.file_policy.borrow().generation;
+                permit.send(QueuedFile {
+                    generation,
+                    message: Arc::new(message),
+                });
             }
         }
         Ok(())
@@ -431,7 +705,20 @@ impl Hub {
         self.initial = true;
         let mut out = msg("PEER_LIST_RESPONSE");
         match result {
-            Ok(v) => {
+            Ok(mut v) => {
+                if let (Some(keys), Some(peers)) = (&self.identity, v["peers"].as_array_mut()) {
+                    for peer in peers {
+                        if let Some((fingerprint, pinned_at)) = keys.pin_info(text(peer, "id")) {
+                            peer["pinned"] = json!(true);
+                            peer["fingerprint"] = json!(fingerprint);
+                            peer["pinnedAt"] = json!(pinned_at);
+                        } else {
+                            peer["pinned"] = json!(false);
+                            peer["fingerprint"] = V::Null;
+                            peer["pinnedAt"] = V::Null;
+                        }
+                    }
+                }
                 if self.main.scan.is_object() {
                     for p in v["peers"].as_array().into_iter().flatten() {
                         if self.known(text(p, "tailscaleIp")).is_none()
@@ -523,10 +810,9 @@ impl Hub {
             if self
                 .pairing
                 .as_ref()
-                .is_some_and(|(id, _)| Some(*id) == requested)
-                && let Some((_, decision)) = self.pairing.take()
+                .is_some_and(|(id, _, _)| Some(*id) == requested)
             {
-                let _ = decision.send(v["approve"] == true);
+                self.finish_pairing(v["approve"] == true);
             }
             return Ok(());
         }
@@ -569,24 +855,83 @@ impl Hub {
                 }
                 self.relay(v, Some(id))
             }
-            "SYNC_CONFLICT_EVENT" if role == Role::Peer => self.publish(v),
-            "SYNC_READY" if role == Role::Peer => self.resume(false).await?,
+            "SYNC_CONFLICT_EVENT" if role == Role::Peer => {
+                let mut event = v;
+                if let Some(fields) = event.as_object_mut() {
+                    fields.remove("conflictPath");
+                    fields.insert("resolutionAvailable".into(), json!(false));
+                }
+                self.publish(event);
+            }
+            "SYNC_READY" if role == Role::Peer => self.resume(false)?,
             "SYNC_ACK" if role == Role::Peer => {
                 if let Some((_, peer)) = &self.peer {
-                    block_in_place(|| self.disk.ack(text(peer, "id"), text(&v, "syncId")))?
+                    block_in_place(|| {
+                        self.disk.ack_with_hash(
+                            text(peer, "id"),
+                            text(&v, "syncId"),
+                            v["hash"].as_str(),
+                        )
+                    })?
                 }
             }
             "FILE_SYNC_EVENT" if role == Role::Peer => {
-                if let Some(conflict) = block_in_place(|| self.disk.apply(&v))? {
-                    self.peer_send(conflict.clone());
-                    self.publish(conflict)
-                } else {
-                    if !text(&v, "syncId").is_empty() {
-                        self.peer_send(
-                            json!({"type":"SYNC_ACK","syncId":v["syncId"],"timestamp":now()}),
-                        )
+                let Some((_, peer)) = self.peer.as_ref().filter(|(active, _)| *active == id) else {
+                    return Ok(());
+                };
+                match block_in_place(|| self.disk.apply(text(peer, "id"), &v)) {
+                    Ok(Some(event)) if event["type"] == "SYNC_CONFLICT_EVENT" => {
+                        self.publish_conflict(event)
                     }
-                    self.activity(v, "inbound");
+                    Ok(Some(event)) if event["type"] == "PENDING_FILE_APPROVAL" => {
+                        if !text(&v, "syncId").is_empty() {
+                            self.peer_send(
+                                json!({"type":"SYNC_ACK","syncId":v["syncId"],"timestamp":now()}),
+                            )
+                        }
+                        self.publish(event)
+                    }
+                    Ok(Some(event)) => self.publish(error(format!(
+                        "Unexpected file synchronization result: {}",
+                        text(&event, "type")
+                    ))),
+                    Ok(None) => {
+                        if !text(&v, "syncId").is_empty() {
+                            self.peer_send(
+                                json!({"type":"SYNC_ACK","syncId":v["syncId"],"timestamp":now()}),
+                            )
+                        }
+                        self.activity(v, "inbound");
+                    }
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "FILE_CHUNK" if role == Role::Peer => {
+                let Some((_, peer)) = self.peer.as_ref().filter(|(active, _)| *active == id) else {
+                    return Ok(());
+                };
+                let peer = text(peer, "id");
+                if v["phase"] == "abort" {
+                    block_in_place(|| self.disk.abort_chunk(peer, text(&v, "transferId")))?;
+                    return Ok(());
+                }
+                let result = match block_in_place(|| self.disk.apply_chunk(peer, &v)) {
+                    Ok(result) => result,
+                    Err(failure) => {
+                        self.publish(error(failure));
+                        return Ok(());
+                    }
+                };
+                self.peer_send(result.acknowledgement);
+                self.publish(result.progress);
+                if let Some(conflict) = result.conflict {
+                    self.publish_conflict(conflict);
+                }
+                if let Some(approval) = result.approval {
+                    self.publish(approval);
+                }
+                if let Some(acknowledgement) = result.sync_acknowledgement {
+                    self.peer_send(acknowledgement);
                 }
             }
             _ if role != Role::Ui => {}
@@ -621,17 +966,180 @@ impl Hub {
             "WATCH_FOLDER" | "UNWATCH_FOLDER" => {
                 let path = (kind == "WATCH_FOLDER").then(|| PathBuf::from(text(&v, "folderPath")));
                 if let Err(e) = block_in_place(|| self.main.select(path, false)) {
+                    let cleanup = block_in_place(|| self.main.select(None, false));
+                    if let Err(cleanup_error) = cleanup {
+                        self.publish(error(format!(
+                            "watch setup failed: {e}; watcher reset failed: {cleanup_error}"
+                        )));
+                    }
+                    if let Err(reset_error) = block_in_place(|| self.disk.set(None)) {
+                        self.publish(error(format!(
+                            "watch setup failed: {e}; disk reset failed: {reset_error}"
+                        )));
+                    }
+                    self.update_file_policy();
                     self.publish(json!({"type":"WATCH_STATUS","active":false,"folderPath":null,"error":e.to_string(),"timestamp":now()}));
                     return Ok(());
                 }
-                self.disk
-                    .set(self.main.watch.as_ref().map(|w| w.root.clone()));
-                self.publish(json!({"type":"WATCH_STATUS","active":self.disk.root.is_some(),"folderPath":self.disk.root,"timestamp":now()}));
-                self.resume(true).await?;
+                if let Err(e) = block_in_place(|| {
+                    self.disk
+                        .set(self.main.watch.as_ref().map(|w| w.root.clone()))
+                }) {
+                    let cleanup = block_in_place(|| self.main.select(None, false));
+                    if let Err(cleanup_error) = cleanup {
+                        self.publish(error(format!(
+                            "watch state load failed: {e}; watcher reset failed: {cleanup_error}"
+                        )));
+                    }
+                    if let Err(reset_error) = block_in_place(|| self.disk.set(None)) {
+                        self.publish(error(format!(
+                            "watch state load failed: {e}; disk reset failed: {reset_error}"
+                        )));
+                    }
+                    self.update_file_policy();
+                    self.publish(json!({"type":"WATCH_STATUS","active":false,"folderPath":null,"error":e.to_string(),"timestamp":now()}));
+                    return Ok(());
+                }
+                self.publish(json!({"type":"WATCH_STATUS","active":self.disk.root.is_some(),"folderPath":self.disk.root,"receiveOnly":self.disk.receive_only(),"timestamp":now()}));
+                self.publish(json!({"type":"PENDING_FILE_APPROVAL_LIST","items":self.disk.pending_approvals(),"timestamp":now()}));
+                let skipped = self
+                    .main
+                    .watch
+                    .as_ref()
+                    .map(Watch::skipped_files)
+                    .transpose()?
+                    .unwrap_or_default();
+                self.publish(
+                    json!({"type":"SYNC_SKIPPED_FILES","items":skipped,"timestamp":now()}),
+                );
+                self.resume(true)?;
+            }
+            "SET_RECEIVE_ONLY" if role == Role::Ui => {
+                let enabled = v["enabled"] == true;
+                let changed = self.disk.receive_only() != enabled;
+                match block_in_place(|| self.disk.set_receive_only(enabled)) {
+                    Ok(()) => {
+                        self.update_file_policy();
+                        self.publish(json!({"type":"RECEIVE_ONLY_STATUS","enabled":enabled,"timestamp":now()}));
+                        if changed && !enabled {
+                            self.resume(false)?;
+                        }
+                    }
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "APPROVE_PENDING_FILE" if role == Role::Ui => {
+                let id = text(&v, "id");
+                match block_in_place(|| self.disk.approve_pending(id)) {
+                    Ok(()) => self.publish(
+                        json!({"type":"PENDING_FILE_APPROVAL_REMOVED","id":id,"timestamp":now()}),
+                    ),
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "REJECT_PENDING_FILE" if role == Role::Ui => {
+                let id = text(&v, "id");
+                match block_in_place(|| self.disk.reject_pending(id)) {
+                    Ok(()) => self.publish(
+                        json!({"type":"PENDING_FILE_APPROVAL_REMOVED","id":id,"timestamp":now()}),
+                    ),
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "RESOLVE_CONFLICT" if role == Role::Ui => {
+                let relative_path = text(&v, "relativePath").to_owned();
+                let conflict_path = text(&v, "conflictPath").to_owned();
+                let sync_id = text(&v, "syncId").to_owned();
+                let local_hash = text(&v, "localHash").to_owned();
+                let remote_hash = text(&v, "remoteHash").to_owned();
+                let resolution = text(&v, "resolution").to_owned();
+                let host = text(&self.main.scan["self"], "hostName").to_owned();
+                match block_in_place(|| {
+                    self.disk.resolve_conflict(
+                        &relative_path,
+                        &conflict_path,
+                        &local_hash,
+                        &remote_hash,
+                        &resolution,
+                        &host,
+                    )
+                }) {
+                    Ok(outbound) => {
+                        if !sync_id.is_empty() {
+                            self.peer_send(json!({
+                                "type":"SYNC_ACK",
+                                "syncId":sync_id,
+                                "hash":remote_hash,
+                                "timestamp":now()
+                            }));
+                        }
+                        if let Some(event) = outbound {
+                            self.peer_send(event);
+                        }
+                        self.publish(json!({
+                            "type":"SYNC_CONFLICT_RESOLVED",
+                            "syncId":sync_id,
+                            "relativePath":relative_path,
+                            "timestamp":now()
+                        }));
+                    }
+                    Err(failure) => self.publish(error(failure)),
+                }
+            }
+            "FORGET_DEVICE" if role == Role::Ui => {
+                let node = text(&v, "node").to_owned();
+                let Some(keys) = self.identity.clone() else {
+                    self.publish(error(crate::locale::message("device.identity_unavailable")));
+                    return Ok(());
+                };
+                match keys.forget(&node) {
+                    Ok(true) => {
+                        if self
+                            .retry
+                            .as_ref()
+                            .is_some_and(|retry| retry.peer_id == node)
+                        {
+                            self.retry = None;
+                            self.attempt = None;
+                        }
+                        self.pairing_backoff.remove(&node);
+                        self.cancel_pairing(&node);
+                        if self
+                            .peer
+                            .as_ref()
+                            .is_some_and(|(_, peer)| text(peer, "id") == node)
+                        {
+                            self.detach();
+                            self.status("disconnected", "");
+                        }
+                        if let Some(peers) = self.main.scan["peers"].as_array_mut() {
+                            for peer in peers.iter_mut().filter(|peer| text(peer, "id") == node) {
+                                peer["pinned"] = json!(false);
+                                peer["fingerprint"] = V::Null;
+                                peer["pinnedAt"] = V::Null;
+                            }
+                        }
+                        self.publish(
+                            json!({"type":"DEVICE_FORGOTTEN","node":node,"timestamp":now()}),
+                        );
+                    }
+                    Ok(false) => self.publish(error(crate::locale::message("device.not_pinned"))),
+                    Err(failure) => self.publish(error(failure)),
+                }
             }
             "SNAPSHOT_CREATE" => {
                 let root = self.disk.root.clone();
                 let key = self.identity.as_ref().and_then(|i| i.data_key.clone());
+                let recovery_key = self
+                    .identity
+                    .as_ref()
+                    .and_then(|identity| identity.recovery_key());
+                let retention_count =
+                    v["retentionCount"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+                let retention_bytes = v["retentionBytes"]
+                    .as_u64()
+                    .unwrap_or(1_073_741_824)
+                    .clamp(16 * 1024 * 1024, 100 * 1024 * 1024 * 1024);
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
@@ -639,6 +1147,9 @@ impl Hub {
                             &root
                                 .context("No repository folder is currently selected for sync.")?,
                             key,
+                            recovery_key,
+                            retention_count,
+                            retention_bytes,
                         )
                     })
                     .await
@@ -655,6 +1166,7 @@ impl Hub {
     fn activity(&self, mut v: V, direction: &str) {
         if let Some(obj) = v.as_object_mut() {
             obj.remove("contentBase64");
+            obj.remove("_sourceRoot");
             v["direction"] = json!(direction);
             self.publish(v)
         }
@@ -689,10 +1201,12 @@ impl Hub {
                     }
                     self.detach();
                     if let Some(keys) = &self.identity {
-                        let Some(fingerprint) = keys.fingerprint(text(&p, "id")) else {
+                        let Some((fingerprint, pinned_at)) = keys.pin_info(text(&p, "id")) else {
                             return Ok(());
                         };
                         p["fingerprint"] = json!(fingerprint);
+                        p["pinned"] = json!(true);
+                        p["pinnedAt"] = json!(pinned_at);
                     }
                     self.peer = Some((id, p));
                 }
@@ -703,7 +1217,7 @@ impl Hub {
                         self.peer_send(json!({"type":"VOICE_PRESENCE","joined":*keys.voice.borrow(),"timestamp":now()}));
                     }
                     self.refresh_voice_watch();
-                    self.resume(true).await?
+                    self.resume(true)?
                 } else if role == Role::Ui {
                     self.direct(id,json!({"type":"ENGINE_HELLO","timestamp":now(),"version":VERSION,"port":self.port,"self":self.main.scan["self"],"connectedPeer":self.peer.as_ref().map(|p|&p.1),"watchedFolder":self.disk.root,"pollIntervalMs":self.main.interval}))
                 }
@@ -721,8 +1235,24 @@ impl Hub {
             Event::Failed(id, e) => {
                 if self.attempt == Some(id) {
                     self.attempt = None;
-                    self.status("error", &e);
-                    self.schedule()
+                    let trust_changed = e.starts_with("peer trust changed during");
+                    let pairing_declined = e == "peer approval declined or expired";
+                    let reason = if e == "peer key changed" {
+                        self.retry = None;
+                        crate::locale::message("peer.key_changed")
+                    } else if trust_changed {
+                        self.retry = None;
+                        crate::locale::message("peer.trust_changed")
+                    } else if pairing_declined {
+                        self.retry = None;
+                        crate::locale::message("peer.pairing_declined")
+                    } else {
+                        &e
+                    };
+                    self.status("error", reason);
+                    if e != "peer key changed" && !trust_changed && !pairing_declined {
+                        self.schedule()
+                    }
                 }
             }
             Event::Health(reply) => {
@@ -753,15 +1283,31 @@ impl Hub {
                     self.diagnose()
                 }
             }
-            Event::Pair(mut info, decision) => {
-                if self.pairing.as_ref().is_none_or(|(_, tx)| tx.is_closed())
-                    && !decision.is_closed()
+            Event::Pair(info, decision) => {
+                let node = text(&info, "node").to_owned();
+                if decision.is_closed() {
+                    return Ok(());
+                }
+                if self.pairing_throttled(&node) {
+                    let _ = decision.send(false);
+                } else if self
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|(_, pending_node, _)| pending_node == &node)
+                    || self
+                        .pairing_queue
+                        .iter()
+                        .any(|(pending, _)| text(pending, "node") == node)
                 {
-                    let id = Uuid::new_v4();
-                    info["request"] = json!(id);
-                    if self.ui.try_send(info).is_ok() {
-                        self.pairing = Some((id, decision));
-                    }
+                    let _ = decision.send(false);
+                    self.record_pairing_failure(&node);
+                } else if self.pairing.is_none() {
+                    self.show_pairing(info, decision);
+                } else if self.pairing_queue.len() < MAX_PAIRING_QUEUE {
+                    self.pairing_queue.push_back((info, decision));
+                } else {
+                    let _ = decision.send(false);
+                    self.record_pairing_failure(&node);
                 }
             }
             Event::Publish(v) => self.publish(v),
@@ -772,6 +1318,31 @@ impl Hub {
         Ok(())
     }
     fn tick(&mut self) {
+        let now = Instant::now();
+        if self
+            .disk
+            .next_transfer_expiry()
+            .is_some_and(|deadline| deadline <= now)
+            && let Err(error) = block_in_place(|| self.disk.expire_transfers(now))
+        {
+            self.publish(self::error(error));
+        }
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|(_, _, decision)| decision.is_closed())
+            && let Some((request, node, _)) = self.pairing.take()
+        {
+            self.record_pairing_failure(&node);
+            self.publish(json!({"type":"PAIR_REQUEST_CANCELLED","request":request}));
+            self.advance_pairing();
+        }
+        if let Err(e) = self.pump_replay() {
+            self.publish(error(e));
+        }
+        if let Err(e) = self.disk.queue.flush_due() {
+            self.publish(error(e));
+        }
         if self
             .retry
             .as_ref()
@@ -792,7 +1363,52 @@ impl Hub {
                 self.core_event("FILE_EVENT", v)
             }
         }
-        for (rel, a) in self.main.changes(160) {
+        self.collect_main_changes(160);
+    }
+    fn collect_main_changes(&mut self, delay: u64) {
+        for (rel, a) in self.main.changes(delay) {
+            match a {
+                "refresh-skipped" => {
+                    let skipped = self
+                        .main
+                        .watch
+                        .as_ref()
+                        .map(Watch::skipped_files)
+                        .transpose();
+                    match skipped {
+                        Ok(Some(items)) => self.publish(
+                            json!({"type":"SYNC_SKIPPED_FILES","items":items,"timestamp":now()}),
+                        ),
+                        Ok(None) => self.publish(
+                            json!({"type":"SYNC_SKIPPED_FILES","items":[],"timestamp":now()}),
+                        ),
+                        Err(failure) => self.publish(error(failure)),
+                    }
+                    continue;
+                }
+                "skip-ignore" | "skip-size" => {
+                    self.publish(json!({
+                        "type":"SYNC_FILE_SKIPPED",
+                        "relativePath":rel,
+                        "reason":if a == "skip-size" {"size"} else {"ignore"},
+                        "timestamp":now()
+                    }));
+                    continue;
+                }
+                "unskip" => {
+                    self.publish(json!({
+                        "type":"SYNC_FILE_UNSKIPPED",
+                        "relativePath":rel,
+                        "timestamp":now()
+                    }));
+                    continue;
+                }
+                "ignore-error" => {
+                    self.publish(error(crate::locale::message("sync.ignore_invalid")));
+                    continue;
+                }
+                _ => {}
+            }
             match block_in_place(|| {
                 self.disk
                     .local(&rel, a, text(&self.main.scan["self"], "hostName"))
@@ -836,14 +1452,30 @@ fn launch(server: network::Server, addr: SocketAddr) -> tokio::task::JoinHandle<
     tokio::spawn(async move {
         for delay in [0, 1000, 2000, 4000] {
             tokio::time::sleep(ms(delay)).await;
-            if let Err(e) = network::serve(server.clone(), addr).await {
+            let task = tokio::spawn(network::serve(server.clone(), addr));
+            let failure = match task.await {
+                Ok(Ok(())) => Some("listener stopped unexpectedly".to_owned()),
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(join_failure("Network listener", error).to_string()),
+            };
+            if let Some(failure) = failure {
                 let _ = server
                     .tx
-                    .send(Event::Publish(error(format!("{addr}: {e}"))))
+                    .send(Event::Publish(error(format!("{addr}: {failure}"))))
                     .await;
             }
         }
     })
+}
+fn legacy_core_addr(configured: Option<&str>) -> Option<SocketAddr> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    configured
+        .unwrap_or("127.0.0.1:8766")
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|addr| addr.ip().is_loopback())
 }
 async fn run(
     tx: Tx,
@@ -851,21 +1483,13 @@ async fn run(
     ui: async_channel::Sender<V>,
     interval: u64,
     identity: Arc<channel::Identity>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
     let port = std::env::var("ENGINE_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8765);
-    let core_addr = std::env::var("RA_CORE_ADDR")
-        .unwrap_or_else(|_| {
-            format!(
-                "127.0.0.1:{}",
-                std::env::var("RA_CORE_PORT").unwrap_or_else(|_| "8766".into())
-            )
-        })
-        .parse::<SocketAddr>()
-        .ok()
-        .filter(|a| a.ip().is_loopback());
+    let core_addr = legacy_core_addr(std::env::var("RA_CORE_ADDR").ok().as_deref());
     let mut key = zeroize::Zeroizing::new([0; 32]);
     if getrandom::fill(key.as_mut()).is_err() {
         let _ = ui.try_send(error("token"));
@@ -895,6 +1519,8 @@ async fn run(
         voice_watch: false,
         voice_jobs: HashMap::new(),
         pairing: None,
+        pairing_queue: VecDeque::new(),
+        pairing_backoff: HashMap::new(),
         identity: Some(identity.clone()),
         tx,
         ui,
@@ -902,6 +1528,7 @@ async fn run(
         started: Instant::now(),
         clients: HashMap::new(),
         peer: None,
+        replay_pending: VecDeque::new(),
         retry: None,
         attempt: None,
         disk: Disk::default(),
@@ -938,17 +1565,25 @@ async fn run(
     health.tick().await;
     loop {
         let watching = h.main.watch.is_some() || h.core.watch.is_some();
+        let ticking = watching
+            || h.disk.queue.save_pending()
+            || (!h.disk.receive_only() && !h.replay_pending.is_empty());
         let deadline = [
             h.main.next.filter(|_| !h.main.scanning),
             h.core.next.filter(|_| !h.core.scanning),
             h.retry.as_ref().and_then(|r| r.next),
+            h.disk.next_transfer_expiry(),
         ]
         .into_iter()
         .flatten()
         .min()
         .unwrap_or_else(|| Instant::now() + ms(60000));
+        if stop.try_recv() != Err(tokio::sync::oneshot::error::TryRecvError::Empty) {
+            break;
+        }
         let event = tokio::select! {
-        _=tick.tick(),if watching=>{h.tick();continue},
+        _=&mut stop=>break,
+        _=tick.tick(),if ticking=>{h.tick();continue},
         _=tokio::time::sleep_until(deadline.into()),if !watching=>{h.tick();continue},
         _=health.tick(), if h.diagnostics=>{h.diagnose();continue},
         item=rx.recv()=>match item{None=>break,Some(e)=>e}
@@ -994,5 +1629,18 @@ async fn run(
                 }
             }
         }
+    }
+    rx.close();
+    if let Some(watch) = &mut h.main.watch {
+        watch.rx.close();
+    }
+    h.detach();
+    h.collect_main_changes(0);
+    if let Err(e) = block_in_place(|| h.disk.shutdown_transfers()) {
+        h.publish(error(e));
+    }
+    // The journal contains both outbox entries and baseline updates.
+    if let Err(e) = block_in_place(|| h.disk.queue.flush()) {
+        h.publish(error(e));
     }
 }

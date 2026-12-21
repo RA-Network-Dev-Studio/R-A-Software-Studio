@@ -10,6 +10,10 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+const MAX_IDENTITY_BYTES: usize = 10 * 1024 * 1024;
+// A recovery-enabled profile can store two hex-encoded copies of the identity.
+pub(crate) const MAX_PROFILE_BYTES: u64 = (4 * MAX_IDENTITY_BYTES + 1024 * 1024) as u64;
+
 const V3: &str = "RA-STUDIO-VAULT-V3";
 const REMEMBERED: &[u8] = b"RA-Studio/remembered-session/v1";
 const SESSION: &[u8] = b"RA-Studio/dpapi-session/v2";
@@ -82,6 +86,8 @@ struct Envelope {
     auth_tag_hex: String,
     ciphertext_hex: String,
     updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<crate::recovery::Wrapped>,
 }
 fn derive(kdf: &Value, password: &str) -> Result<Key> {
     let mut key = Key::default();
@@ -132,6 +138,34 @@ fn derive(kdf: &Value, password: &str) -> Result<Key> {
     }
     Ok(key)
 }
+fn canonical_v3_aad(username: &str, kdf: &Value) -> Result<Vec<u8>> {
+    ensure!(kdf["algorithm"] == "Argon2id", INVALID);
+    let mut aad = V3.as_bytes().to_vec();
+    let username_len = u32::try_from(username.len())?;
+    aad.extend_from_slice(&username_len.to_be_bytes());
+    aad.extend_from_slice(username.as_bytes());
+    aad.extend_from_slice(b"Argon2id");
+    for name in ["memoryKiB", "iterations", "parallelism", "version"] {
+        let value = u32::try_from(kdf[name].as_u64().context("KDF parameter")?)?;
+        aad.extend_from_slice(&value.to_be_bytes());
+    }
+    let salt = hex::decode(kdf["saltHex"].as_str().context("KDF salt")?)?;
+    ensure!(salt.len() == 32, INVALID);
+    aad.extend_from_slice(&salt);
+    Ok(aad)
+}
+fn historical_v3_aad(username: &str, kdf: &Value) -> Result<Vec<u8>> {
+    let ordered_kdf = format!(
+        "{{\"algorithm\":{},\"version\":{},\"memoryKiB\":{},\"iterations\":{},\"parallelism\":{},\"saltHex\":{}}}",
+        serde_json::to_string(&kdf["algorithm"])?,
+        serde_json::to_string(&kdf["version"])?,
+        serde_json::to_string(&kdf["memoryKiB"])?,
+        serde_json::to_string(&kdf["iterations"])?,
+        serde_json::to_string(&kdf["parallelism"])?,
+        serde_json::to_string(&kdf["saltHex"])?
+    );
+    Ok(format!("{V3}:{username}:{ordered_kdf}").into_bytes())
+}
 fn fresh(password: &str) -> Result<(Key, Value)> {
     ensure!(
         (12..=1024).contains(&password.encode_utf16().count()),
@@ -145,8 +179,7 @@ fn fresh_key(password: &str) -> Result<(Key, Value)> {
 }
 impl Envelope {
     fn read(path: &Path) -> Result<Self> {
-        ensure!(fs::metadata(path)?.len() <= 22 * 1024 * 1024, INVALID);
-        let v: Self = serde_json::from_slice(&crate::vault::bounded(path, 22 * 1024 * 1024)?)?;
+        let v: Self = serde_json::from_slice(&crate::vault::bounded(path, MAX_PROFILE_BYTES)?)?;
         ensure!(
             matches!(v.format.as_str(), V3 | V2 | "RA-STUDIO-VAULT-V1")
                 && (v.format == V3) == (v.kdf["algorithm"] == "Argon2id")
@@ -154,30 +187,50 @@ impl Envelope {
                 && (2..=32).contains(&v.username.encode_utf16().count())
                 && v.iv_hex.len() == 24
                 && v.auth_tag_hex.len() == 32
-                && v.ciphertext_hex.len() <= 20 * 1024 * 1024,
+                && v.ciphertext_hex.len() <= 2 * MAX_IDENTITY_BYTES,
             INVALID
         );
         Ok(v)
     }
     fn decrypt(self, key: Key) -> Result<Session> {
-        let aad = if self.format == V3 {
-            format!("{V3}:{}:{}", self.username, self.kdf)
-        } else if self.format == V2 {
-            format!("{V2}:{}", self.username)
-        } else {
-            String::new()
-        };
-        let mut plain = Zeroizing::new(hex::decode(self.ciphertext_hex)?);
+        let iv = hex::decode(&self.iv_hex)?;
+        let tag = hex::decode(&self.auth_tag_hex)?;
+        let ciphertext = hex::decode(&self.ciphertext_hex)?;
         let cipher =
             Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| anyhow::anyhow!("invalid key"))?;
-        cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&hex::decode(self.iv_hex)?),
-                aad.as_bytes(),
-                plain.as_mut_slice(),
-                Tag::from_slice(&hex::decode(self.auth_tag_hex)?),
-            )
-            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let decrypt = |aad: &[u8]| -> Result<Zeroizing<Vec<u8>>> {
+            let mut plain = Zeroizing::new(ciphertext.clone());
+            cipher
+                .decrypt_in_place_detached(
+                    Nonce::from_slice(&iv),
+                    aad,
+                    plain.as_mut_slice(),
+                    Tag::from_slice(&tag),
+                )
+                .map_err(|_| anyhow::anyhow!(INVALID))?;
+            Ok(plain)
+        };
+        let (plain, needs_canonical_reseal) = if self.format == V3 {
+            let canonical = canonical_v3_aad(&self.username, &self.kdf)?;
+            match decrypt(&canonical) {
+                Ok(plain) => (plain, false),
+                Err(_) => {
+                    let historical = historical_v3_aad(&self.username, &self.kdf)?;
+                    let current = format!("{V3}:{}:{}", self.username, self.kdf);
+                    (
+                        decrypt(&historical).or_else(|_| decrypt(current.as_bytes()))?,
+                        true,
+                    )
+                }
+            }
+        } else {
+            let aad = if self.format == V2 {
+                format!("{V2}:{}", self.username)
+            } else {
+                String::new()
+            };
+            (decrypt(aad.as_bytes())?, true)
+        };
         let identity: Identity = serde_json::from_slice(&plain)?;
         ensure!(
             identity.username == self.username
@@ -192,6 +245,9 @@ impl Envelope {
             identity,
             key,
             kdf: self.kdf,
+            needs_canonical_reseal,
+            recovery: self.recovery,
+            recovery_key: None,
         })
     }
     fn unlock(self, password: &str) -> Result<Session> {
@@ -203,6 +259,9 @@ pub struct Session {
     pub identity: Identity,
     key: Key,
     kdf: Value,
+    needs_canonical_reseal: bool,
+    recovery: Option<crate::recovery::Wrapped>,
+    recovery_key: Option<crate::recovery::RecoveryKey>,
 }
 impl Session {
     pub fn peer_key(&self) -> Result<Key> {
@@ -219,6 +278,29 @@ impl Session {
         hex::decode_to_slice(self.identity.data_key_hex.as_ref()?, key.as_mut()).ok()?;
         Some(key)
     }
+    pub fn recovery_key(&self) -> Option<&crate::recovery::RecoveryKey> {
+        self.recovery_key.as_ref()
+    }
+    pub fn recovery_enabled(&self) -> bool {
+        self.recovery.is_some()
+    }
+    fn refresh_recovery(&mut self) -> Result<()> {
+        if self.recovery.is_some() {
+            let Some(key) = self.recovery_key.as_ref() else {
+                // An imported profile can have a wrapper but no local recovery key.
+                // Invalidate the stale copy so Settings can provision a new key.
+                self.recovery = None;
+                return Ok(());
+            };
+            let identity = Zeroizing::new(serde_json::to_vec(&self.identity)?);
+            self.recovery = Some(crate::recovery::seal(
+                key,
+                crate::recovery::PROFILE_PURPOSE,
+                &identity,
+            )?);
+        }
+        Ok(())
+    }
     fn seal(&self) -> Result<Vec<u8>> {
         let iv = random::<12>()?;
         let mut data = Zeroizing::new(serde_json::to_vec(&self.identity)?);
@@ -228,16 +310,16 @@ impl Session {
             V2
         };
         let aad = if version == V3 {
-            format!("{V3}:{}:{}", self.identity.username, self.kdf)
+            canonical_v3_aad(&self.identity.username, &self.kdf)?
         } else {
-            format!("{V2}:{}", self.identity.username)
+            format!("{V2}:{}", self.identity.username).into_bytes()
         };
         let cipher = Aes256Gcm::new_from_slice(self.key.as_ref())
             .map_err(|_| anyhow::anyhow!("invalid key"))?;
         let tag = cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&iv), aad.as_bytes(), data.as_mut_slice())
+            .encrypt_in_place_detached(Nonce::from_slice(&iv), &aad, data.as_mut_slice())
             .map_err(|_| anyhow::anyhow!(INVALID))?;
-        ensure!(data.len() <= 10 * 1024 * 1024, INVALID);
+        ensure!(data.len() <= MAX_IDENTITY_BYTES, INVALID);
         Ok(serde_json::to_vec_pretty(&Envelope {
             format: version.into(),
             username: self.identity.username.clone(),
@@ -247,12 +329,14 @@ impl Session {
             auth_tag_hex: hex::encode(tag),
             ciphertext_hex: hex::encode(&*data),
             updated_at: now(),
+            recovery: self.recovery.clone(),
         })?)
     }
 }
 pub enum Action {
     Register(String),
     Login,
+    Recover(Zeroizing<String>),
     Change(Zeroizing<String>),
     Delete,
     Import(PathBuf),
@@ -272,6 +356,32 @@ fn remove(path: &Path) -> Result<()> {
     Ok(())
 }
 impl Auth {
+    fn recovery_path(&self) -> PathBuf {
+        self.dir.join("recovery-key.dpapi")
+    }
+    pub fn enable_recovery(&mut self) -> Result<String> {
+        let path = self.recovery_path();
+        let profile = self.profile();
+        let session = self.session.as_mut().context("locked")?;
+        ensure!(
+            session.recovery.is_none(),
+            "Recovery key is already configured"
+        );
+        let key = crate::recovery::generate()?;
+        let identity = Zeroizing::new(serde_json::to_vec(&session.identity)?);
+        let wrapped = crate::recovery::seal(&key, crate::recovery::PROFILE_PURPOSE, &identity)?;
+        crate::recovery::save_local(&path, &key)?;
+        session.recovery = Some(wrapped);
+        if let Err(error) = session
+            .seal()
+            .and_then(|profile_bytes| atomic(&profile, &profile_bytes))
+        {
+            session.recovery = None;
+            return Err(error);
+        }
+        session.recovery_key = Some(key.clone());
+        Ok(crate::recovery::encode(&key))
+    }
     pub fn open(root: &Path) -> Result<Self> {
         crate::vault::secure_dir(&root.join("security"))?;
         let mut auth = Self {
@@ -293,7 +403,8 @@ impl Auth {
                     ensure!(record.len() == 64 && v.format == V3, INVALID);
                     let mut key = Key::default();
                     key.copy_from_slice(&record[..32]);
-                    let session = v.decrypt(key)?;
+                    let mut session = v.decrypt(key)?;
+                    auth.attach_recovery_key(&mut session)?;
                     let dek = session.data_key().context(INVALID)?;
                     ensure!(crate::vault::equal(dek.as_ref(), &record[32..]), INVALID);
                     Ok(session)
@@ -384,6 +495,52 @@ impl Auth {
     fn token(&self) -> PathBuf {
         self.dir.join("session.dpapi")
     }
+    fn attach_recovery_key(&self, session: &mut Session) -> Result<()> {
+        let Some(wrapped) = session.recovery.as_ref() else {
+            return Ok(());
+        };
+        let path = self.recovery_path();
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let Ok(key) = crate::recovery::load_local(&path) else {
+            return Ok(());
+        };
+        let expected = Zeroizing::new(serde_json::to_vec(&session.identity)?);
+        let Ok(plain) = crate::recovery::open(&key, crate::recovery::PROFILE_PURPOSE, wrapped)
+        else {
+            return Ok(());
+        };
+        if !crate::vault::equal(&expected, &plain) {
+            // Older versions saved profile edits without refreshing the recovery copy.
+            let Ok(previous) = serde_json::from_slice::<Identity>(&plain) else {
+                return Ok(());
+            };
+            let current = &session.identity;
+            if !crate::vault::equal(
+                previous.identity_key_hex.as_bytes(),
+                current.identity_key_hex.as_bytes(),
+            ) || !crate::vault::equal(
+                previous
+                    .data_key_hex
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes(),
+                current
+                    .data_key_hex
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes(),
+            ) {
+                return Ok(());
+            }
+            session.recovery_key = Some(key);
+            session.refresh_recovery()?;
+            return atomic(&self.profile(), &session.seal()?);
+        }
+        session.recovery_key = Some(key);
+        Ok(())
+    }
     fn save_token(&self, s: &Session) -> Result<()> {
         ensure!(
             s.identity.data_key_hex.is_none(),
@@ -421,10 +578,9 @@ impl Auth {
         Ok(())
     }
     pub fn lock(&mut self) -> Result<()> {
-        self.forget()?;
         self.session = None;
         self.remember = false;
-        Ok(())
+        self.forget()
     }
     pub(crate) fn archive_key(profile: &Path, password: &str) -> Result<Key> {
         Envelope::read(profile)?
@@ -443,6 +599,7 @@ impl Auth {
             (session.key, session.kdf) = fresh_key(password)?;
             session.identity.data_key_hex =
                 Some(hex::encode(Zeroizing::new(random::<32>()?).as_slice()));
+            session.refresh_recovery()?;
             remove(&self.token())?;
             atomic(&path, &session.seal()?)?;
         }
@@ -464,6 +621,7 @@ impl Auth {
         let name = user(name)?;
         let mut s = Envelope::read(&self.profile())?
             .decrypt(self.session.as_ref().context("locked")?.key.clone())?;
+        self.attach_recovery_key(&mut s)?;
         s.identity.username = name.clone();
         if let Some((banner, data)) = image {
             if banner {
@@ -472,6 +630,7 @@ impl Auth {
                 s.identity.avatar_data_url = data
             }
         }
+        s.refresh_recovery()?;
         atomic(&self.profile(), &s.seal()?)?;
         self.username = Some(name);
         self.session = Some(s);
@@ -484,7 +643,7 @@ impl Auth {
         );
         let path = self.profile();
         let mut write = false;
-        let s = match action {
+        let mut s = match action {
             Action::Register(name) => {
                 ensure!(!path.try_exists()?, "כבר קיים פרופיל");
                 let username = user(&name)?;
@@ -493,6 +652,7 @@ impl Auth {
                 Session {
                     key,
                     kdf,
+                    needs_canonical_reseal: false,
                     identity: Identity {
                         username,
                         created_at: now(),
@@ -501,15 +661,22 @@ impl Auth {
                         avatar_data_url: None,
                         banner_data_url: None,
                     },
+                    recovery: None,
+                    recovery_key: None,
                 }
             }
             Action::Login => {
                 let wait = self.until.saturating_duration_since(Instant::now());
-                ensure!(wait.is_zero(), "נסה שוב בעוד {} שניות", wait.as_secs() + 1);
+                if !wait.is_zero() {
+                    return Err(crate::locale::RetryLogin(wait.as_secs() + 1).into());
+                }
                 match Envelope::read(&path)?.unlock(password) {
                     Ok(mut s) => {
+                        self.attach_recovery_key(&mut s)?;
                         if s.kdf["algorithm"] != "Argon2id" {
                             (s.key, s.kdf) = fresh_key(password)?;
+                            write = true;
+                        } else if s.needs_canonical_reseal {
                             write = true;
                         }
                         s
@@ -519,21 +686,51 @@ impl Auth {
                         if self.failures >= 2 {
                             let secs = (1u64 << (self.failures - 2).min(5)).min(30);
                             self.until = Instant::now() + Duration::from_secs(secs);
-                            bail!("סיסמה שגויה. נסה שוב בעוד {secs} שניות")
+                            return Err(crate::locale::RetryLogin(secs).into());
                         }
                         bail!(INVALID)
                     }
                 }
             }
+            Action::Recover(value) => {
+                let recovery_key = crate::recovery::decode(&value)?;
+                let envelope = Envelope::read(&path)?;
+                let wrapped = envelope
+                    .recovery
+                    .as_ref()
+                    .context("No recovery key is configured")?;
+                let plain = crate::recovery::open(
+                    &recovery_key,
+                    crate::recovery::PROFILE_PURPOSE,
+                    wrapped,
+                )?;
+                let identity: Identity = serde_json::from_slice(&plain)?;
+                ensure!(identity.username == envelope.username, INVALID);
+                let (key, kdf) = fresh(password)?;
+                crate::recovery::save_local(&self.recovery_path(), &recovery_key)?;
+                write = true;
+                Session {
+                    key,
+                    kdf,
+                    needs_canonical_reseal: false,
+                    identity,
+                    recovery: Some(wrapped.clone()),
+                    recovery_key: Some(recovery_key),
+                }
+            }
             Action::Change(new) => {
                 ensure!(self.session.is_some(), "locked");
-                let old = Envelope::read(&path)?.unlock(password)?;
+                let mut old = Envelope::read(&path)?.unlock(password)?;
+                self.attach_recovery_key(&mut old)?;
                 let (key, kdf) = fresh(&new)?;
                 write = true;
                 Session {
                     key,
                     kdf,
+                    needs_canonical_reseal: false,
                     identity: old.identity,
+                    recovery: old.recovery,
+                    recovery_key: old.recovery_key,
                 }
             }
             Action::Delete => {
@@ -544,6 +741,7 @@ impl Auth {
                     self.dir.parent().context("workspace directory")?,
                     now(),
                 )?;
+                remove(&self.recovery_path())?;
                 self.session = None;
                 self.username = None;
                 self.failures = 0;
@@ -584,6 +782,7 @@ impl Auth {
                     )?;
                 }
                 self.lock()?;
+                remove(&self.recovery_path())?;
                 atomic(&path, &bytes)?;
                 self.username = Some(s.identity.username.clone());
                 self.failures = 0;
@@ -595,6 +794,7 @@ impl Auth {
             if s.data_key().is_some() {
                 self.forget()?;
             }
+            s.needs_canonical_reseal = false;
             atomic(&path, &s.seal()?)?;
         }
         self.username = Some(s.identity.username.clone());
@@ -614,6 +814,226 @@ impl Auth {
 #[cfg(test)]
 mod password_vault_tests {
     use super::*;
+
+    #[test]
+    fn legacy_v3_aad_changes_with_kdf_json_key_order() -> Result<()> {
+        let username = "Fixture";
+        let first: Value = serde_json::from_str(
+            r#"{"algorithm":"Argon2id","version":19,"memoryKiB":65536,"iterations":3,"parallelism":1,"saltHex":"0101010101010101010101010101010101010101010101010101010101010101"}"#,
+        )?;
+        let reordered: Value = serde_json::from_str(
+            r#"{"saltHex":"0101010101010101010101010101010101010101010101010101010101010101","parallelism":1,"iterations":3,"memoryKiB":65536,"version":19,"algorithm":"Argon2id"}"#,
+        )?;
+        assert_eq!(first, reordered);
+        assert_ne!(
+            format!("{V3}:{username}:{first}"),
+            format!("{V3}:{username}:{reordered}")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn edited_profile_preserves_password_login_and_recovery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut auth = Auth::open(dir.path())?;
+        let password = "fixture-profile-password";
+        auth.run(Action::Register("Initial".into()), password)?;
+        auth.protect_workspace(password)?;
+        let code = Zeroizing::new(auth.enable_recovery()?);
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let avatar = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(vec![1; 2_621_440])
+        );
+        let banner = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(vec![2; 2_621_440])
+        );
+        auth.edit("Renamed", Some((false, Some(avatar.clone()))))?;
+        auth.edit("Renamed", Some((true, Some(banner.clone()))))?;
+        assert!(fs::metadata(auth.profile())?.len() > 22 * 1024 * 1024);
+        auth.lock()?;
+        auth.run(Action::Login, password)?;
+        let session = auth.session.as_ref().context("password session")?;
+        assert_eq!(session.identity.username, "Renamed");
+        assert!(session.recovery_key().is_some());
+        auth.lock()?;
+        fs::remove_file(auth.recovery_path())?;
+        auth.run(Action::Recover(code), "fixture-recovered-password")?;
+        let session = auth.session.as_ref().context("recovered session")?;
+        assert_eq!(session.identity.username, "Renamed");
+        assert!(session.identity.avatar_data_url.as_ref() == Some(&avatar));
+        assert!(session.identity.banner_data_url.as_ref() == Some(&banner));
+        Ok(())
+    }
+
+    #[test]
+    fn imported_recovery_profile_can_be_edited_and_reprovisioned() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let destination = tempfile::tempdir()?;
+        let password = "fixture-import-password";
+        let mut auth = Auth::open(source.path())?;
+        auth.run(Action::Register("Original".into()), password)?;
+        auth.protect_workspace(password)?;
+        let _original = Zeroizing::new(auth.enable_recovery()?);
+
+        let mut imported = Auth::open(destination.path())?;
+        imported.run(Action::Import(auth.profile()), password)?;
+        assert!(!imported.recovery_path().exists());
+        imported.run(Action::Login, password)?;
+        let session = imported.session.as_ref().context("imported session")?;
+        assert!(session.recovery_enabled() && session.recovery_key().is_none());
+
+        let avatar = "data:image/png;base64,dGVzdA==".to_owned();
+        imported.edit("Renamed", Some((false, Some(avatar.clone()))))?;
+        assert!(
+            !imported
+                .session
+                .as_ref()
+                .context("edited session")?
+                .recovery_enabled()
+        );
+        let code = Zeroizing::new(imported.enable_recovery()?);
+        imported.lock()?;
+        imported.run(Action::Recover(code), "fixture-new-import-password")?;
+        let recovered = imported.session.as_ref().context("recovered session")?;
+        assert_eq!(recovered.identity.username, "Renamed");
+        assert_eq!(recovered.identity.avatar_data_url.as_ref(), Some(&avatar));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_key_restores_profile_with_a_new_password_without_dpapi() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let security = directory.path().join("security");
+        std::fs::create_dir_all(&security)?;
+        let recovery_key = crate::recovery::RecoveryKey::new([0x42; 32]);
+        let identity = Identity {
+            username: "Portable".into(),
+            identity_key_hex: hex::encode([0x31; 32]),
+            data_key_hex: Some(hex::encode([0x73; 32])),
+            created_at: now(),
+            avatar_data_url: None,
+            banner_data_url: None,
+        };
+        let identity_bytes = Zeroizing::new(serde_json::to_vec(&identity)?);
+        let recovery = crate::recovery::seal(
+            &recovery_key,
+            crate::recovery::PROFILE_PURPOSE,
+            &identity_bytes,
+        )?;
+        let (key, kdf) = fresh_key("Initial portable password")?;
+        let original = Session {
+            identity,
+            key,
+            kdf,
+            needs_canonical_reseal: false,
+            recovery: Some(recovery),
+            recovery_key: None,
+        };
+        atomic(&security.join("profile.rastudio"), &original.seal()?)?;
+        let code = crate::recovery::encode(&recovery_key);
+        let mut auth = Auth::open(directory.path())?;
+        auth.run(
+            Action::Recover(Zeroizing::new(code)),
+            "Replacement profile password",
+        )?;
+        let restored = Envelope::read(&security.join("profile.rastudio"))?
+            .unlock("Replacement profile password")?;
+        assert_eq!(restored.identity.username, "Portable");
+        assert_eq!(
+            restored.identity.data_key_hex.as_deref(),
+            Some(hex::encode([0x73; 32]).as_str())
+        );
+        assert!(restored.recovery.is_some());
+        Ok(())
+    }
+
+    fn reorder_kdf(profile: &mut Value) -> Result<()> {
+        let kdf = profile["kdf"].clone();
+        let mut reordered = serde_json::Map::new();
+        for name in [
+            "saltHex",
+            "parallelism",
+            "iterations",
+            "memoryKiB",
+            "version",
+            "algorithm",
+        ] {
+            reordered.insert(name.to_owned(), kdf.get(name).context("KDF field")?.clone());
+        }
+        profile["kdf"] = Value::Object(reordered);
+        Ok(())
+    }
+
+    fn legacy_v3_profile(session: &Session) -> Result<Vec<u8>> {
+        let iv = random::<12>()?;
+        let mut data = Zeroizing::new(serde_json::to_vec(&session.identity)?);
+        let aad = format!("{V3}:{}:{}", session.identity.username, session.kdf);
+        let cipher = Aes256Gcm::new_from_slice(session.key.as_ref())
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&iv), aad.as_bytes(), data.as_mut_slice())
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        Ok(serde_json::to_vec(&Envelope {
+            format: V3.into(),
+            username: session.identity.username.clone(),
+            kdf: session.kdf.clone(),
+            cipher: "AES-256-GCM".into(),
+            iv_hex: hex::encode(iv),
+            auth_tag_hex: hex::encode(tag),
+            ciphertext_hex: hex::encode(&*data),
+            updated_at: now(),
+            recovery: None,
+        })?)
+    }
+
+    #[test]
+    fn canonical_v3_profiles_ignore_kdf_json_key_order() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut auth = Auth::open(tmp.path())?;
+        let password = "fixture-canonical-password";
+        auth.run(Action::Register("Fixture".into()), password)?;
+        let mut envelope: Value = serde_json::from_slice(&fs::read(auth.profile())?)?;
+        reorder_kdf(&mut envelope)?;
+        atomic(&auth.profile(), &serde_json::to_vec(&envelope)?)?;
+        auth.lock()?;
+        auth.run(Action::Login, password)?;
+        assert_eq!(
+            auth.session.as_ref().context("session")?.identity.username,
+            "Fixture"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_v3_profiles_migrate_to_canonical_aad() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut auth = Auth::open(tmp.path())?;
+        let password = "fixture-legacy-password";
+        auth.run(Action::Register("Fixture".into()), password)?;
+        let bytes = legacy_v3_profile(auth.session.as_ref().context("session")?)?;
+        let mut envelope: Value = serde_json::from_slice(&bytes)?;
+        reorder_kdf(&mut envelope)?;
+        atomic(&auth.profile(), &serde_json::to_vec(&envelope)?)?;
+        auth.lock()?;
+
+        auth.run(Action::Login, password)?;
+        assert_eq!(
+            auth.session.as_ref().context("session")?.identity.username,
+            "Fixture"
+        );
+        let mut migrated: Value = serde_json::from_slice(&fs::read(auth.profile())?)?;
+        reorder_kdf(&mut migrated)?;
+        atomic(&auth.profile(), &serde_json::to_vec(&migrated)?)?;
+        auth.lock()?;
+        auth.run(Action::Login, password)?;
+        assert_eq!(
+            auth.session.as_ref().context("session")?.identity.username,
+            "Fixture"
+        );
+        Ok(())
+    }
 
     #[test]
     fn workspace_key_survives_password_change_and_is_unavailable_while_locked() -> Result<()> {

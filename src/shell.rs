@@ -31,6 +31,8 @@ pub const PAGES: [(Page, &str, Icon); 11] = [
     (Page::Welcome, "מסך פתיחה", glyph!("sparkles")),
 ];
 pub struct Studio {
+    pub(crate) auto_lock: Option<Task<()>>,
+    pub(crate) pending_session_lock: bool,
     pub(crate) feedback: Option<Box<crate::feedback::Feedback>>,
     grid: Entity<Grid>,
     pub settings_scroll: ScrollHandle,
@@ -117,6 +119,8 @@ impl Studio {
             rail_time: None,
             rail_start: 232.,
             rail_width: 232.,
+            auto_lock: None,
+            pending_session_lock: false,
             feedback: None,
             indicator_from: 0.,
             transition: None,
@@ -133,6 +137,7 @@ impl Studio {
         studio
     }
     pub(crate) fn start_storage_writer(&mut self, cx: &mut Context<Self>) {
+        self.arm_auto_lock(cx);
         match self.state.store.background() {
             Ok(rx) => cx
                 .spawn(async move |this, cx| {
@@ -149,7 +154,7 @@ impl Studio {
                     }
                 })
                 .detach(),
-            Err(e) => self.state.status = e.to_string(),
+            Err(e) => self.state.report_error(&e),
         }
     }
     pub fn navigate(&mut self, page: Page) {
@@ -189,11 +194,9 @@ impl Studio {
             return;
         }
         self.tab_motion = None;
+        let mut lock_error = None;
         if page == Page::Login {
-            if let Err(e) = self.state.lock() {
-                self.state.status = e.to_string();
-                return;
-            }
+            lock_error = self.state.lock().err();
             self.stop_session();
             self.tab = 0;
             self.welcome = None;
@@ -201,11 +204,42 @@ impl Studio {
             self.chat = false;
         }
         self.state.reset_fields();
+        if let Some(error) = lock_error {
+            self.state.report_error(&error);
+        }
         self.composer = false;
         self.indicator_from = self.indicator();
         self.page = page;
         self.close_search();
         self.transition = Some(Instant::now());
+    }
+    pub(crate) fn request_session_lock(&mut self, cx: &mut Context<Self>) {
+        if self.state.busy {
+            self.pending_session_lock = true;
+        } else if !self.state.locked() {
+            self.navigate(Page::Login);
+            cx.notify();
+        }
+    }
+    pub(crate) fn arm_auto_lock(&mut self, cx: &mut Context<Self>) {
+        self.auto_lock = None;
+        let minutes = match self.state.store.get(crate::storage::AUTO_LOCK, "off") {
+            "5" => 5,
+            "15" => 15,
+            "30" => 30,
+            _ => return,
+        };
+        let timeout = std::time::Duration::from_secs(minutes * 60);
+        self.auto_lock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let remaining = crate::session_guard::idle_remaining(timeout);
+                if remaining.is_zero() {
+                    let _ = this.update(cx, |studio, cx| studio.request_session_lock(cx));
+                    return;
+                }
+                cx.background_executor().timer(remaining).await;
+            }
+        }));
     }
     fn search_progress(&self) -> f32 {
         let to = if self.search { 1. } else { 0. };
@@ -236,7 +270,7 @@ impl Studio {
         self.search_start = Some(Instant::now());
         self.search = true;
     }
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.modifiers.control
             && key.modifiers.shift
@@ -286,6 +320,27 @@ impl Studio {
             && !self.search
         {
             self.toggle_chat();
+            cx.notify();
+            return;
+        }
+        if key.key == "tab" && !key.modifiers.control && !key.modifiers.alt {
+            if self.search {
+                let count = self.results().len().max(1);
+                self.selected = if key.modifiers.shift {
+                    (self.selected + count - 1) % count
+                } else {
+                    (self.selected + 1) % count
+                };
+            } else {
+                self.live.focus = None;
+                self.state.input = None;
+                if key.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            cx.stop_propagation();
             cx.notify();
             return;
         }
@@ -351,6 +406,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         view.id(id)
+            .keyboard_control()
             .cursor_pointer()
             .hover(|s| s.opacity(0.8))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -691,7 +747,9 @@ impl Studio {
                     .when(crate::locale::english(), |s| s.justify_start())
                     .px(px(12.))
                     .gap(px(10.))
-                    .when(pos == self.selected, |s| s.bg(paint(0x203044)))
+                    .when(pos == self.selected, |s| {
+                        s.bg(paint(0x203044)).border_2().border_color(rgb(0x58a6ff))
+                    })
                     .cursor_pointer()
                     .hover(|s| s.bg(paint(BORDER)))
                     .when(hit.action == "restart", |r| {
@@ -932,18 +990,22 @@ impl Render for Studio {
                     row()
                         .flex_shrink_0()
                         .w_full()
-                        .h(px(28.))
+                        .min_h(px(28.))
                         .border_t_1()
                         .border_color(paint(LINE))
                         .px(px(12.))
                         .bg(paint(PANEL))
                         .child(icon(glyph!("x"), 12., MUTED))
                         .child(div().flex_1())
-                        .child(label(self.state.status.clone(), 12., TEXT).truncate())
+                        .child(self.status_view(cx))
                         .id("status-line")
                         .cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.state.status.clear();
+                            if s.state.status
+                                != crate::locale::typed(crate::locale::Message::ErrorFailed)
+                            {
+                                s.state.status.clear();
+                            }
                             cx.notify()
                         })),
                 )
@@ -951,6 +1013,13 @@ impl Render for Studio {
             .when_some(
                 self.live.pairing.as_ref().filter(|_| !self.state.locked()),
                 |s, p| s.child(self.pair_prompt(p, cx)),
+            )
+            .when_some(
+                self.live
+                    .forget_confirmation
+                    .as_ref()
+                    .filter(|_| !self.state.locked()),
+                |s, p| s.child(self.forget_device_prompt(p, cx)),
             )
             .when_some(picker, |s, p| s.child(p))
             .when_some(self.feedback.as_deref(), |s, f| s.child(f.view(window, cx)))

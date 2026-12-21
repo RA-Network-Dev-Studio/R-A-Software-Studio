@@ -14,6 +14,7 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct Live {
     pub preview: Option<(String, Vec<u8>)>,
+    pub conflict_compare: Option<(String, Vec<u8>, Vec<u8>)>,
     pub preview_id: u64,
     pub own: V,
     peer_latency: Option<u64>,
@@ -25,6 +26,9 @@ pub struct Live {
     pub diag: crate::diagnostics::Diagnostics,
     pub activity: Vec<V>,
     pub conflicts: Vec<V>,
+    pub pending_approvals: Vec<V>,
+    pub skipped_files: Vec<V>,
+    pub receive_only: bool,
     pub chat: Vec<V>,
     chat_edit: Option<String>,
     chat_deleting: Option<(String, V, bool)>,
@@ -47,6 +51,7 @@ pub struct Live {
     pub alerts: Vec<crate::desktop::Notice>,
     pub suggested: Option<V>,
     pub pairing: Option<V>,
+    pub forget_confirmation: Option<V>,
     pub voice_peers: HashSet<String>,
     pub voice_peer: bool,
     pub pulse: Option<std::time::Instant>,
@@ -244,6 +249,7 @@ pub struct Hit {
 }
 impl Studio {
     pub fn stop_session(&mut self) {
+        self.auto_lock = None;
         self.state.store.park();
         self.engine = Engine::stopped();
         self.media.reset();
@@ -268,6 +274,7 @@ impl Studio {
         }) else {
             return Engine::stopped();
         };
+        identity.set_recovery_key(session.recovery_key().cloned());
         let (engine, rx) = Engine::start(
             std::sync::Arc::new(identity),
             store
@@ -300,6 +307,27 @@ impl Studio {
                     break;
                 }
             }
+            let _ = this.update(cx, |s, cx| {
+                if s.engine.generation != generation || s.state.locked() {
+                    return;
+                }
+                for event in [
+                    serde_json::json!({
+                        "type":"ENGINE_ERROR",
+                        "message":"The engine event stream stopped unexpectedly."
+                    }),
+                    serde_json::json!({
+                        "type":"PEER_STATUS",
+                        "status":"disconnected",
+                        "reason":"The engine task stopped."
+                    }),
+                ] {
+                    if let Err(error) = s.receive(event, cx) {
+                        s.state.status = error.to_string();
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
         engine
@@ -351,6 +379,18 @@ impl Studio {
                 });
             })
             .detach();
+            return Ok(());
+        }
+        if kind == "PAIR_REQUEST_CANCELLED" {
+            if self
+                .live
+                .pairing
+                .as_ref()
+                .is_some_and(|pairing| pairing["request"] == v["request"])
+            {
+                self.live.pairing = None;
+                cx.notify();
+            }
             return Ok(());
         }
         if kind == "LOCAL_PEER_LATENCY" {
@@ -408,11 +448,36 @@ impl Studio {
                     self.media.rebind()
                 }
                 l.peer = v["peer"].clone();
+                if let Some(peer) = v["peer"].as_object() {
+                    let node = text(&v["peer"], "id");
+                    if let Some(existing) = l.peers.iter_mut().find(|item| text(item, "id") == node)
+                    {
+                        *existing = V::Object(peer.clone());
+                    }
+                }
                 if l.connected() {
                     l.suggested = None;
                 }
                 l.status = text(&v, "status").into();
                 alert = Some(format!("{}  {}", l.display(), detail))
+            }
+            "PEER_KEY_CHANGED" => {
+                let warning = crate::locale::message("peer.key_changed").to_owned();
+                l.issue = warning.clone();
+                alert = Some(warning);
+            }
+            "DEVICE_FORGOTTEN" => {
+                let node = text(&v, "node");
+                for peer in &mut l.peers {
+                    if text(peer, "id") == node {
+                        peer["pinned"] = json!(false);
+                        peer["fingerprint"] = V::Null;
+                        peer["pinnedAt"] = V::Null;
+                    }
+                }
+                l.issue.clear();
+                l.forget_confirmation = None;
+                alert = Some(crate::locale::message("device.forgotten").to_owned());
             }
             "PEER_ONLINE_EVENT" => {
                 if !l.connected() && !self.state.locked() && v["peer"]["tailscaleIp"].is_string() {
@@ -428,16 +493,62 @@ impl Studio {
             "HEALTH" => l.health = v["payload"].clone(),
             "WATCH_STATUS" => {
                 l.preview = None;
+                l.conflict_compare = None;
                 l.preview_id += 1;
                 if v["error"].is_string() {
+                    l.folder.clear();
+                    l.receive_only = false;
+                    l.pending_approvals.clear();
+                    l.skipped_files.clear();
                     alert = Some(detail.into())
                 } else {
-                    l.folder = text(&v, "folderPath").into()
+                    l.folder = text(&v, "folderPath").into();
+                    l.receive_only = v["receiveOnly"] == true;
                 }
+            }
+            "SYNC_SKIPPED_FILES" => {
+                l.skipped_files = v["items"].as_array().cloned().unwrap_or_default()
+            }
+            "SYNC_FILE_SKIPPED" => {
+                let path = text(&v, "relativePath");
+                l.skipped_files
+                    .retain(|item| text(item, "relativePath") != path);
+                prepend(&mut l.skipped_files, v, 500);
+            }
+            "SYNC_FILE_UNSKIPPED" => {
+                let path = text(&v, "relativePath");
+                l.skipped_files
+                    .retain(|item| text(item, "relativePath") != path);
+            }
+            "RECEIVE_ONLY_STATUS" => l.receive_only = v["enabled"] == true,
+            "PENDING_FILE_APPROVAL_LIST" => {
+                l.pending_approvals = v["items"].as_array().cloned().unwrap_or_default()
+            }
+            "PENDING_FILE_APPROVAL" => {
+                let id = text(&v, "id");
+                if !l
+                    .pending_approvals
+                    .iter()
+                    .any(|pending| text(pending, "id") == id)
+                {
+                    prepend(&mut l.pending_approvals, v, 100)
+                }
+            }
+            "PENDING_FILE_APPROVAL_REMOVED" => {
+                let id = text(&v, "id");
+                l.pending_approvals
+                    .retain(|pending| text(pending, "id") != id);
             }
             "SYNC_CONFLICT_EVENT" => {
                 alert = Some(format!("הקובץ המקומי נשמר · {detail}"));
                 prepend(&mut l.conflicts, v, 50)
+            }
+            "SYNC_CONFLICT_RESOLVED" => {
+                let sync_id = text(&v, "syncId");
+                l.conflicts
+                    .retain(|conflict| text(conflict, "syncId") != sync_id);
+                l.conflict_compare = None;
+                l.preview_id += 1;
             }
             "FILE_SYNC_EVENT" => prepend(&mut l.activity, v, 50),
             "CHAT_MESSAGE" => {
@@ -467,6 +578,18 @@ impl Studio {
                 let note = l.pending.take().unwrap_or_default();
                 if v["success"] == true && v["fileName"].is_string() {
                     let mut list = self.state.store.snapshots.clone();
+                    let pruned = v["prunedFiles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(V::as_str)
+                        .collect::<HashSet<_>>();
+                    list.retain(|snapshot| {
+                        snapshot
+                            .file_path
+                            .as_deref()
+                            .is_none_or(|path| !pruned.contains(path))
+                    });
                     prepend(
                         &mut list,
                         Snapshot {
@@ -627,7 +750,24 @@ impl Studio {
         if self.live.pending.is_some() {
             return;
         }
-        if let Err(e) = self.engine.send(msg("SNAPSHOT_CREATE")) {
+        let mut request = msg("SNAPSHOT_CREATE");
+        request["retentionCount"] = json!(
+            self.state
+                .store
+                .get("snapshotRetentionCount", "20")
+                .parse::<usize>()
+                .unwrap_or(20)
+                .clamp(1, 100)
+        );
+        request["retentionBytes"] = json!(
+            self.state
+                .store
+                .get("snapshotRetentionBytes", "1073741824")
+                .parse::<u64>()
+                .unwrap_or(1_073_741_824)
+                .clamp(16 * 1024 * 1024, 100 * 1024 * 1024 * 1024)
+        );
+        if let Err(e) = self.engine.send(request) {
             self.state.status = e.to_string()
         } else {
             self.live.pending = Some(self.live.field("snapshot").trim().into())
@@ -743,7 +883,7 @@ impl Studio {
     }
     pub fn record(&mut self, v: V) -> bool {
         if let Err(e) = merge(&mut self.state.store, &v) {
-            self.state.status = e.to_string();
+            self.state.report_error(&e);
             return false;
         }
         self.send(v);
@@ -815,6 +955,7 @@ impl Studio {
     ) -> Stateful<Div> {
         center()
             .id(id)
+            .keyboard_control()
             .cursor_pointer()
             .bg(paint(if primary { BLUE } else { FIELD }))
             .rounded(px(8.))
@@ -838,6 +979,25 @@ impl Studio {
         self.action(id, "העתקה", cx, move |s, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
             s.alert("הועתק".into(), cx)
+        })
+    }
+    fn copy_sensitive(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        value: &str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let value = zeroize::Zeroizing::new(value.to_owned());
+        self.action(id, title, cx, move |studio, cx| {
+            if let Err(error) = studio.desktop.copy_sensitive(&value, cx) {
+                studio.state.report_error(&error.into());
+            } else {
+                studio.alert(
+                    crate::locale::typed(crate::locale::Message::SecretCopied).into(),
+                    cx,
+                );
+            }
         })
     }
     pub fn devices(&self, cx: &Context<Self>) -> Div {
@@ -972,7 +1132,14 @@ impl Studio {
                     )),
             );
         if let Some(fingerprint) = self.live.peer["fingerprint"].as_str() {
-            g = g.child(mono(format!("SHA-256  {fingerprint}"), 11., MUTED).whitespace_normal());
+            g = g.child(
+                mono(
+                    format!("SHA-256  {}", crate::locale::isolate(fingerprint)),
+                    11.,
+                    MUTED,
+                )
+                .whitespace_normal(),
+            );
         }
         if !self.live.issue.is_empty() {
             g = g.child(label(self.live.issue.clone(), 12., AMBER).whitespace_normal())
@@ -981,8 +1148,65 @@ impl Studio {
             g = g.child(label("אין כרגע חברים מחוברים", 13., MUTED))
         }
         for (i, p) in self.live.peers.iter().enumerate() {
-            let ip = text(p, "tailscaleIp").to_string();
-            g=g.child(row().gap(px(12.)).child(label(format!("{}  ·  {}",text(p,"hostName"),ip),13.,TEXT)).when(self.live.peer["id"]!=p["id"],|r|r.child(self.action(("connect",i),"חיבור",cx,move|s,_|s.send(json!({"type":"CONNECT_PEER","peerIp":ip,"localDisplayName":s.state.name()}))))))
+            let ip = text(p, "tailscaleIp").to_owned();
+            let node = text(p, "id").to_owned();
+            let name = text(p, "hostName").to_owned();
+            let pinned = p["pinned"] == true;
+            let pin_date = p["pinnedAt"]
+                .as_i64()
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|date| {
+                    date.with_timezone(&chrono::Local)
+                        .format("%d/%m/%Y")
+                        .to_string()
+                })
+                .unwrap_or_else(|| crate::locale::message("device.date_unknown").to_owned());
+            let mut device = row().gap(px(12.)).child(label(
+                format!(
+                    "{}  ·  {}",
+                    crate::locale::isolate(&name),
+                    crate::locale::isolate(&ip)
+                ),
+                13.,
+                TEXT,
+            ));
+            if pinned {
+                device = device
+                    .child(label(
+                        format!("{}: {pin_date}", crate::locale::message("device.pinned_on")),
+                        11.,
+                        MUTED,
+                    ))
+                    .child(self.action(
+                        ("forget-device", i),
+                        crate::locale::message("device.forget"),
+                        cx,
+                        move |s, _| {
+                            s.live.forget_confirmation = Some(json!({"id":node,"hostName":name}));
+                        },
+                    ));
+            } else {
+                device = device.child(label(
+                    crate::locale::message("device.unpinned"),
+                    11.,
+                    SUBTLE,
+                ));
+            }
+            if self.live.peer["id"] != p["id"] {
+                device = device.child(self.action(
+                    ("connect", i),
+                    crate::locale::message("device.connect"),
+                    cx,
+                    move |s, _| {
+                        s.send(json!({
+                            "type":"CONNECT_PEER",
+                            "peerIp":ip,
+                            "localDisplayName":s.state.name()
+                        }))
+                    },
+                ));
+            }
+            g = g.child(device);
         }
         g
     }
@@ -1209,6 +1433,48 @@ impl Studio {
         })
         .detach()
     }
+    fn compare_conflict(&mut self, path: String, conflict_path: String, cx: &mut Context<Self>) {
+        let root = std::path::PathBuf::from(&self.live.folder);
+        self.live.preview_id += 1;
+        let id = self.live.preview_id;
+        let job = cx.background_spawn(async move {
+            let local = crate::engine::files::preview(&root, &path)?;
+            let remote = crate::engine::files::preview(&root, &conflict_path)?;
+            anyhow::ensure!(
+                std::str::from_utf8(&local).is_ok() && std::str::from_utf8(&remote).is_ok(),
+                "{}",
+                crate::locale::message("sync.compare_text_only")
+            );
+            Ok::<_, anyhow::Error>((path, local, remote))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.live.preview_id != id || s.state.locked() {
+                    return;
+                }
+                match result {
+                    Ok((name, local, remote)) => {
+                        s.live.conflict_compare = Some((name, local, remote))
+                    }
+                    Err(error) => s.state.status = error.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach()
+    }
+    fn resolve_conflict(&mut self, event: V, resolution: &'static str) {
+        self.send(json!({
+            "type":"RESOLVE_CONFLICT",
+            "relativePath":event["relativePath"],
+            "conflictPath":event["conflictPath"],
+            "syncId":event["syncId"],
+            "localHash":event["localHash"],
+            "remoteHash":event["remoteHash"],
+            "resolution":resolution
+        }));
+    }
     fn snapshot_row(&self, cx: &Context<Self>) -> Div {
         row()
             .w_full()
@@ -1230,7 +1496,6 @@ impl Studio {
             )
     }
     pub fn pair_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
-        let en = crate::locale::english();
         let ip = text(peer, "ip");
         let name = self
             .live
@@ -1240,20 +1505,65 @@ impl Studio {
             .map_or_else(|| text(peer, "name"), |p| text(p, "hostName"));
         panel().absolute().bottom(px(20.)).left(px(20.)).w(px(450.))
             .p(px(16.)).gap(px(10.)).border_color(paint(BLUE)).shadow_lg().occlude()
-            .child(bold(if en {"Peer connection request"} else {"בקשת חיבור ממכשיר"}, 16., TEXT))
-            .child(label(format!("{name} · {ip}"), 13., MUTED).whitespace_normal())
+            .child(bold(crate::locale::message("pair.new_device"), 16., TEXT))
+            .child(label(format!("{} · {}", crate::locale::isolate(name), crate::locale::isolate(ip)), 13., MUTED).whitespace_normal())
+            .child(label(crate::locale::message("pair.compare_codes"), 12., AMBER).whitespace_normal())
+            .child(center().w_full().py(px(8.)).child(mono(text(peer, "sas").to_owned(), 30., BLUE)))
+            .child(label(crate::locale::message("pair.fingerprint"), 11., MUTED))
             .child(mono(text(peer, "fingerprint").to_owned(), 10., TEXT).text_left().whitespace_normal())
+            .child(self.copy_sensitive("pair-copy", crate::locale::typed(crate::locale::Message::CopyFingerprint), text(peer, "fingerprint"), cx))
             .child(row().gap(px(8.)).children([false,true].map(|approve| {
                 let request = text(peer, "request").to_owned();
-                let title = match (en,approve) {
-                    (true,true) => "Approve Peer", (true,false) => "Reject",
-                    (false,true) => "אשר חיבור", (false,false) => "דחה"
-                };
+                let title = crate::locale::message(if approve {
+                    "pair.approve"
+                } else {
+                    "pair.reject"
+                });
                 self.styled_action(("pair", usize::from(approve)), title, approve, cx, move |s,_| {
                     s.live.pairing = None;
                     s.send(json!({"type":"LOCAL_PAIR_DECISION","request":request,"approve":approve}));
                 })
             })))
+    }
+    pub fn forget_device_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
+        let node = text(peer, "id").to_owned();
+        let name = text(peer, "hostName").to_owned();
+        panel()
+            .absolute()
+            .bottom(px(20.))
+            .left(px(20.))
+            .w(px(420.))
+            .p(px(16.))
+            .gap(px(12.))
+            .border_color(paint(AMBER))
+            .shadow_lg()
+            .occlude()
+            .child(bold(crate::locale::message("device.forget_title"), 16., TEXT))
+            .child(label(
+                format!("{} · {}", crate::locale::message("device.forget_confirm"), name),
+                13.,
+                MUTED,
+            ))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(self.action(
+                        "forget-cancel",
+                        crate::locale::message("device.cancel"),
+                        cx,
+                        |s, _| s.live.forget_confirmation = None,
+                    ))
+                    .child(self.styled_action(
+                        "forget-confirm",
+                        crate::locale::message("device.forget"),
+                        true,
+                        cx,
+                        move |s, _| {
+                            s.live.forget_confirmation = None;
+                            s.send(json!({"type":"FORGET_DEVICE","node":node,"timestamp":crate::engine::protocol::now()}));
+                        },
+                    )),
+            )
     }
     pub fn peer_prompt(&self, peer: &V, cx: &Context<Self>) -> Div {
         let ip = text(peer, "tailscaleIp").to_string();
@@ -1380,7 +1690,135 @@ impl Studio {
                             12.,
                             AMBER,
                         ))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(self.action(
+                                    "receive-only-toggle",
+                                    crate::locale::message("sync.receive_only"),
+                                    cx,
+                                    |s, _| {
+                                        s.send(json!({
+                                            "type":"SET_RECEIVE_ONLY",
+                                            "enabled":!s.live.receive_only
+                                        }))
+                                    },
+                                ))
+                                .child(label(
+                                    crate::locale::message(if l.receive_only {
+                                        "sync.receive_only_active"
+                                    } else {
+                                        "sync.two_way_active"
+                                    }),
+                                    12.,
+                                    if l.receive_only { AMBER } else { MUTED },
+                                )),
+                        )
+                        .when(l.receive_only, |d| {
+                            d.child(label(
+                                crate::locale::message("sync.approval_notice"),
+                                12.,
+                                AMBER,
+                            ))
+                        })
                     });
+                if !l.skipped_files.is_empty() {
+                    let mut skipped = group().flex_shrink_0().child(label(
+                        crate::locale::message("sync.skipped_files"),
+                        12.,
+                        MUTED,
+                    ));
+                    for item in &l.skipped_files {
+                        skipped = skipped.child(
+                            row()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(
+                                    mono(text(item, "relativePath"), 11., TEXT)
+                                        .truncate()
+                                        .max_w_full(),
+                                )
+                                .child(label(
+                                    crate::locale::message(if text(item, "reason") == "size" {
+                                        "sync.skipped_size"
+                                    } else {
+                                        "sync.skipped_ignore"
+                                    }),
+                                    11.,
+                                    MUTED,
+                                )),
+                        );
+                    }
+                    list = list.child(skipped);
+                }
+                if let Some((name, local, remote)) = &l.conflict_compare {
+                    list = list.child(
+                        group()
+                            .flex_shrink_0()
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(mono(
+                                        crate::locale::message("sync.compare_title"),
+                                        12.,
+                                        TEXT,
+                                    ))
+                                    .child(self.action(
+                                        "close-conflict-compare",
+                                        crate::locale::message("sync.close_compare"),
+                                        cx,
+                                        |s, _| s.live.conflict_compare = None,
+                                    )),
+                            )
+                            .child(
+                                row()
+                                    .w_full()
+                                    .gap(px(10.))
+                                    .child(
+                                        group()
+                                            .w(px(360.))
+                                            .child(label(
+                                                crate::locale::message("sync.compare_local"),
+                                                11.,
+                                                MUTED,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("conflict-local")
+                                                    .max_h(px(240.))
+                                                    .overflow_y_scroll()
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.))
+                                                    .child(
+                                                        String::from_utf8_lossy(local).into_owned(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        group()
+                                            .w(px(360.))
+                                            .child(label(
+                                                crate::locale::message("sync.compare_remote"),
+                                                11.,
+                                                MUTED,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("conflict-remote")
+                                                    .max_h(px(240.))
+                                                    .overflow_y_scroll()
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.))
+                                                    .child(
+                                                        String::from_utf8_lossy(remote)
+                                                            .into_owned(),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(mono(name.clone(), 10., MUTED)),
+                    );
+                }
                 if let Some((name, bytes)) = &l.preview {
                     let mut preview = group().flex_shrink_0().child(
                         row()
@@ -1435,10 +1873,87 @@ impl Studio {
                             )))
                         }),
                 );
+                if !l.pending_approvals.is_empty() {
+                    list = list.child(
+                        panel()
+                            .rounded(px(12.))
+                            .flex_shrink_0()
+                            .child(row().justify_end().px(px(16.)).py(px(12.)).child(bold(
+                                crate::locale::message("sync.pending_approvals"),
+                                12.,
+                                AMBER,
+                            )))
+                            .child(rule()),
+                    );
+                    for (idx, approval) in l.pending_approvals.iter().enumerate() {
+                        let id = text(approval, "id").to_owned();
+                        let relative_path = text(approval, "relativePath").to_owned();
+                        let origin_host = text(approval, "originHost").to_owned();
+                        let action_key = match text(approval, "action") {
+                            "add" | "change" => "sync.update",
+                            "unlink" => "sync.remove",
+                            "addDir" => "sync.create_directory",
+                            "unlinkDir" => "sync.remove_directory",
+                            _ => "sync.pending_approvals",
+                        };
+                        let approve_id = id.clone();
+                        let reject_id = id;
+                        list = list.child(
+                            row()
+                                .flex_shrink_0()
+                                .gap(px(8.))
+                                .px(px(14.))
+                                .py(px(8.))
+                                .child(
+                                    col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.))
+                                        .child(mono(relative_path, 11., TEXT).truncate())
+                                        .child(
+                                            row()
+                                                .gap(px(6.))
+                                                .child(label(
+                                                    crate::locale::message(action_key),
+                                                    11.,
+                                                    MUTED,
+                                                ))
+                                                .child(label(origin_host, 11., MUTED)),
+                                        ),
+                                )
+                                .child(self.action(
+                                    ("approve-file", idx),
+                                    crate::locale::message("sync.approve"),
+                                    cx,
+                                    move |s, _| {
+                                        s.send(json!({
+                                            "type":"APPROVE_PENDING_FILE",
+                                            "id":approve_id
+                                        }))
+                                    },
+                                ))
+                                .child(self.action(
+                                    ("reject-file", idx),
+                                    crate::locale::message("sync.reject"),
+                                    cx,
+                                    move |s, _| {
+                                        s.send(json!({
+                                            "type":"REJECT_PENDING_FILE",
+                                            "id":reject_id
+                                        }))
+                                    },
+                                )),
+                        );
+                    }
+                }
                 for (idx, e) in l.conflicts.iter().chain(&l.activity).enumerate() {
                     let file = text(e, "relativePath").to_string();
-
                     let conflict = e["type"] == "SYNC_CONFLICT_EVENT";
+                    let conflict_path = text(e, "conflictPath").to_string();
+                    let compare_file = file.clone();
+                    let compare_copy = conflict_path.clone();
+                    let keep_event = e.clone();
+                    let accept_event = e.clone();
                     list = list.child(
                         row()
                             .flex_shrink_0()
@@ -1449,7 +1964,8 @@ impl Studio {
                             .bg(paint(PANEL))
                             .rounded(px(8.))
                             .when(
-                                !l.folder.is_empty()
+                                !conflict
+                                    && !l.folder.is_empty()
                                     && !matches!(
                                         text(e, "action"),
                                         "unlink" | "unlinkDir" | "addDir"
@@ -1463,6 +1979,36 @@ impl Studio {
                                     ))
                                 },
                             )
+                            .when(conflict && e["resolutionAvailable"] == true, |row| {
+                                row.child(self.action(
+                                    ("compare-conflict", idx),
+                                    crate::locale::message("sync.compare"),
+                                    cx,
+                                    move |s, cx| {
+                                        s.compare_conflict(
+                                            compare_file.clone(),
+                                            compare_copy.clone(),
+                                            cx,
+                                        )
+                                    },
+                                ))
+                                .child(self.action(
+                                    ("keep-local", idx),
+                                    crate::locale::message("sync.keep_local"),
+                                    cx,
+                                    move |s, _| {
+                                        s.resolve_conflict(keep_event.clone(), "keep-local")
+                                    },
+                                ))
+                                .child(self.action(
+                                    ("accept-remote", idx),
+                                    crate::locale::message("sync.accept_remote"),
+                                    cx,
+                                    move |s, _| {
+                                        s.resolve_conflict(accept_event.clone(), "accept-remote")
+                                    },
+                                ))
+                            })
                             .child(mono(text(e, "relativePath").to_string(), 12., TEXT).truncate())
                             .child(label(
                                 format!(
@@ -1664,7 +2210,7 @@ impl Studio {
                                                             s.state.store.put(TIMELINE, &v)
                                                         })
                                                     {
-                                                        s.state.status = e.to_string();
+                                                        s.state.report_error(&e);
                                                         return;
                                                     }
                                                 }
@@ -1841,7 +2387,14 @@ impl Studio {
                                     row()
                                         .gap(px(8.))
                                         .w_full()
-                                        .child(self.copy("secret-copy", l.output[1].clone(), cx))
+                                        .child(self.copy_sensitive(
+                                            "secret-copy",
+                                            crate::locale::typed(
+                                                crate::locale::Message::CopySecret,
+                                            ),
+                                            &l.output[1],
+                                            cx,
+                                        ))
                                         .child(
                                             center()
                                                 .id("regenerate")

@@ -1,6 +1,7 @@
 pub(crate) mod payload;
 mod uninstall;
 
+use crate::ui::KeyboardControl;
 use gpui::{prelude::*, *};
 use payload::Options;
 use std::{
@@ -46,6 +47,7 @@ struct Wizard {
 fn button(id: &'static str, title: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .keyboard_control()
         .flex()
         .items_center()
         .justify_center()
@@ -127,6 +129,7 @@ impl Wizard {
         };
         crate::ui::row()
             .id(id)
+            .keyboard_control()
             .w_full()
             .p(px(10.))
             .gap(px(10.))
@@ -303,6 +306,7 @@ impl Wizard {
                 let lang = |en, id| {
                     div()
                         .id(id)
+        .keyboard_control()
                         .flex()
                         .items_center()
                         .gap(px(12.))
@@ -443,7 +447,8 @@ impl Wizard {
                         .items_center()
                         .child(
                             div()
-                                .id("path")
+                                .id("path").keyboard_control()
+                                .on_key_down(cx.listener(|s, _, _, _| s.path_focused = true))
                                 .flex_1()
                                 .min_w_0()
                                 .h(px(36.))
@@ -576,7 +581,15 @@ impl Render for Wizard {
             .relative()
             .child(self.grid.clone().cached(StyleRefinement::default().absolute().inset_0().size_full()))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "tab" {
+                    s.path_focused = false;
+                    if ev.keystroke.modifiers.shift { window.focus_prev(cx); } else { window.focus_next(cx); }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && !s.path_focused && !s.running { cx.quit(); return; }
                 if !s.path_focused || s.step != 4 {
                     return;
                 }

@@ -44,23 +44,52 @@ pub fn remember(dir: &Path, digest: &[u8]) -> Result<()> {
     vault::save(&p, PROOF, digest.to_vec())
 }
 pub fn restore(dir: &Path, exe: &Path) -> Result<()> {
+    restore_with_verification(
+        dir,
+        exe,
+        crate::integrity::verify(exe),
+        crate::integrity::authenticode_status(exe),
+    )
+}
+fn restore_with_verification(
+    dir: &Path,
+    exe: &Path,
+    manifest: Result<Option<crate::integrity::VerifiedManifest>>,
+    authenticode: crate::integrity::AuthenticodeStatus,
+) -> Result<()> {
     use sha2::{Digest, Sha256};
+    let manifest = manifest?;
+    ensure!(
+        authenticode != crate::integrity::AuthenticodeStatus::Invalid,
+        "Invalid Authenticode signature"
+    );
     let mut name = exe.as_os_str().to_owned();
     name.push(".sha256");
     let path = Path::new(&name);
     if ordinary(path)? {
         return Ok(());
     }
-    let proof = vault::bounded(&dir.join("security/verified-build.enc"), 4096)?;
-    let expected = sealed::open(PROOF, &proof).context("No verified reference")?;
+    let expected: Option<zeroize::Zeroizing<Vec<u8>>> = if let Some(manifest) = manifest {
+        Some(zeroize::Zeroizing::new(
+            hex::decode(manifest.sha256).context("Invalid signed digest")?,
+        ))
+    } else if authenticode == crate::integrity::AuthenticodeStatus::Valid {
+        None
+    } else {
+        let proof = vault::bounded(&dir.join("security/verified-build.enc"), 4096)?;
+        Some(sealed::open(PROOF, &proof).context("No verified reference")?)
+    };
     let mut hash = Sha256::new();
     std::io::copy(&mut fs::File::open(exe)?, &mut hash)?;
+    let digest = hash.finalize();
     ensure!(
-        vault::equal(&hash.finalize(), &expected),
+        expected
+            .as_ref()
+            .is_none_or(|value| vault::equal(&digest, value.as_slice())),
         "Unverified build"
     );
     let mut tmp = tempfile::NamedTempFile::new_in(exe.parent().context("Executable directory")?)?;
-    writeln!(tmp, "{}", hex::encode(&*expected))?;
+    writeln!(tmp, "{}", hex::encode(digest))?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(path)?;
     Ok(())
@@ -116,18 +145,26 @@ mod tests {
         let exe = dir.join("app.exe");
         let side = dir.join("app.exe.sha256");
         fs::write(&exe, b"app")?;
-        assert!(restore(dir, &exe).is_err());
+        let restore_fixture = || {
+            restore_with_verification(
+                dir,
+                &exe,
+                Ok(None),
+                crate::integrity::AuthenticodeStatus::Unsigned,
+            )
+        };
+        assert!(restore_fixture().is_err());
         remember(dir, &Sha256::digest(b"app"))?;
         fs::write(&exe, b"modified")?;
-        assert!(restore(dir, &exe).is_err() && !side.exists());
+        assert!(restore_fixture().is_err() && !side.exists());
         fs::write(&exe, b"app")?;
-        restore(dir, &exe)?;
+        restore_fixture()?;
         assert_eq!(
             fs::read_to_string(&side)?.trim(),
             hex::encode(Sha256::digest(b"app"))
         );
         fs::write(&side, b"mismatch")?;
-        restore(dir, &exe)?;
+        restore_fixture()?;
         assert_eq!(fs::read(side)?, b"mismatch");
         Ok(())
     }

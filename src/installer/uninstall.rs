@@ -17,6 +17,7 @@ pub const FILES: &[&str] = &[
     "Lucide-LICENSE.txt",
     "LICENSE.txt",
 ];
+pub const OPTIONAL_FILES: &[&str] = &["manifest.json", "manifest.sig"];
 
 pub fn digest_file(path: &Path) -> io::Result<String> {
     let mut hash = Sha256::new();
@@ -40,7 +41,12 @@ pub fn remove(registry: &str, expected: &Path) -> io::Result<()> {
             "Destination does not match the registered installation",
         ));
     }
-    for name in FILES.iter().copied().chain(["Uninstall.exe"]) {
+    for name in FILES
+        .iter()
+        .chain(OPTIONAL_FILES)
+        .copied()
+        .chain(["Uninstall.exe"])
+    {
         let path = folder.join(name);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => fs::remove_file(path)?,

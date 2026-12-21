@@ -9,7 +9,13 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
     Media::Audio::*,
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        RemoteDesktop::{
+            NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+            WTSUnRegisterSessionNotification,
+        },
+    },
     UI::{HiDpi::GetDpiForWindow, Shell::*, WindowsAndMessaging::*},
 };
 const ICON_SIZES: [i32; 12] = [16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80, 96];
@@ -151,7 +157,7 @@ struct Hook {
     icons: [[HICON; ICON_SIZES.len()]; 2],
     dpi: std::cell::Cell<u32>,
     light: std::cell::Cell<Option<bool>>,
-    events: async_channel::Sender<()>,
+    events: async_channel::Sender<bool>,
     taskbar: u32,
     installed: bool,
 }
@@ -169,10 +175,13 @@ unsafe extern "system" fn callback(
         if msg == WM_DPICHANGED {
             h.dpi.set(0);
         }
+        if msg == WM_WTSSESSION_CHANGE && w as u32 == WTS_SESSION_LOCK {
+            let _ = h.events.force_send(true);
+        }
         if msg == EVENT {
             match l as u32 {
                 WM_RBUTTONUP | WM_LBUTTONUP => {
-                    let _ = h.events.try_send(());
+                    let _ = h.events.try_send(false);
                 }
                 NIN_BALLOONUSERCLICK | WM_LBUTTONDBLCLK => show(hwnd),
                 _ => {}
@@ -193,6 +202,7 @@ unsafe extern "system" fn callback(
             let _ = relaunch(hwnd, None, false);
         }
         if msg == WM_NCDESTROY {
+            WTSUnRegisterSessionNotification(hwnd);
             Shell_NotifyIconW(
                 NIM_DELETE,
                 &tray_icon(hwnd, h.icons[h.light.get().unwrap_or(false) as usize][0]),
@@ -222,6 +232,7 @@ pub struct Desktop {
     popup: Option<WindowHandle<Tray>>,
     overlay: Option<WindowHandle<Overlay>>,
     opening: bool,
+    sensitive_clipboard: std::cell::Cell<u32>,
 }
 impl Desktop {
     pub fn new(window: &Window, cx: &mut Context<Studio>) -> Self {
@@ -249,11 +260,23 @@ impl Desktop {
                     &tray_icon(hwnd, h.icons[h.light.get().unwrap_or(false) as usize][0]),
                 ) != 0;
             }
+            if !hwnd.is_null() {
+                WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+            }
             h
         };
         cx.spawn(async move |this, cx| {
-            while rx.recv().await.is_ok() {
-                if this.update(cx, |s, cx| s.desktop.toggle(cx)).is_err() {
+            while let Ok(lock) = rx.recv().await {
+                if this
+                    .update(cx, |s, cx| {
+                        if lock {
+                            s.request_session_lock(cx);
+                        } else {
+                            s.desktop.toggle(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -265,7 +288,29 @@ impl Desktop {
             popup: None,
             overlay: None,
             opening: false,
+            sensitive_clipboard: std::cell::Cell::new(0),
         }
+    }
+    pub(crate) fn copy_sensitive(
+        &self,
+        value: &str,
+        cx: &mut Context<Studio>,
+    ) -> std::io::Result<()> {
+        use crate::session_guard::{self, CLIPBOARD_LIFETIME};
+        let sequence = session_guard::write(self.hwnd, value)?;
+        self.sensitive_clipboard.set(sequence);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_, _| {
+            executor.timer(CLIPBOARD_LIFETIME).await;
+            for _ in 0..4 {
+                if session_guard::clear(sequence, CLIPBOARD_LIFETIME).is_ok() {
+                    break;
+                }
+                executor.timer(std::time::Duration::from_millis(250)).await;
+            }
+        })
+        .detach();
+        Ok(())
     }
     pub fn sync_icons(&self, light: bool) {
         if self.hwnd.is_null() {
@@ -529,9 +574,14 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        let sequence = self.sensitive_clipboard.get();
+        if sequence != 0 {
+            let _ = crate::session_guard::clear(sequence, crate::session_guard::CLIPBOARD_LIFETIME);
+        }
         // SAFETY: both Win32 functions also accept a destroyed HWND and will simply return false.
         unsafe {
             if !self.hwnd.is_null() {
+                WTSUnRegisterSessionNotification(self.hwnd);
                 RemoveWindowSubclass(self.hwnd, Some(callback), ID);
                 Shell_NotifyIconW(NIM_DELETE, &tray_icon(self.hwnd, null_mut()));
             }

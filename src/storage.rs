@@ -15,7 +15,10 @@ pub const TIMELINE: &str = "ra_studio_snapshot_timeline_v1";
 pub const TOUR: &str = "ra_studio_onboarding_done_v2";
 pub const FLOAT: &str = "ra_studio_show_floating_call_bar_v1";
 pub const NOTIFY: &str = "ra_studio_notif_settings_v1";
-pub const KEYS: [&str; 8] = [LANGUAGE, THEME, BOARD, VAULT, TIMELINE, TOUR, FLOAT, NOTIFY];
+pub const AUTO_LOCK: &str = "ra_studio_auto_lock_minutes";
+pub const KEYS: [&str; 9] = [
+    LANGUAGE, THEME, BOARD, VAULT, TIMELINE, TOUR, FLOAT, NOTIFY, AUTO_LOCK,
+];
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Column {
@@ -102,6 +105,22 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
+    Ok(())
+}
+pub(crate) fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("missing parent")?;
+    fs::create_dir_all(parent)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    crate::vault::private(path)?;
+    let original_length = file.metadata()?.len();
+    if let Err(error) = file.write_all(bytes) {
+        file.set_len(original_length)?;
+        return Err(error.into());
+    }
+    file.sync_all()?;
     Ok(())
 }
 fn decode(bytes: &[u8]) -> Option<String> {
@@ -365,7 +384,10 @@ impl Store {
                 let profile = src.join("security/profile.rastudio");
                 let target = dir.join("security/profile.rastudio");
                 if profile.try_exists()? && !target.try_exists()? {
-                    atomic(&target, &crate::vault::bounded(&profile, 22 * 1024 * 1024)?)?;
+                    atomic(
+                        &target,
+                        &crate::vault::bounded(&profile, crate::auth::MAX_PROFILE_BYTES)?,
+                    )?;
                 }
                 match legacy(src) {
                     Ok(p) => data = p,

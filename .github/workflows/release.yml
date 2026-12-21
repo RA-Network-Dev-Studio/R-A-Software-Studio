@@ -15,14 +15,20 @@ jobs:
     env:
       RA_FEEDBACK_PROXY_URL: ${{ vars.RA_FEEDBACK_PROXY_URL }}
       RA_ALLOW_PRIVATE_EMBEDDED_WEBHOOK: "0"
+      RA_REQUIRE_MANIFEST_SIGNATURE: "1"
     runs-on: windows-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - run: ./installer/test-signing-required.ps1
       - uses: ./.github/actions/velocity
       - id: version
         name: Validate Cargo version, ref and release notes
@@ -41,6 +47,14 @@ jobs:
             if ($LASTEXITCODE) { throw 'NSIS installation failed' }
           }
       - run: ./installer/package.ps1
+        env:
+          RA_MANIFEST_SIGNING_KEY_HEX: ${{ secrets.RA_MANIFEST_SIGNING_KEY_HEX }}
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Installer.exe
+            target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Setup.exe
+            target/RA-Studio-Velocity-${{ steps.version.outputs.version }}-Portable.zip
       - run: ./scripts/scan-secrets.ps1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

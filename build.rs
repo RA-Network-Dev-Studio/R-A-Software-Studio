@@ -2,6 +2,25 @@
 mod secret;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use zeroize::{Zeroize, Zeroizing};
+fn manifest_public_key() {
+    const PATH: &str = "src/integrity-public-key.hex";
+    let public = include_str!("src/integrity-public-key.hex").trim();
+    assert!(
+        public.len() == 64
+            && public
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "Invalid pinned Ed25519 public key"
+    );
+    println!("cargo:rerun-if-changed={PATH}");
+    println!("cargo:rustc-env=RA_MANIFEST_PUBLIC_KEY_HEX={public}");
+    println!("cargo:rerun-if-env-changed=RA_REQUIRE_MANIFEST_SIGNATURE");
+    if std::env::var("PROFILE").as_deref() == Ok("release")
+        && std::env::var("RA_REQUIRE_MANIFEST_SIGNATURE").as_deref() == Ok("1")
+    {
+        println!("cargo:rustc-env=RA_MANIFEST_SIGNATURE_REQUIRED=1");
+    }
+}
 fn user_secret(value: &str) -> Option<Zeroizing<String>> {
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let mut bytes = STANDARD.decode(value.strip_prefix("dpapi:")?).ok()?;
@@ -107,6 +126,7 @@ fn feedback() {
     std::fs::write(out.join("feedback.bin"), data).expect("feedback build data");
 }
 fn main() {
+    manifest_public_key();
     feedback();
     println!("cargo:rerun-if-changed=assets/velocity-dark.ico");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
@@ -115,8 +135,8 @@ fn main() {
         res.append_rc_content("STRINGTABLE\nBEGIN\n  101 \"R&A Studio Velocity\"\nEND\n")
             .set_icon("assets/velocity-dark.ico")
             .set_icon_with_id("assets/velocity-light.ico", "2")
-            .set_version_info(winresource::VersionInfo::FILEVERSION, 0x000100000000000a)
-            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, 0x000100000000000a)
+            .set_version_info(winresource::VersionInfo::FILEVERSION, 0x0001000000010000)
+            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, 0x0001000000010000)
             .set("FileVersion", concat!("v", env!("CARGO_PKG_VERSION")))
             .set("ProductVersion", concat!("v", env!("CARGO_PKG_VERSION")))
             .set("ProductName", "R&A Studio Velocity")
