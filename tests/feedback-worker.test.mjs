@@ -54,7 +54,7 @@ test("relay requires bindings unless fallback is explicit and resets quotas afte
   const delivery = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
   assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), env)).status, 204);
   assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), {})).status, 503);
-  const disabled = { ...env, ALLOW_IN_MEMORY_RATE_LIMIT: "0" };
+  const disabled = { DISCORD_WEBHOOK_URL: env.DISCORD_WEBHOOK_URL };
   assert.equal((await post("/", disabled)).status, 503);
   assert.equal((await worker.fetch(new Request("https://relay.invalid/feedback", { method: "HEAD" }), disabled)).status, 503);
   for (const route of ["/", "/feedback", "/", "/feedback", "/"]) assert.equal((await post(route)).status, 204);
