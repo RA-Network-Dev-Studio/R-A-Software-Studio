@@ -191,7 +191,7 @@ impl Studio {
         self.tab_motion = None;
         if page == Page::Login {
             if let Err(e) = self.state.lock() {
-                self.state.status = e.to_string();
+                self.state.report_error(&e);
                 return;
             }
             self.stop_session();
@@ -932,18 +932,22 @@ impl Render for Studio {
                     row()
                         .flex_shrink_0()
                         .w_full()
-                        .h(px(28.))
+                        .min_h(px(28.))
                         .border_t_1()
                         .border_color(paint(LINE))
                         .px(px(12.))
                         .bg(paint(PANEL))
                         .child(icon(glyph!("x"), 12., MUTED))
                         .child(div().flex_1())
-                        .child(label(self.state.status.clone(), 12., TEXT).truncate())
+                        .child(self.status_view(cx))
                         .id("status-line")
                         .cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.state.status.clear();
+                            if s.state.status
+                                != crate::locale::typed(crate::locale::Message::ErrorFailed)
+                            {
+                                s.state.status.clear();
+                            }
                             cx.notify()
                         })),
                 )

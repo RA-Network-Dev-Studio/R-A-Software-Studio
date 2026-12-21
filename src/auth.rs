@@ -614,7 +614,9 @@ impl Auth {
             }
             Action::Login => {
                 let wait = self.until.saturating_duration_since(Instant::now());
-                ensure!(wait.is_zero(), "נסה שוב בעוד {} שניות", wait.as_secs() + 1);
+                if !wait.is_zero() {
+                    return Err(crate::locale::RetryLogin(wait.as_secs() + 1).into());
+                }
                 match Envelope::read(&path)?.unlock(password) {
                     Ok(mut s) => {
                         self.attach_recovery_key(&mut s)?;
@@ -631,7 +633,7 @@ impl Auth {
                         if self.failures >= 2 {
                             let secs = (1u64 << (self.failures - 2).min(5)).min(30);
                             self.until = Instant::now() + Duration::from_secs(secs);
-                            bail!("סיסמה שגויה. נסה שוב בעוד {secs} שניות")
+                            return Err(crate::locale::RetryLogin(secs).into());
                         }
                         bail!(INVALID)
                     }

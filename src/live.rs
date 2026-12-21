@@ -882,7 +882,7 @@ impl Studio {
     }
     pub fn record(&mut self, v: V) -> bool {
         if let Err(e) = merge(&mut self.state.store, &v) {
-            self.state.status = e.to_string();
+            self.state.report_error(&e);
             return false;
         }
         self.send(v);
@@ -1111,7 +1111,14 @@ impl Studio {
                     )),
             );
         if let Some(fingerprint) = self.live.peer["fingerprint"].as_str() {
-            g = g.child(mono(format!("SHA-256  {fingerprint}"), 11., MUTED).whitespace_normal());
+            g = g.child(
+                mono(
+                    format!("SHA-256  {}", crate::locale::isolate(fingerprint)),
+                    11.,
+                    MUTED,
+                )
+                .whitespace_normal(),
+            );
         }
         if !self.live.issue.is_empty() {
             g = g.child(label(self.live.issue.clone(), 12., AMBER).whitespace_normal())
@@ -1133,9 +1140,15 @@ impl Studio {
                         .to_string()
                 })
                 .unwrap_or_else(|| crate::locale::message("device.date_unknown").to_owned());
-            let mut device = row()
-                .gap(px(12.))
-                .child(label(format!("{name}  ·  {ip}"), 13., TEXT));
+            let mut device = row().gap(px(12.)).child(label(
+                format!(
+                    "{}  ·  {}",
+                    crate::locale::isolate(&name),
+                    crate::locale::isolate(&ip)
+                ),
+                13.,
+                TEXT,
+            ));
             if pinned {
                 device = device
                     .child(label(
@@ -1472,7 +1485,7 @@ impl Studio {
         panel().absolute().bottom(px(20.)).left(px(20.)).w(px(450.))
             .p(px(16.)).gap(px(10.)).border_color(paint(BLUE)).shadow_lg().occlude()
             .child(bold(crate::locale::message("pair.new_device"), 16., TEXT))
-            .child(label(format!("{name} · {ip}"), 13., MUTED).whitespace_normal())
+            .child(label(format!("{} · {}", crate::locale::isolate(name), crate::locale::isolate(ip)), 13., MUTED).whitespace_normal())
             .child(label(crate::locale::message("pair.compare_codes"), 12., AMBER).whitespace_normal())
             .child(center().w_full().py(px(8.)).child(mono(text(peer, "sas").to_owned(), 30., BLUE)))
             .child(label(crate::locale::message("pair.fingerprint"), 11., MUTED))
@@ -2175,7 +2188,7 @@ impl Studio {
                                                             s.state.store.put(TIMELINE, &v)
                                                         })
                                                     {
-                                                        s.state.status = e.to_string();
+                                                        s.state.report_error(&e);
                                                         return;
                                                     }
                                                 }

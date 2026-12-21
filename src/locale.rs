@@ -28,191 +28,136 @@ pub fn light() -> bool {
 pub fn english() -> bool {
     EN.get()
 }
-pub fn message(key: &'static str) -> &'static str {
-    match (english(), key) {
-        (true, "sync.receive_only") => "Receive only",
-        (false, "sync.receive_only") => "קבלה בלבד",
-        (true, "sync.receive_only_active") => "Receive-only mode is active",
-        (false, "sync.receive_only_active") => "מצב קבלה בלבד פעיל",
-        (true, "sync.two_way_active") => "Two-way sync is active",
-        (false, "sync.two_way_active") => "הסנכרון הדו־כיווני פעיל",
-        (true, "sync.approval_notice") => "Changes from peers wait for your approval",
-        (false, "sync.approval_notice") => "שינויים מעמיתים ממתינים לאישורך",
-        (true, "sync.pending_approvals") => "Incoming changes awaiting approval",
-        (false, "sync.pending_approvals") => "שינויים נכנסים ממתינים לאישור",
-        (true, "sync.approve") => "Approve",
-        (false, "sync.approve") => "אישור",
-        (true, "sync.reject") => "Reject",
-        (false, "sync.reject") => "דחייה",
-        (true, "sync.keep_local") => "Keep local",
-        (false, "sync.keep_local") => "השאר מקומי",
-        (true, "sync.accept_remote") => "Accept remote",
-        (false, "sync.accept_remote") => "קבל מרוחק",
-        (true, "sync.compare") => "Compare",
-        (false, "sync.compare") => "פתח השוואה",
-        (true, "sync.compare_title") => "Conflict comparison",
-        (false, "sync.compare_title") => "השוואת קבצים",
-        (true, "sync.compare_local") => "Local version",
-        (false, "sync.compare_local") => "הגרסה המקומית",
-        (true, "sync.compare_remote") => "Remote version",
-        (false, "sync.compare_remote") => "הגרסה המרוחקת",
-        (true, "sync.close_compare") => "Close comparison",
-        (false, "sync.close_compare") => "סגור השוואה",
-        (true, "sync.compare_text_only") => "Comparison is available for text files only.",
-        (false, "sync.compare_text_only") => "השוואה זמינה לקובצי טקסט בלבד.",
-        (true, "sync.conflict_invalid") => "The conflict details are invalid.",
-        (false, "sync.conflict_invalid") => "פרטי ההתנגשות אינם תקינים.",
-        (true, "sync.conflict_changed") => {
-            "A file changed during conflict resolution; review it and try again."
+macro_rules! catalog {
+    ($(($variant:ident, $key:literal, $en:literal, $he:literal),)*) => {
+        #[derive(Clone, Copy)]
+        pub enum Message { $($variant,)* }
+        pub fn typed(key: Message) -> &'static str {
+            match key { $(Message::$variant => if english() { $en } else { $he },)* }
         }
-        (false, "sync.conflict_changed") => "קובץ השתנה במהלך פתרון ההתנגשות; בדקו אותו ונסו שוב.",
-        (true, "sync.conflict_unavailable") => "The preserved remote copy is unavailable.",
-        (false, "sync.conflict_unavailable") => "העותק המרוחק שנשמר אינו זמין.",
-        (true, "sync.conflict_copy_failed") => "Could not create a unique conflict copy.",
-        (false, "sync.conflict_copy_failed") => "לא ניתן ליצור עותק התנגשות ייחודי.",
-        (true, "sync.conflict_receive_only") => {
-            "Receive-only mode cannot publish a local conflict resolution."
+        pub fn message(key: &'static str) -> &'static str {
+            match key { $($key => typed(Message::$variant),)* _ => key }
         }
-        (false, "sync.conflict_receive_only") => {
-            "במצב קבלה בלבד אי אפשר להפיץ פתרון מקומי להתנגשות."
-        }
-        (true, "sync.skipped_files") => "Skipped files",
-        (false, "sync.skipped_files") => "קבצים שדולגו",
-        (true, "sync.skipped_ignore") => "Ignored by a workspace rule",
-        (false, "sync.skipped_ignore") => "הוחרג לפי כלל בתיקייה",
-        (true, "sync.skipped_size") => "Larger than 15 MB",
-        (false, "sync.skipped_size") => "גדול מ־15 MB",
-        (true, "sync.ignore_invalid") => "Could not read the workspace ignore rules.",
-        (false, "sync.ignore_invalid") => "לא ניתן לקרוא את כללי ההתעלמות בתיקייה.",
-        (true, "sync.update") => "Update",
-        (false, "sync.update") => "עדכון",
-        (true, "sync.remove") => "Remove",
-        (false, "sync.remove") => "מחיקה",
-        (true, "sync.create_directory") => "Create directory",
-        (false, "sync.create_directory") => "יצירת תיקייה",
-        (true, "sync.remove_directory") => "Remove directory",
-        (false, "sync.remove_directory") => "מחיקת תיקייה",
-        (true, "pair.new_device") => "New unpinned device",
-        (false, "pair.new_device") => "מכשיר חדש שטרם אומת",
-        (true, "pair.compare_codes") => {
-            "Compare this six-digit code on both devices before approving."
-        }
-        (false, "pair.compare_codes") => "השוו את הקוד בן שש הספרות בשני המכשירים לפני האישור.",
-        (true, "pair.fingerprint") => "Peer public-key fingerprint (SHA-256)",
-        (false, "pair.fingerprint") => "טביעת מפתח ציבורי של העמית (SHA-256)",
-        (true, "pair.approve") => "Approve device",
-        (false, "pair.approve") => "אישור מכשיר",
-        (true, "pair.reject") => "Reject",
-        (false, "pair.reject") => "דחייה",
-        (true, "peer.key_changed") => {
-            "Device key changed — possible MITM impersonation; connection blocked."
-        }
-        (false, "peer.key_changed") => "מפתח המכשיר השתנה — חשד להתחזות (MITM); החיבור נחסם.",
-        (true, "peer.trust_changed") => "Peer trust changed during pairing; connection cancelled.",
-        (false, "peer.trust_changed") => "מפתח האמון השתנה במהלך האימות; החיבור בוטל.",
-        (true, "peer.pairing_declined") => {
-            "Peer pairing was declined or expired; reconnect manually to try again."
-        }
-        (false, "peer.pairing_declined") => {
-            "בקשת הצימוד נדחתה או פג תוקפה; יש לנסות להתחבר מחדש ידנית."
-        }
-        (true, "device.pinned_on") => "Pinned on",
-        (false, "device.pinned_on") => "תאריך הצמדה",
-        (true, "device.date_unknown") => "date unavailable",
-        (false, "device.date_unknown") => "התאריך אינו ידוע",
-        (true, "device.unpinned") => "Not yet trusted",
-        (false, "device.unpinned") => "טרם אומת",
-        (true, "device.forget") => "Forget device",
-        (false, "device.forget") => "שכח מכשיר",
-        (true, "device.forget_title") => "Forget this device?",
-        (false, "device.forget_title") => "לשכוח את המכשיר הזה?",
-        (true, "device.forget_confirm") => "This removes its trust pin:",
-        (false, "device.forget_confirm") => "פעולה זו תסיר את מפתח האמון של:",
-        (true, "device.cancel") => "Cancel",
-        (false, "device.cancel") => "ביטול",
-        (true, "device.forgotten") => "Device trust pin removed.",
-        (false, "device.forgotten") => "מפתח האמון של המכשיר הוסר.",
-        (true, "device.identity_unavailable") => "Peer identity is unavailable.",
-        (false, "device.identity_unavailable") => "זהות המכשיר אינה זמינה.",
-        (true, "device.not_pinned") => "This device has no trust pin.",
-        (false, "device.not_pinned") => "למכשיר זה אין מפתח אמון שמור.",
-        (true, "device.connect") => "Connect",
-        (false, "device.connect") => "חיבור",
-        (true, "security.local_unsigned") => "Local Verification (Unsigned)",
-        (false, "security.local_unsigned") => "אימות מקומי (ללא חתימת Authenticode)",
-        (true, "security.verified_signed") => "Verified & Signed",
-        (false, "security.verified_signed") => "מאומת וחתום",
-        (true, "security.integrity_detail") => {
-            "Verify the signed Ed25519 manifest and the Authenticode publisher signature"
-        }
-        (false, "security.integrity_detail") => {
-            "אימות מניפסט Ed25519 חתום וחתימת המפיץ של Authenticode"
-        }
-        (true, "security.unsigned_advice") => {
-            "This build has local integrity data but no trusted publisher signature. Install a signed release for publisher verification."
-        }
-        (false, "security.unsigned_advice") => {
-            "לבנייה זו יש נתוני תקינות מקומיים אך אין חתימת מפיץ מהימנה. התקינו גרסה חתומה לאימות המפיץ."
-        }
-        (true, "security.scan_scope") => {
-            "Local checks only. Runtime memory contents are outside scope."
-        }
-        (false, "security.scan_scope") => "בדיקות מקומיות בלבד. תוכן הזיכרון בזמן ריצה אינו נבדק.",
-        (true, "security.crypto_kat") => "Cryptographic self-tests",
-        (false, "security.crypto_kat") => "בדיקות עצמיות קריפטוגרפיות",
-        (true, "security.crypto_kat_detail") => {
-            "Run AES-256-GCM, Argon2id, Ed25519, and Noise XX known-answer tests"
-        }
-        (false, "security.crypto_kat_detail") => {
-            "הרצת בדיקות Known-Answer עבור AES-256-GCM, Argon2id, Ed25519 ו־Noise XX"
-        }
-        (true, "recovery.restore_title") => "Restore with a recovery key",
-        (false, "recovery.restore_title") => "שחזור באמצעות מפתח שחזור",
-        (true, "recovery.restore_detail") => {
-            "Enter your recovery key and choose a new password for this profile."
-        }
-        (false, "recovery.restore_detail") => "הזינו מפתח שחזור ובחרו סיסמה חדשה לפרופיל.",
-        (true, "recovery.key_label") => "Recovery key",
-        (false, "recovery.key_label") => "מפתח שחזור",
-        (true, "recovery.new_password") => "New profile password",
-        (false, "recovery.new_password") => "סיסמה חדשה לפרופיל",
-        (true, "recovery.confirm_password") => "Confirm new password",
-        (false, "recovery.confirm_password") => "אימות סיסמה חדשה",
-        (true, "recovery.open") => "Restore with recovery key",
-        (false, "recovery.open") => "שחזור באמצעות מפתח שחזור",
-        (true, "recovery.restore") => "Restore profile",
-        (false, "recovery.restore") => "שחזור פרופיל",
-        (true, "recovery.cancel") => "Cancel",
-        (false, "recovery.cancel") => "ביטול",
-        (true, "recovery.password_mismatch") => "The new passwords do not match.",
-        (false, "recovery.password_mismatch") => "הסיסמאות החדשות אינן תואמות.",
-        (true, "recovery.title") => "Portable recovery key",
-        (false, "recovery.title") => "מפתח שחזור נייד",
-        (true, "recovery.detail") => {
-            "Create a one-time 256-bit key for restoring this profile on another computer."
-        }
-        (false, "recovery.detail") => "צרו מפתח חד־פעמי בן 256 סיביות לשחזור הפרופיל במחשב אחר.",
-        (true, "recovery.create") => "Create and show recovery key",
-        (false, "recovery.create") => "יצירה והצגת מפתח שחזור",
-        (true, "recovery.copy") => "Copy key",
-        (false, "recovery.copy") => "העתקת מפתח",
-        (true, "recovery.copied") => "Recovery key copied; store it somewhere safe.",
-        (false, "recovery.copied") => "מפתח השחזור הועתק; שמרו אותו במקום בטוח.",
-        (true, "recovery.dismiss") => "Hide key",
-        (false, "recovery.dismiss") => "הסתרת המפתח",
-        (true, "recovery.warning") => {
-            "This key is shown once. Anyone holding it can restore this profile."
-        }
-        (false, "recovery.warning") => "המפתח יוצג פעם אחת. כל מי שמחזיק בו יכול לשחזר את הפרופיל.",
-        (true, "snapshot.retention") => "Snapshot retention",
-        (false, "snapshot.retention") => "שמירת תמונות מצב",
-        (true, "snapshot.count") => "Maximum snapshots",
-        (false, "snapshot.count") => "מספר תמונות מצב מרבי",
-        (true, "snapshot.size") => "Maximum total size",
-        (false, "snapshot.size") => "נפח כולל מרבי",
-        _ => key,
+        #[cfg(test)]
+        const CATALOG: &[(&str, &str, &str)] = &[$(($key,$en,$he),)*];
+    };
+}
+catalog! {
+    (SyncReceiveOnly, "sync.receive_only", "Receive only", "קבלה בלבד"),
+    (SyncReceiveOnlyActive, "sync.receive_only_active", "Receive-only mode is active", "מצב קבלה בלבד פעיל"),
+    (SyncTwoWayActive, "sync.two_way_active", "Two-way sync is active", "הסנכרון הדו־כיווני פעיל"),
+    (SyncApprovalNotice, "sync.approval_notice", "Changes from peers wait for your approval", "שינויים מעמיתים ממתינים לאישורך"),
+    (SyncPendingApprovals, "sync.pending_approvals", "Incoming changes awaiting approval", "שינויים נכנסים ממתינים לאישור"),
+    (SyncApprove, "sync.approve", "Approve", "אישור"),
+    (SyncReject, "sync.reject", "Reject", "דחייה"),
+    (SyncKeepLocal, "sync.keep_local", "Keep local", "השאר מקומי"),
+    (SyncAcceptRemote, "sync.accept_remote", "Accept remote", "קבל מרוחק"),
+    (SyncCompare, "sync.compare", "Compare", "פתח השוואה"),
+    (SyncCompareTitle, "sync.compare_title", "Conflict comparison", "השוואת קבצים"),
+    (SyncCompareLocal, "sync.compare_local", "Local version", "הגרסה המקומית"),
+    (SyncCompareRemote, "sync.compare_remote", "Remote version", "הגרסה המרוחקת"),
+    (SyncCloseCompare, "sync.close_compare", "Close comparison", "סגור השוואה"),
+    (SyncCompareTextOnly, "sync.compare_text_only", "Comparison is available for text files only.", "השוואה זמינה לקובצי טקסט בלבד."),
+    (SyncConflictInvalid, "sync.conflict_invalid", "The conflict details are invalid.", "פרטי ההתנגשות אינם תקינים."),
+    (SyncConflictChanged, "sync.conflict_changed", "A file changed during conflict resolution; review it and try again.", "קובץ השתנה במהלך פתרון ההתנגשות; בדקו אותו ונסו שוב."),
+    (SyncConflictUnavailable, "sync.conflict_unavailable", "The preserved remote copy is unavailable.", "העותק המרוחק שנשמר אינו זמין."),
+    (SyncConflictCopyFailed, "sync.conflict_copy_failed", "Could not create a unique conflict copy.", "לא ניתן ליצור עותק התנגשות ייחודי."),
+    (SyncConflictReceiveOnly, "sync.conflict_receive_only", "Receive-only mode cannot publish a local conflict resolution.", "במצב קבלה בלבד אי אפשר להפיץ פתרון מקומי להתנגשות."),
+    (SyncSkippedFiles, "sync.skipped_files", "Skipped files", "קבצים שדולגו"),
+    (SyncSkippedIgnore, "sync.skipped_ignore", "Ignored by a workspace rule", "הוחרג לפי כלל בתיקייה"),
+    (SyncSkippedSize, "sync.skipped_size", "Larger than 15 MB", "גדול מ־15 MB"),
+    (SyncIgnoreInvalid, "sync.ignore_invalid", "Could not read the workspace ignore rules.", "לא ניתן לקרוא את כללי ההתעלמות בתיקייה."),
+    (SyncUpdate, "sync.update", "Update", "עדכון"),
+    (SyncRemove, "sync.remove", "Remove", "מחיקה"),
+    (SyncCreateDirectory, "sync.create_directory", "Create directory", "יצירת תיקייה"),
+    (SyncRemoveDirectory, "sync.remove_directory", "Remove directory", "מחיקת תיקייה"),
+    (PairNewDevice, "pair.new_device", "New unpinned device", "מכשיר חדש שטרם אומת"),
+    (PairCompareCodes, "pair.compare_codes", "Compare this six-digit code on both devices before approving.", "השוו את הקוד בן שש הספרות בשני המכשירים לפני האישור."),
+    (PairFingerprint, "pair.fingerprint", "Peer public-key fingerprint (SHA-256)", "טביעת מפתח ציבורי של העמית (SHA-256)"),
+    (PairApprove, "pair.approve", "Approve device", "אישור מכשיר"),
+    (PairReject, "pair.reject", "Reject", "דחייה"),
+    (PeerKeyChanged, "peer.key_changed", "Device key changed — possible MITM impersonation; connection blocked.", "מפתח המכשיר השתנה — חשד להתחזות (MITM); החיבור נחסם."),
+    (PeerTrustChanged, "peer.trust_changed", "Peer trust changed during pairing; connection cancelled.", "מפתח האמון השתנה במהלך האימות; החיבור בוטל."),
+    (PeerPairingDeclined, "peer.pairing_declined", "Peer pairing was declined or expired; reconnect manually to try again.", "בקשת הצימוד נדחתה או פג תוקפה; יש לנסות להתחבר מחדש ידנית."),
+    (DevicePinnedOn, "device.pinned_on", "Pinned on", "תאריך הצמדה"),
+    (DeviceDateUnknown, "device.date_unknown", "date unavailable", "התאריך אינו ידוע"),
+    (DeviceUnpinned, "device.unpinned", "Not yet trusted", "טרם אומת"),
+    (DeviceForget, "device.forget", "Forget device", "שכח מכשיר"),
+    (DeviceForgetTitle, "device.forget_title", "Forget this device?", "לשכוח את המכשיר הזה?"),
+    (DeviceForgetConfirm, "device.forget_confirm", "This removes its trust pin:", "פעולה זו תסיר את מפתח האמון של:"),
+    (DeviceCancel, "device.cancel", "Cancel", "ביטול"),
+    (DeviceForgotten, "device.forgotten", "Device trust pin removed.", "מפתח האמון של המכשיר הוסר."),
+    (DeviceIdentityUnavailable, "device.identity_unavailable", "Peer identity is unavailable.", "זהות המכשיר אינה זמינה."),
+    (DeviceNotPinned, "device.not_pinned", "This device has no trust pin.", "למכשיר זה אין מפתח אמון שמור."),
+    (DeviceConnect, "device.connect", "Connect", "חיבור"),
+    (SecurityLocalUnsigned, "security.local_unsigned", "Local Verification (Unsigned)", "אימות מקומי (ללא חתימת Authenticode)"),
+    (SecurityVerifiedSigned, "security.verified_signed", "Verified & Signed", "מאומת וחתום"),
+    (SecurityIntegrityDetail, "security.integrity_detail", "Verify the signed Ed25519 manifest and the Authenticode publisher signature", "אימות מניפסט Ed25519 חתום וחתימת המפיץ של Authenticode"),
+    (SecurityUnsignedAdvice, "security.unsigned_advice", "This build has local integrity data but no trusted publisher signature. Install a signed release for publisher verification.", "לבנייה זו יש נתוני תקינות מקומיים אך אין חתימת מפיץ מהימנה. התקינו גרסה חתומה לאימות המפיץ."),
+    (SecurityScanScope, "security.scan_scope", "Local checks only. Runtime memory contents are outside scope.", "בדיקות מקומיות בלבד. תוכן הזיכרון בזמן ריצה אינו נבדק."),
+    (SecurityCryptoKat, "security.crypto_kat", "Cryptographic self-tests", "בדיקות עצמיות קריפטוגרפיות"),
+    (SecurityCryptoKatDetail, "security.crypto_kat_detail", "Run AES-256-GCM, Argon2id, Ed25519, and Noise XX known-answer tests", "הרצת בדיקות Known-Answer עבור AES-256-GCM, Argon2id, Ed25519 ו־Noise XX"),
+    (RecoveryRestoreTitle, "recovery.restore_title", "Restore with a recovery key", "שחזור באמצעות מפתח שחזור"),
+    (RecoveryRestoreDetail, "recovery.restore_detail", "Enter your recovery key and choose a new password for this profile.", "הזינו מפתח שחזור ובחרו סיסמה חדשה לפרופיל."),
+    (RecoveryKeyLabel, "recovery.key_label", "Recovery key", "מפתח שחזור"),
+    (RecoveryNewPassword, "recovery.new_password", "New profile password", "סיסמה חדשה לפרופיל"),
+    (RecoveryConfirmPassword, "recovery.confirm_password", "Confirm new password", "אימות סיסמה חדשה"),
+    (RecoveryOpen, "recovery.open", "Restore with recovery key", "שחזור באמצעות מפתח שחזור"),
+    (RecoveryRestore, "recovery.restore", "Restore profile", "שחזור פרופיל"),
+    (RecoveryCancel, "recovery.cancel", "Cancel", "ביטול"),
+    (RecoveryPasswordMismatch, "recovery.password_mismatch", "The new passwords do not match.", "הסיסמאות החדשות אינן תואמות."),
+    (RecoveryTitle, "recovery.title", "Portable recovery key", "מפתח שחזור נייד"),
+    (RecoveryDetail, "recovery.detail", "Create a one-time 256-bit key for restoring this profile on another computer.", "צרו מפתח חד־פעמי בן 256 סיביות לשחזור הפרופיל במחשב אחר."),
+    (RecoveryCreate, "recovery.create", "Create and show recovery key", "יצירה והצגת מפתח שחזור"),
+    (RecoveryCopy, "recovery.copy", "Copy key", "העתקת מפתח"),
+    (RecoveryCopied, "recovery.copied", "Recovery key copied; store it somewhere safe.", "מפתח השחזור הועתק; שמרו אותו במקום בטוח."),
+    (RecoveryDismiss, "recovery.dismiss", "Hide key", "הסתרת המפתח"),
+    (RecoveryWarning, "recovery.warning", "This key is shown once. Anyone holding it can restore this profile.", "המפתח יוצג פעם אחת. כל מי שמחזיק בו יכול לשחזר את הפרופיל."),
+    (SnapshotRetention, "snapshot.retention", "Snapshot retention", "שמירת תמונות מצב"),
+    (SnapshotCount, "snapshot.count", "Maximum snapshots", "מספר תמונות מצב מרבי"),
+    (SnapshotSize, "snapshot.size", "Maximum total size", "נפח כולל מרבי"),
+    (ErrorFailed, "error.failed", "The operation could not be completed.", "לא ניתן להשלים את הפעולה."),
+    (ErrorDetails, "error.details", "Technical details", "פרטים טכניים"),
+    (ErrorCopy, "error.copy", "Copy diagnostics", "העתק אבחון"),
+}
+
+pub fn isolate(value: impl AsRef<str>) -> String {
+    format!("\u{2068}{}\u{2069}", value.as_ref())
+}
+
+#[derive(Debug)]
+pub struct RetryLogin(pub u64);
+impl std::fmt::Display for RetryLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Login temporarily limited for {} s", self.0)
     }
 }
+impl std::error::Error for RetryLogin {}
+pub fn retry_login(seconds: u64) -> String {
+    if english() {
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        format!("Try again in {seconds} {unit}.")
+    } else if seconds == 1 {
+        "נסו שוב בעוד שנייה.".into()
+    } else {
+        format!("נסו שוב בעוד {} שניות.", isolate(seconds.to_string()))
+    }
+}
+#[cfg(test)]
+#[test]
+fn bilingual_catalog_is_complete_and_isolates_inline_values() {
+    let mut keys = std::collections::HashSet::new();
+    for (key, en, he) in CATALOG {
+        assert!(keys.insert(key) && !en.is_empty() && !he.is_empty());
+        assert!(
+            he.chars().any(|c| ('\u{0590}'..='\u{05ff}').contains(&c)),
+            "{key}"
+        );
+    }
+    assert_eq!(isolate("100.64.0.1"), "\u{2068}100.64.0.1\u{2069}");
+    assert!(retry_login(3).contains(&isolate("3")));
+}
+
 pub fn color(token: u32) -> u32 {
     if !LIGHT.get() {
         return token;

@@ -32,6 +32,8 @@ pub struct Account {
     pub store: Store,
     pub(crate) auth: Option<Auth>,
     pub status: String,
+    diagnostic: Option<String>,
+    show_diagnostic: bool,
     pub busy: bool,
     pub(crate) input: Option<Field>,
     pub draft_title: String,
@@ -69,6 +71,28 @@ fn image(value: Option<&str>) -> Option<Arc<Image>> {
     )))
 }
 impl Account {
+    pub(crate) fn report_error(&mut self, error: &anyhow::Error) {
+        use crate::locale::{Message, RetryLogin, retry_login, typed};
+        self.show_diagnostic = false;
+        if let Some(retry) = error.downcast_ref::<RetryLogin>() {
+            self.status = retry_login(retry.0);
+            self.diagnostic = None;
+            return;
+        }
+        self.status = typed(Message::ErrorFailed).into();
+        self.diagnostic = Some(error.downcast_ref::<std::io::Error>().map_or_else(
+            || format!("{} · Operation failed", crate::engine::VERSION),
+            |io| {
+                format!(
+                    "{} · I/O {:?} · OS code {:?}",
+                    crate::engine::VERSION,
+                    io.kind(),
+                    io.raw_os_error()
+                )
+            },
+        ));
+    }
+
     pub fn new() -> Self {
         let mut store = Store::load().unwrap_or_else(|e| fatal(e));
         let mut auth = Auth::open(&store.dir).unwrap_or_else(|e| fatal(e));
@@ -89,6 +113,8 @@ impl Account {
             store,
             auth: Some(auth),
             status: String::new(),
+            diagnostic: None,
+            show_diagnostic: false,
             busy: false,
             input: None,
             draft_title: String::new(),
@@ -262,9 +288,11 @@ impl Studio {
                 if this.state.busy {
                     return;
                 }
-                this.state.status.clear();
+                if !matches!(id, "technical-details" | "copy-diagnostics") {
+                    this.state.status.clear();
+                }
                 if let Err(e) = action(this, cx) {
-                    this.state.status = e.to_string();
+                    this.state.report_error(&e);
                 }
                 cx.notify();
             }))
@@ -563,7 +591,7 @@ impl Studio {
                             v.engine = Self::start_engine(&v.state, cx);
                         }
                     }
-                    v.state.status = e.to_string();
+                    v.state.report_error(&e);
                     v.state.input = Some(Field::Password);
                     if changed {
                         v.state.confirm = Default::default();
@@ -597,7 +625,7 @@ impl Studio {
                             .and_then(|key| v.state.store.enable_password(key))
                         {
                             let _ = v.state.lock();
-                            v.state.status = e.to_string();
+                            v.state.report_error(&e);
                             v.page = Page::Login;
                             cx.notify();
                             return;
@@ -890,6 +918,41 @@ impl Studio {
                 Ok(())
             },
         )
+    }
+    pub(crate) fn status_view(&self, cx: &Context<Self>) -> Div {
+        use crate::locale::{Message, typed};
+        let details = self
+            .state
+            .diagnostic
+            .as_ref()
+            .filter(|_| self.state.status == typed(Message::ErrorFailed));
+        col()
+            .gap(px(4.))
+            .child(label(self.state.status.clone(), 12., AMBER).whitespace_normal())
+            .when_some(details, |view, details| {
+                let copy = details.clone();
+                view.child(self.button(
+                    "technical-details",
+                    center().child(label(typed(Message::ErrorDetails), 12., BLUE)),
+                    cx,
+                    |studio, _| {
+                        studio.state.show_diagnostic = !studio.state.show_diagnostic;
+                        Ok(())
+                    },
+                ))
+                .when(self.state.show_diagnostic, |view| {
+                    view.child(mono(details.clone(), 11., MUTED))
+                        .child(self.button(
+                            "copy-diagnostics",
+                            center().child(label(typed(Message::ErrorCopy), 12., BLUE)),
+                            cx,
+                            move |_, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                Ok(())
+                            },
+                        ))
+                })
+            })
     }
     pub fn auth_form(&self, cx: &Context<Self>) -> Div {
         let reg = self.state.register();
