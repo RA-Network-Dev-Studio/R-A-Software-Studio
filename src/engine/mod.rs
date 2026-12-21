@@ -33,31 +33,77 @@ fn join_failure(task: &str, failure: tokio::task::JoinError) -> anyhow::Error {
     }
 }
 type Tx = mpsc::Sender<Event>;
+#[derive(Clone, Copy, Debug, Default)]
+struct FilePolicy {
+    generation: u64,
+    paused: bool,
+}
+impl FilePolicy {
+    fn allows(self, generation: u64) -> bool {
+        !self.paused && self.generation == generation
+    }
+}
+#[derive(Debug)]
+struct QueuedFile {
+    generation: u64,
+    message: Arc<V>,
+}
 #[derive(Debug)]
 struct Client {
     control: mpsc::Sender<Arc<V>>,
-    files: mpsc::Sender<Arc<V>>,
+    files: mpsc::Sender<QueuedFile>,
+    file_policy: tokio::sync::watch::Sender<FilePolicy>,
+}
+struct ClientOutput {
+    control: mpsc::Receiver<Arc<V>>,
+    files: mpsc::Receiver<QueuedFile>,
+    file_policy: tokio::sync::watch::Receiver<FilePolicy>,
 }
 impl Client {
+    fn channel(capacity: usize) -> (Self, ClientOutput) {
+        let (control, control_rx) = mpsc::channel(capacity);
+        let (files, files_rx) = mpsc::channel(capacity);
+        let (file_policy, policy_rx) = tokio::sync::watch::channel(FilePolicy::default());
+        (
+            Self {
+                control,
+                files,
+                file_policy,
+            },
+            ClientOutput {
+                control: control_rx,
+                files: files_rx,
+                file_policy: policy_rx,
+            },
+        )
+    }
+    fn pause_files(&self, paused: bool) {
+        self.file_policy.send_if_modified(|policy| {
+            if policy.paused == paused {
+                return false;
+            }
+            policy.generation = policy.generation.wrapping_add(1);
+            policy.paused = paused;
+            true
+        });
+    }
     fn try_send(&self, message: Arc<V>) -> bool {
-        let sender = if text(&message, "type") == "FILE_SYNC_EVENT" {
-            &self.files
+        if text(&message, "type") == "FILE_SYNC_EVENT" {
+            let policy = *self.file_policy.borrow();
+            !policy.paused
+                && self
+                    .files
+                    .try_send(QueuedFile {
+                        generation: policy.generation,
+                        message,
+                    })
+                    .is_ok()
         } else {
-            &self.control
-        };
-        sender.try_send(message).is_ok()
+            self.control.try_send(message).is_ok()
+        }
     }
     fn is_closed(&self) -> bool {
         self.control.is_closed()
-    }
-}
-#[cfg(test)]
-impl From<mpsc::Sender<Arc<V>>> for Client {
-    fn from(control: mpsc::Sender<Arc<V>>) -> Self {
-        Self {
-            files: control.clone(),
-            control,
-        }
     }
 }
 const MAX_PAIRING_QUEUE: usize = 16;
@@ -515,6 +561,9 @@ impl Hub {
         }
     }
     fn peer_send(&self, m: V) {
+        if self.disk.receive_only() && text(&m, "type") == "FILE_SYNC_EVENT" {
+            return;
+        }
         if let Some((id, _)) = &self.peer
             && let Some((_, tx)) = self.clients.get(id)
             && !tx.try_send(Arc::new(m))
@@ -531,7 +580,15 @@ impl Hub {
         self.peer_send(peer_event);
         self.publish(event);
     }
+    fn update_file_policy(&self) {
+        if let Some((id, _)) = &self.peer
+            && let Some((_, client)) = self.clients.get(id)
+        {
+            client.pause_files(self.disk.root.is_none() || self.disk.receive_only());
+        }
+    }
     fn resume(&mut self, ready: bool) -> Result<()> {
+        self.update_file_policy();
         let Some((_, p)) = &self.peer else {
             return Ok(());
         };
@@ -551,6 +608,9 @@ impl Hub {
         self.pump_replay()
     }
     fn pump_replay(&mut self) -> Result<()> {
+        if self.disk.root.is_none() || self.disk.receive_only() {
+            return Ok(());
+        }
         let Some((id, peer)) = &self.peer else {
             return Ok(());
         };
@@ -572,7 +632,11 @@ impl Hub {
             if let Some(index) = index
                 && let Some(message) = block_in_place(|| self.disk.replay_event(peer, index))?
             {
-                permit.send(Arc::new(message));
+                let generation = tx.file_policy.borrow().generation;
+                permit.send(QueuedFile {
+                    generation,
+                    message: Arc::new(message),
+                });
             }
         }
         Ok(())
@@ -902,6 +966,7 @@ impl Hub {
                             "watch setup failed: {e}; disk reset failed: {reset_error}"
                         )));
                     }
+                    self.update_file_policy();
                     self.publish(json!({"type":"WATCH_STATUS","active":false,"folderPath":null,"error":e.to_string(),"timestamp":now()}));
                     return Ok(());
                 }
@@ -920,6 +985,7 @@ impl Hub {
                             "watch state load failed: {e}; disk reset failed: {reset_error}"
                         )));
                     }
+                    self.update_file_policy();
                     self.publish(json!({"type":"WATCH_STATUS","active":false,"folderPath":null,"error":e.to_string(),"timestamp":now()}));
                     return Ok(());
                 }
@@ -937,13 +1003,21 @@ impl Hub {
                 );
                 self.resume(true)?;
             }
-            "SET_RECEIVE_ONLY" => {
-                match block_in_place(|| self.disk.set_receive_only(v["enabled"] == true)) {
-                    Ok(()) => self.publish(json!({"type":"RECEIVE_ONLY_STATUS","enabled":self.disk.receive_only(),"timestamp":now()})),
+            "SET_RECEIVE_ONLY" if role == Role::Ui => {
+                let enabled = v["enabled"] == true;
+                let changed = self.disk.receive_only() != enabled;
+                match block_in_place(|| self.disk.set_receive_only(enabled)) {
+                    Ok(()) => {
+                        self.update_file_policy();
+                        self.publish(json!({"type":"RECEIVE_ONLY_STATUS","enabled":enabled,"timestamp":now()}));
+                        if changed && !enabled {
+                            self.resume(false)?;
+                        }
+                    }
                     Err(failure) => self.publish(error(failure)),
                 }
             }
-            "APPROVE_PENDING_FILE" => {
+            "APPROVE_PENDING_FILE" if role == Role::Ui => {
                 let id = text(&v, "id");
                 match block_in_place(|| self.disk.approve_pending(id)) {
                     Ok(()) => self.publish(
@@ -952,7 +1026,7 @@ impl Hub {
                     Err(failure) => self.publish(error(failure)),
                 }
             }
-            "REJECT_PENDING_FILE" => {
+            "REJECT_PENDING_FILE" if role == Role::Ui => {
                 let id = text(&v, "id");
                 match block_in_place(|| self.disk.reject_pending(id)) {
                     Ok(()) => self.publish(
@@ -1471,7 +1545,9 @@ async fn run(
     health.tick().await;
     loop {
         let watching = h.main.watch.is_some() || h.core.watch.is_some();
-        let ticking = watching || h.disk.queue.save_pending() || !h.replay_pending.is_empty();
+        let ticking = watching
+            || h.disk.queue.save_pending()
+            || (!h.disk.receive_only() && !h.replay_pending.is_empty());
         let deadline = [
             h.main.next.filter(|_| !h.main.scanning),
             h.core.next.filter(|_| !h.core.scanning),

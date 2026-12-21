@@ -287,6 +287,12 @@ fn link(md: &fs::Metadata) -> bool {
         md.is_symlink()
     }
 }
+fn short_alias(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    stem.rsplit_once('~').is_some_and(|(prefix, suffix)| {
+        !prefix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
 fn target(root: &Path, rel: &str, core: bool) -> Result<PathBuf> {
     ensure!(
         !rel.starts_with("..") && rel.encode_utf16().count() <= 1024,
@@ -297,6 +303,7 @@ fn target(root: &Path, rel: &str, core: bool) -> Result<PathBuf> {
         !link(&fs::symlink_metadata(root)?) && root.is_dir(),
         "invalid root"
     );
+    let canonical_root = root.canonicalize()?;
     for name in rel.split(['/', '\\']) {
         let stem = name
             .split('.')
@@ -308,6 +315,7 @@ fn target(root: &Path, rel: &str, core: bool) -> Result<PathBuf> {
                 && !name.ends_with([' ', '.'])
                 && !name.contains([':', '\0'])
                 && !ignored(name, core)
+                && !short_alias(name)
                 && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
                 && !((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4),
             "unsafe file"
@@ -316,10 +324,21 @@ fn target(root: &Path, rel: &str, core: bool) -> Result<PathBuf> {
         match fs::symlink_metadata(&p) {
             Ok(md) => {
                 ensure!(!link(&md), "link");
+                let canonical = p.canonicalize()?;
+                ensure!(canonical.starts_with(&canonical_root), "outside root");
+                let actual = canonical
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("invalid canonical name")?;
                 ensure!(
-                    p.canonicalize()?.starts_with(root.canonicalize()?),
-                    "outside root"
-                )
+                    !ignored(actual, core) && !short_alias(actual),
+                    "unsafe file"
+                );
+                ensure!(
+                    name.to_lowercase() == actual.to_lowercase(),
+                    "ambiguous file name"
+                );
+                p.set_file_name(actual);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -1112,8 +1131,12 @@ impl Disk {
         approvals.sort_by_key(|approval| approval.created_at);
         approvals.into_iter().map(approval_event).collect()
     }
-    fn requires_approval(&self, relative_path: &str) -> bool {
-        self.receive_only || sensitive_path(relative_path)
+    fn requires_approval(&self, root: &Path, relative_path: &str, target: &Path) -> Result<bool> {
+        let resolved = target
+            .strip_prefix(root)?
+            .to_str()
+            .context("invalid canonical path")?;
+        Ok(self.receive_only || sensitive_path(relative_path) || sensitive_path(resolved))
     }
     fn store_approval(
         &mut self,
@@ -1638,7 +1661,7 @@ impl Disk {
         );
         let p = target(root, rel, false)?;
         let action = text(m, "action");
-        let requires_approval = self.requires_approval(rel);
+        let requires_approval = self.requires_approval(root, rel, &p)?;
         match action {
             "add" | "change" => {
                 let data = m["contentBase64"].as_str().context("missing content")?;
@@ -1928,7 +1951,8 @@ impl Disk {
                 let total_bytes = m["totalBytes"].as_u64().context("missing total bytes")?;
                 let total_chunks = m["totalChunks"].as_u64().context("missing total chunks")?;
                 let expected_hash = text(m, "sha256").to_owned();
-                let requires_approval = self.requires_approval(&relative_path);
+                let requires_approval =
+                    self.requires_approval(&root, &relative_path, &target_path)?;
                 if let Some(approval) = self
                     .pending_approvals
                     .values()
@@ -2132,14 +2156,14 @@ impl Disk {
                 } else {
                     None
                 };
+                let requires_approval = transfer.requires_approval
+                    || self.requires_approval(&root, &transfer.relative_path, &target_path)?;
                 let conflict = if !same(current_hash.as_ref(), Some(&transfer.sha256))
                     && !same(
                         current_hash.as_ref(),
                         self.synced.get(&transfer.relative_path),
                     )
-                    && !(transfer.requires_approval
-                        || self.receive_only
-                        || sensitive_path(&transfer.relative_path))
+                    && !requires_approval
                 {
                     let conflict_path = preserve_conflict(
                         &root,
@@ -2169,9 +2193,7 @@ impl Disk {
                 let mut approval = None;
                 if conflict.is_none()
                     && !same(current_hash.as_ref(), Some(&transfer.sha256))
-                    && (transfer.requires_approval
-                        || self.receive_only
-                        || sensitive_path(&transfer.relative_path))
+                    && requires_approval
                 {
                     approval = Some(self.store_approval(
                         ApprovalRequest {

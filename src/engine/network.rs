@@ -624,9 +624,14 @@ async fn session(
     } else {
         None
     };
-    let (control, mut rx) = mpsc::channel(8);
-    let (files, mut file_rx) = mpsc::channel(8);
-    let send = super::Client { control, files };
+    let (
+        send,
+        ClientOutput {
+            control: mut rx,
+            files: mut file_rx,
+            mut file_policy,
+        },
+    ) = Client::channel(8);
     let id = Uuid::new_v4();
     if s.tx
         .send(Event::Join(id, role, ip, display_name, send, None))
@@ -643,7 +648,15 @@ async fn session(
     let mut chunk_sender = None;
     let mut pending_chunk = None;
     let mut ack_deadline = None;
+    let mut active_generation = None;
     loop {
+        if active_generation.is_some_and(|generation| !file_policy.borrow().allows(generation)) {
+            // Retain the durable outbox entry so an interrupted transfer can be replayed.
+            chunk_sender = None;
+            pending_chunk = None;
+            ack_deadline = None;
+            active_generation = None;
+        }
         let (out, send_timeout) = if let Some(message) = pending_chunk.take() {
             ack_deadline = Some(Instant::now() + ms(15000));
             let send_timeout = chunk_timeout(&message, ms(2000));
@@ -653,6 +666,10 @@ async fn session(
             (out, send_timeout)
         } else {
             tokio::select! {
+                change=file_policy.changed()=>{
+                    if change.is_err(){break}
+                    continue
+                },
                 _=tokio::time::sleep_until(ack_deadline.unwrap_or_else(|| Instant::now()+ms(60000)).into()),if ack_deadline.is_some()=>break,
                 item=rx.recv()=>match item {
                     Some(value) => {
@@ -662,27 +679,30 @@ async fn session(
                     None=>break
                 },
                 item=file_rx.recv(), if chunk_sender.is_none()=>match item {
-                    Some(value) => {
-                        let message = match ChunkSender::new(value.clone()) {
+                    Some(queued) if file_policy.borrow().allows(queued.generation) => {
+                        let message = match ChunkSender::new(queued.message.clone()) {
                             Ok(Some(sender)) => {
                                 let begin = sender.begin();
                                 let _ = s.tx.try_send(Event::Publish(sender.progress(0)));
                                 chunk_sender = Some(sender);
+                                active_generation = Some(queued.generation);
                                 ack_deadline = Some(Instant::now() + ms(15000));
                                 begin
                             }
-                            Ok(None) => (*value).clone(),
+                            Ok(None) => (*queued.message).clone(),
                             Err(failure) => {
                                 let _ = s.tx.try_send(Event::Publish(error(failure)));
                                 break;
                             }
                         };
+                        if !file_policy.borrow().allows(queued.generation) { continue; }
                         let send_timeout = chunk_timeout(&message, ms(2000));
                         let Ok(out) = session_message(&mut secure, &message) else {
                             break;
                         };
                         (out, send_timeout)
                     }
+                    Some(_)=>continue,
                     None=>break
                 },
                 _=ping.tick()=>{
@@ -813,9 +833,14 @@ pub async fn dial(
     } else {
         None
     };
-    let (control, mut rx) = mpsc::channel(8);
-    let (files, mut file_rx) = mpsc::channel(8);
-    let send = super::Client { control, files };
+    let (
+        send,
+        ClientOutput {
+            control: mut rx,
+            files: mut file_rx,
+            mut file_policy,
+        },
+    ) = Client::channel(8);
     let id = Uuid::new_v4();
     tx.send(Event::Join(
         id,
@@ -833,7 +858,15 @@ pub async fn dial(
     let mut chunk_sender = None;
     let mut pending_chunk = None;
     let mut ack_deadline = None;
+    let mut active_generation = None;
     loop {
+        if active_generation.is_some_and(|generation| !file_policy.borrow().allows(generation)) {
+            // Retain the durable outbox entry so an interrupted transfer can be replayed.
+            chunk_sender = None;
+            pending_chunk = None;
+            ack_deadline = None;
+            active_generation = None;
+        }
         let (out, send_timeout) = if let Some(message) = pending_chunk.take() {
             ack_deadline = Some(Instant::now() + ms(15000));
             let send_timeout = chunk_timeout(&message, ms(6000));
@@ -843,6 +876,10 @@ pub async fn dial(
             (out, send_timeout)
         } else {
             tokio::select! {
+                change=file_policy.changed()=>{
+                    if change.is_err(){break}
+                    continue
+                },
                 _=tokio::time::sleep_until(ack_deadline.unwrap_or_else(|| Instant::now()+ms(60000)).into()),if ack_deadline.is_some()=>break,
                 message=rx.recv()=>match message {
                     Some(value) => {
@@ -852,27 +889,30 @@ pub async fn dial(
                     None=>break
                 },
                 message=file_rx.recv(), if chunk_sender.is_none()=>match message {
-                    Some(value) => {
-                        let message = match ChunkSender::new(value.clone()) {
+                    Some(queued) if file_policy.borrow().allows(queued.generation) => {
+                        let message = match ChunkSender::new(queued.message.clone()) {
                             Ok(Some(sender)) => {
                                 let begin = sender.begin();
                                 let _ = tx.try_send(Event::Publish(sender.progress(0)));
                                 chunk_sender = Some(sender);
+                                active_generation = Some(queued.generation);
                                 ack_deadline = Some(Instant::now() + ms(15000));
                                 begin
                             }
-                            Ok(None) => (*value).clone(),
+                            Ok(None) => (*queued.message).clone(),
                             Err(failure) => {
                                 let _ = tx.try_send(Event::Publish(error(failure)));
                                 break;
                             }
                         };
+                        if !file_policy.borrow().allows(queued.generation) { continue; }
                         let send_timeout = chunk_timeout(&message, ms(6000));
                         let Ok(out) = dial_message(&mut secure, &message) else {
                             break;
                         };
                         (out, send_timeout)
                     }
+                    Some(_)=>continue,
                     None=>break
                 },
                 _=tick.tick()=>{

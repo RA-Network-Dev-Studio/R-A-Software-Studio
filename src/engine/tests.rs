@@ -702,32 +702,32 @@ async fn folder_events_ack_conflict_and_stale_socket() -> Result<()> {
     let (ui, gui) = async_channel::bounded(32);
     let mut h = hub(tx, ui);
     h.disk = disk;
-    let (send, mut peer) = mpsc::channel(32);
+    let (send, mut peer) = Client::channel(32);
     let id = Uuid::new_v4();
     h.handle(Event::Join(
         id,
         Role::Peer,
         "127.0.0.1".into(),
         String::new(),
-        send.into(),
+        send,
         None,
     ))
     .await?;
-    assert_eq!(peer.try_recv()?["type"], "SYNC_READY");
+    assert_eq!(peer.control.try_recv()?["type"], "SYNC_READY");
     h.frame(
         Uuid::nil(),
         json!({"type":"WATCH_FOLDER","folderPath":tmp.path().join("repo"),"timestamp":now()}),
     )
     .await?;
-    peer.try_recv()?;
+    peer.control.try_recv()?;
     let p = tmp.path().join("repo/live.txt");
     fs::write(&p, "hello")?;
     let outbound = timeout(ms(4000), async {
         loop {
             tokio::time::sleep(ms(40)).await;
             h.tick();
-            if let Ok(m) = peer.try_recv() {
-                break m;
+            if let Ok(m) = peer.files.try_recv() {
+                break m.message;
             }
         }
     })
@@ -744,11 +744,12 @@ async fn folder_events_ack_conflict_and_stale_socket() -> Result<()> {
     .await?;
     assert_eq!(h.disk.replay("other").count(), 0);
     h.frame(id, (*outbound).clone()).await?;
-    assert_eq!(peer.try_recv()?["type"], "SYNC_ACK");
+    assert_eq!(peer.control.try_recv()?["type"], "SYNC_ACK");
     fs::write(&p, "local")?;
     h.frame(id, (*outbound).clone()).await?;
-    assert_eq!(peer.try_recv()?["type"], "SYNC_CONFLICT_EVENT");
-    assert!(peer.try_recv().is_err());
+    assert_eq!(peer.control.try_recv()?["type"], "SYNC_CONFLICT_EVENT");
+    assert!(peer.control.try_recv().is_err());
+    assert!(peer.files.try_recv().is_err());
     h.handle(Event::Gone(id)).await?;
     h.frame(id,json!({"type":"FILE_SYNC_EVENT","timestamp":now(),"action":"unlink","relativePath":"live.txt","originHost":"x"})).await?;
     assert!(p.exists());
@@ -1078,8 +1079,7 @@ async fn peer_approval_only_accepts_local_decisions() -> Result<()> {
     let decision =
         json!({"type":"LOCAL_PAIR_DECISION","request":request["request"],"approve":true});
     let peer = Uuid::new_v4();
-    h.clients
-        .insert(peer, (Role::Peer, mpsc::channel(1).0.into()));
+    h.clients.insert(peer, (Role::Peer, Client::channel(1).0));
     h.frame(peer, decision.clone()).await?;
     assert!(h.pairing.is_some());
     h.frame(Uuid::nil(), decision).await?;
@@ -1322,7 +1322,7 @@ async fn reconnect_skips_an_oversized_outbox_entry_and_keeps_replaying() -> Resu
         .set_len(15 * 1024 * 1024 + 1)?;
     let (tx, _) = mpsc::channel(8);
     let (ui, _) = async_channel::bounded(8);
-    let (send, mut peer) = mpsc::channel(8);
+    let (send, mut peer) = Client::channel(8);
     let mut h = hub(tx, ui);
     h.disk = source;
     let id = Uuid::new_v4();
@@ -1331,19 +1331,20 @@ async fn reconnect_skips_an_oversized_outbox_entry_and_keeps_replaying() -> Resu
         Role::Peer,
         "127.0.0.1".into(),
         String::new(),
-        send.into(),
+        send,
         None,
     ))
     .await?;
-    assert_eq!(peer.try_recv()?["type"], "SYNC_READY");
-    let message = peer.try_recv()?;
+    assert_eq!(peer.control.try_recv()?["type"], "SYNC_READY");
+    let message = peer.files.try_recv()?.message;
     assert_eq!(message["relativePath"], "queued.txt");
     assert!(target.apply(&message)?.is_none());
     assert_eq!(
         fs::read(remote.path().join("repo/queued.txt"))?,
         b"offline edit"
     );
-    assert!(peer.try_recv().is_err());
+    assert!(peer.control.try_recv().is_err());
+    assert!(peer.files.try_recv().is_err());
     h.disk.queue.flush()?;
     h.disk.queue = Queue::load(local.path().join("queue"), None)?;
     let queued: Vec<_> = h
@@ -1440,7 +1441,7 @@ async fn dropping_engine_flushes_debounced_outbox_and_baseline() -> Result<()> {
         "peers":[{"id":"other","tailscaleIp":"127.0.0.1","online":true}]})),
         ))
         .await?;
-    let (client, mut incoming) = mpsc::channel(16);
+    let (client, mut incoming) = Client::channel(16);
     let id = Uuid::new_v4();
     engine
         .tx
@@ -1449,12 +1450,12 @@ async fn dropping_engine_flushes_debounced_outbox_and_baseline() -> Result<()> {
             Role::Peer,
             "127.0.0.1".into(),
             String::new(),
-            client.into(),
+            client,
             None,
         ))
         .await?;
     timeout(ms(5000), async {
-        while let Some(frame) = incoming.recv().await {
+        while let Some(frame) = incoming.control.recv().await {
             if frame["type"] == "SYNC_READY" {
                 return Ok::<_, anyhow::Error>(());
             }
@@ -1483,7 +1484,7 @@ async fn dropping_engine_flushes_debounced_outbox_and_baseline() -> Result<()> {
         ))
         .await?;
     timeout(ms(5000), async {
-        while let Some(frame) = incoming.recv().await {
+        while let Some(frame) = incoming.control.recv().await {
             if frame["type"] == "SYNC_ACK" && frame["syncId"] == sync {
                 return Ok::<_, anyhow::Error>(());
             }
@@ -1509,5 +1510,128 @@ async fn dropping_engine_flushes_debounced_outbox_and_baseline() -> Result<()> {
     update["action"] = json!("change");
     assert!(restored.apply(&update)?.is_none(), "baseline was lost");
     assert_eq!(fs::read(root.join("baseline.txt"))?, b"later version");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_role_cannot_change_or_authorize_receive_only() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    disk.set_receive_only(true)?;
+    let pending = disk
+        .apply(&incoming_file(
+            "pending.txt",
+            b"held",
+            &Uuid::new_v4().to_string(),
+        ))?
+        .context("quarantined file")?;
+    let (tx, _) = mpsc::channel(8);
+    let (ui, observed) = async_channel::bounded(8);
+    let mut h = hub(tx, ui);
+    h.disk = disk;
+    let peer = Uuid::new_v4();
+    let (client, _output) = Client::channel(8);
+    h.clients.insert(peer, (Role::Peer, client));
+    h.peer = Some((peer, json!({"id":"other"})));
+
+    for command in [
+        json!({"type":"SET_RECEIVE_ONLY","enabled":false,"timestamp":now()}),
+        json!({"type":"APPROVE_PENDING_FILE","id":pending["id"],"timestamp":now()}),
+        json!({"type":"REJECT_PENDING_FILE","id":pending["id"],"timestamp":now()}),
+    ] {
+        assert!(valid(&command));
+        h.frame(peer, command).await?;
+        assert!(h.disk.receive_only());
+        assert_eq!(h.disk.pending_approvals().len(), 1);
+        assert!(!tmp.path().join("repo/pending.txt").exists());
+        assert!(observed.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn aliases_are_rejected_and_resolved_protected_paths_keep_their_policy() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    let root = tmp.path().join("repo");
+    for dir in [".vscode", ".git", ".cargo"] {
+        fs::create_dir(root.join(dir))?;
+    }
+    for path in ["VSCOD~1/tasks.json", "GIT~1/config", "CARGO~1/config.toml"] {
+        assert!(files::preview(&root, path).is_err());
+        assert!(disk.local(path, "add", "local").is_err());
+        assert!(
+            disk.apply(&incoming_file(
+                path,
+                b"fixture",
+                &Uuid::new_v4().to_string()
+            ))
+            .is_err()
+        );
+    }
+    let vscode = incoming_file(
+        ".VSCODE/tasks.json",
+        b"fixture",
+        &Uuid::new_v4().to_string(),
+    );
+    let decision = disk
+        .apply(&vscode)?
+        .context("editor task must be quarantined")?;
+    assert_eq!(decision["type"], "PENDING_FILE_APPROVAL");
+    assert!(!root.join(".vscode/tasks.json").exists());
+    let git = incoming_file(".GIT/config", b"fixture", &Uuid::new_v4().to_string());
+    assert!(disk.apply(&git).is_err());
+    assert!(!root.join(".git/config").exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receive_only_holds_replay_and_invalidates_buffered_file_frames() -> Result<()> {
+    let (tmp, mut disk) = folder()?;
+    let file = tmp.path().join("repo/offline.txt");
+    disk.bind("other")?;
+    fs::write(&file, b"offline edit")?;
+    let outbound = disk
+        .local("offline.txt", "add", "local")?
+        .context("outbox entry")?;
+    let (tx, _) = mpsc::channel(8);
+    let (ui, _) = async_channel::bounded(8);
+    let mut h = hub(tx, ui);
+    h.disk = disk;
+    let set_mode = |enabled| json!({"type":"SET_RECEIVE_ONLY","enabled":enabled,"timestamp":now()});
+    h.frame(Uuid::nil(), set_mode(true)).await?;
+    fs::write(&file, b"latest local bytes")?;
+    let (client, mut output) = Client::channel(8);
+    let peer = Uuid::new_v4();
+    h.handle(Event::Join(
+        peer,
+        Role::Peer,
+        "127.0.0.1".into(),
+        String::new(),
+        client,
+        None,
+    ))
+    .await?;
+    assert_eq!(output.control.try_recv()?["type"], "SYNC_READY");
+    h.frame(peer, msg("SYNC_READY")).await?;
+    h.peer_send(outbound);
+    h.pump_replay()?;
+    assert!(output.files.try_recv().is_err());
+    assert_eq!(h.disk.replay("other").count(), 1);
+
+    h.frame(Uuid::nil(), set_mode(false)).await?;
+    let buffered = output.files.try_recv()?;
+    assert!(output.file_policy.borrow().allows(buffered.generation));
+    assert_eq!(
+        text(&buffered.message, "contentBase64"),
+        STANDARD.encode(b"latest local bytes")
+    );
+
+    h.frame(Uuid::nil(), set_mode(true)).await?;
+    assert!(!output.file_policy.borrow().allows(buffered.generation));
+    h.frame(Uuid::nil(), set_mode(false)).await?;
+    let resumed = output.files.try_recv()?;
+    assert!(!output.file_policy.borrow().allows(buffered.generation));
+    assert!(output.file_policy.borrow().allows(resumed.generation));
+    assert_eq!(resumed.message["syncId"], buffered.message["syncId"]);
     Ok(())
 }

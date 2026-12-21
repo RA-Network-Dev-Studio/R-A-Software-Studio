@@ -286,10 +286,12 @@ impl Session {
     }
     fn refresh_recovery(&mut self) -> Result<()> {
         if self.recovery.is_some() {
-            let key = self
-                .recovery_key
-                .as_ref()
-                .context("Local recovery key unavailable")?;
+            let Some(key) = self.recovery_key.as_ref() else {
+                // An imported profile can have a wrapper but no local recovery key.
+                // Invalidate the stale copy so Settings can provision a new key.
+                self.recovery = None;
+                return Ok(());
+            };
             let identity = Zeroizing::new(serde_json::to_vec(&self.identity)?);
             self.recovery = Some(crate::recovery::seal(
                 key,
@@ -862,6 +864,41 @@ mod password_vault_tests {
         assert_eq!(session.identity.username, "Renamed");
         assert!(session.identity.avatar_data_url.as_ref() == Some(&avatar));
         assert!(session.identity.banner_data_url.as_ref() == Some(&banner));
+        Ok(())
+    }
+
+    #[test]
+    fn imported_recovery_profile_can_be_edited_and_reprovisioned() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let destination = tempfile::tempdir()?;
+        let password = "fixture-import-password";
+        let mut auth = Auth::open(source.path())?;
+        auth.run(Action::Register("Original".into()), password)?;
+        auth.protect_workspace(password)?;
+        let _original = Zeroizing::new(auth.enable_recovery()?);
+
+        let mut imported = Auth::open(destination.path())?;
+        imported.run(Action::Import(auth.profile()), password)?;
+        assert!(!imported.recovery_path().exists());
+        imported.run(Action::Login, password)?;
+        let session = imported.session.as_ref().context("imported session")?;
+        assert!(session.recovery_enabled() && session.recovery_key().is_none());
+
+        let avatar = "data:image/png;base64,dGVzdA==".to_owned();
+        imported.edit("Renamed", Some((false, Some(avatar.clone()))))?;
+        assert!(
+            !imported
+                .session
+                .as_ref()
+                .context("edited session")?
+                .recovery_enabled()
+        );
+        let code = Zeroizing::new(imported.enable_recovery()?);
+        imported.lock()?;
+        imported.run(Action::Recover(code), "fixture-new-import-password")?;
+        let recovered = imported.session.as_ref().context("recovered session")?;
+        assert_eq!(recovered.identity.username, "Renamed");
+        assert_eq!(recovered.identity.avatar_data_url.as_ref(), Some(&avatar));
         Ok(())
     }
 
