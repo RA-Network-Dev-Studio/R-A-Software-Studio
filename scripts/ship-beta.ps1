@@ -33,13 +33,19 @@ try {
     } finally { Pop-Location }
     Invoke-Step actionlint @()
 
-    Invoke-Step git @('push','origin',"HEAD:refs/heads/$branch")
+    Invoke-Step git @('push','origin',"${head}:refs/heads/$branch")
     $prs = @(Invoke-Step $GitHubCli @('pr','list','--state','all','--head',$branch,'--base','main','--json','number,state,headRefOid,mergeCommit') |
-        ConvertFrom-Json | Where-Object headRefOid -CEQ $head)
-    $pr = $prs | Where-Object { $_.state -in 'OPEN','MERGED' } | Select-Object -First 1
+        ConvertFrom-Json)
+    $pr = $prs | Where-Object { $_.state -eq 'OPEN' -or ($_.state -eq 'MERGED' -and $_.headRefOid -ceq $head) } |
+        Select-Object -First 1
     if (!$pr) {
         Invoke-Step $GitHubCli @('pr','create','--base','main','--head',$branch,'--title',"R&A Studio Velocity $tag",'--body-file',$notes)
         $pr = Invoke-Step $GitHubCli @('pr','view',$branch,'--json','number,state,headRefOid,mergeCommit') | ConvertFrom-Json
+    }
+    $deadline = [DateTime]::UtcNow.AddMinutes(2)
+    while ($pr.headRefOid -cne $head -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Seconds 5
+        $pr = Invoke-Step $GitHubCli @('pr','view',[string]$pr.number,'--json','number,state,headRefOid,mergeCommit') | ConvertFrom-Json
     }
     if ($pr.headRefOid -cne $head) { throw 'Pull request head does not match the verified build.' }
     if ($pr.state -ne 'MERGED') {
