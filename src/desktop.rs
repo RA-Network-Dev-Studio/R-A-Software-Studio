@@ -1228,27 +1228,34 @@ impl Render for CallPopup {
         let end = self.owner.clone();
         let action = |id: &'static str,
                       glyph,
+                      tint: u32,
+                      enabled: bool,
                       f: fn(&mut Studio, &mut Context<Studio>),
                       owner: WeakEntity<Studio>| {
             center()
                 .id(id)
                 .h(px(34.))
-                .px(px(8.))
-                .gap(px(5.))
+                .px(px(7.))
+                .gap(px(4.))
                 .rounded_full()
-                .bg(glass(BLUE, 0.10))
-                .cursor_pointer()
-                .hover(|d| d.bg(glass(BLUE, 0.22)))
-                .child(icon(glyph, 15., if id == "voice.end" { RED } else { BLUE }))
-                .child(label(crate::locale::message(id), 11., TEXT))
+                .bg(glass(tint, 0.10))
+                .when(enabled, |d| {
+                    d.cursor_pointer().hover(move |d| d.bg(glass(tint, 0.22)))
+                })
+                .when(!enabled, |d| d.opacity(0.42))
+                .child(icon(glyph, 15., tint))
+                .child(label(crate::locale::message(id), 10., TEXT))
                 .on_click(move |_, w, cx| {
-                    let _ = owner.update(cx, |s, cx| {
-                        f(s, cx);
-                        s.media_frame(w, cx);
-                        cx.notify();
-                    });
+                    if enabled {
+                        let _ = owner.update(cx, |s, cx| {
+                            f(s, cx);
+                            s.media_frame(w, cx);
+                            cx.notify();
+                        });
+                    }
                 })
         };
+        let monitoring = studio.media.monitoring();
         col().size_full().justify_center().child(
             row()
                 .size_full()
@@ -1271,6 +1278,8 @@ impl Render for CallPopup {
                 .child(action(
                     "voice.return",
                     glyph!("headphones"),
+                    BLUE,
+                    true,
                     |s, _| {
                         show(s.desktop.hwnd);
                         s.navigate(crate::shell::Page::Voice);
@@ -1278,24 +1287,35 @@ impl Render for CallPopup {
                     restore,
                 ))
                 .child(action(
-                    "voice.mute",
+                    if studio.media.muted {
+                        "voice.unmute"
+                    } else {
+                        "voice.mute"
+                    },
                     glyph!("mic"),
+                    if studio.media.muted { RED } else { BLUE },
+                    !monitoring,
                     |s, _| s.media.command("mute"),
                     mute,
                 ))
                 .child(action(
-                    "voice.deafen",
+                    if studio.media.deafened() {
+                        "voice.undeafen"
+                    } else {
+                        "voice.deafen"
+                    },
                     glyph!("headphones"),
+                    if studio.media.deafened() { RED } else { BLUE },
+                    !monitoring,
                     |s, _| s.media.command("deaf"),
                     deaf,
                 ))
                 .child(action(
                     "voice.end",
                     glyph!("phone"),
-                    |s, _| {
-                        s.media.command("end");
-                        show(s.desktop.hwnd);
-                    },
+                    RED,
+                    true,
+                    |s, _| s.media.command("end"),
                     end,
                 )),
         )

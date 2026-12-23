@@ -90,6 +90,12 @@ impl Media {
             ..Default::default()
         };
     }
+    pub(crate) fn deafened(&self) -> bool {
+        self.ctl.deaf
+    }
+    pub(crate) fn monitoring(&self) -> bool {
+        self.ctl.monitor
+    }
     pub(crate) fn speaking(&self) -> bool {
         self.meters.2 || self.meters.1 > 0.06
     }
@@ -778,6 +784,11 @@ impl Studio {
             .store
             .get(MINI_POSITION, if locale::english() { "br" } else { "bl" });
         let dragging = self.media.mini_drag;
+        let (left_rail, right_rail) = if locale::english() {
+            (px(self.rail_width), px(0.))
+        } else {
+            (px(0.), px(self.rail_width))
+        };
         let controls = [
             ("voice.return", glyph!("headphones"), "return"),
             ("voice.mute", glyph!("mic"), "mute"),
@@ -788,11 +799,11 @@ impl Studio {
             .absolute()
             .inset_0()
             .id("mini-drag-area")
-            .on_drop(cx.listener(|s, _: &MiniDrag, w, cx| {
+            .on_drop(cx.listener(move |s, _: &MiniDrag, w, cx| {
                 if let Some(point) = s.media.mini_drag.take() {
                     let size = w.viewport_size();
                     let corner = match (
-                        point.x + px(160.) >= size.width / 2.,
+                        point.x + px(164.) >= (size.width + left_rail - right_rail) / 2.,
                         point.y + px(25.) >= size.height / 2.,
                     ) {
                         (true, true) => "br",
@@ -814,8 +825,8 @@ impl Studio {
                     .when(dragging.is_none(), |d| {
                         d.when(corner.starts_with('t'), |d| d.top(px(62.)))
                             .when(!corner.starts_with('t'), |d| d.bottom(px(20.)))
-                            .when(corner.ends_with('r'), |d| d.right(px(20.)))
-                            .when(!corner.ends_with('r'), |d| d.left(px(20.)))
+                            .when(corner.ends_with('r'), |d| d.right(px(20.) + right_rail))
+                            .when(!corner.ends_with('r'), |d| d.left(px(20.) + left_rail))
                     })
                     .rounded(px(18.))
                     .border_1()
@@ -836,12 +847,15 @@ impl Studio {
                             .child(self.avatar(25.))
                             .on_drag(MiniDrag, |_, _, _, cx| cx.new(|_| MiniDrag))
                             .on_drag_move(cx.listener(
-                                |s, drag: &DragMoveEvent<MiniDrag>, w, cx| {
+                                move |s, drag: &DragMoveEvent<MiniDrag>, w, cx| {
                                     let size = w.viewport_size();
                                     let cursor = drag.event.position;
                                     s.media.mini_drag = Some(point(
-                                        (cursor.x - px(24.))
-                                            .clamp(px(6.), (size.width - px(334.)).max(px(6.))),
+                                        (cursor.x - px(24.)).clamp(
+                                            left_rail + px(6.),
+                                            (size.width - right_rail - px(334.))
+                                                .max(left_rail + px(6.)),
+                                        ),
                                         (cursor.y - px(25.))
                                             .clamp(px(62.), (size.height - px(58.)).max(px(62.))),
                                     ));

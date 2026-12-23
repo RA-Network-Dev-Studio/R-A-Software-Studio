@@ -77,8 +77,6 @@ impl Worker {
         self.early.remove(id);
         if id == "voice" {
             self.audio = None;
-            self.settings.mic = false;
-            self.settings.monitor = false;
             self.camera_supported = false;
         }
         self.capture.remove(id);
@@ -242,9 +240,7 @@ impl Worker {
                         {
                             return Ok(());
                         }
-                        let mic = self.settings.mic;
                         self.stop(id, false).await;
-                        self.settings.mic = mic;
                     }
                     if !cam.is_empty()
                         && let Some(old) = self
@@ -372,4 +368,31 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+#[test]
+fn removing_a_voice_link_preserves_private_monitoring() -> Result<()> {
+    let (events, _) = async_channel::bounded(1);
+    let mut worker = Worker {
+        local: std::net::Ipv4Addr::UNSPECIFIED.into(),
+        remote: None,
+        events,
+        links: Default::default(),
+        capture: Default::default(),
+        audio: None,
+        settings: Controls {
+            mic: true,
+            monitor: true,
+            ..Default::default()
+        },
+        early: Default::default(),
+        closed: Default::default(),
+        camera_supported: true,
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(worker.stop("voice", false));
+    assert!(worker.settings.mic && worker.settings.monitor);
+    assert!(!worker.camera_supported);
+    Ok(())
 }
