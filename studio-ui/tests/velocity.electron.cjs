@@ -11,7 +11,7 @@ async function verify() {
   assert.ok(version, "Expected the Velocity package version in Cargo.toml");
   for (const kind of ["Setup", "Installer"]) {
     assert.equal(velocityDownloadUrl(kind),
-      `https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v${version}/RA-Studio-Velocity-${version}-${kind}.exe`);
+      `https://github.com/RA-Network-Dev-Studio/RA-Studio-Velocity/releases/download/v${version}/RA-Studio-Velocity-${version}-${kind}.exe`);
   }
   for (const invalid of [null, {}, "../Setup", "https://example.org", "setup"]) {
     assert.throws(() => velocityDownloadUrl(invalid));

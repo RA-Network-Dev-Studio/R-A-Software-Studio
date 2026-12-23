@@ -6,4 +6,4 @@ An explicit download click calls the narrow preload bridge. The main process acc
 
 Run `npm ci`, `npm run typecheck`, `npm run build` and `npm run test:velocity` in `studio-ui`. Tests use an isolated browser window and a mock download bridge.
 
-The announcement targets [v1.0.3-beta](https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/tag/v1.0.3-beta).
+The announcement targets [v1.0.3-beta](https://github.com/RA-Network-Dev-Studio/RA-Studio-Velocity/releases/tag/v1.0.3-beta).

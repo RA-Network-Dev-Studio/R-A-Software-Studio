@@ -1,4 +1,4 @@
-const release = "https://github.com/RA-Network-Dev-Studio/R-A-Software-Studio/releases/download/v1.0.3-beta/";
+const release = "https://github.com/RA-Network-Dev-Studio/RA-Studio-Velocity/releases/download/v1.0.3-beta/";
 
 export function velocityDownloadUrl(kind: unknown): string {
   if (kind !== "Installer" && kind !== "Setup") throw new Error("Invalid installer choice");
