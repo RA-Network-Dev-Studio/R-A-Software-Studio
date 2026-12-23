@@ -354,12 +354,14 @@ impl Wizard {
                 .child(
                     div()
                         .size(px(105.))
+                        .relative()
+                        .top(px(10. * (1. - crate::ui::ease_out(self.started.elapsed().as_secs_f32() / 0.38))))
                         .rounded(px(24.))
                         .shadow(vec![BoxShadow {
                             inset: false,
                             color: rgba(0x5b9bd55c).into(),
                             offset: point(px(0.), px(0.)),
-                            blur_radius: px(58.),
+                            blur_radius: px(30. + 28. * crate::ui::ease_out(self.started.elapsed().as_secs_f32() / 0.42)),
                             spread_radius: px(5.),
                         }])
                         .child(img(self.logo.clone()).size_full()),
@@ -537,7 +539,14 @@ impl Wizard {
                             .h_full()
                             .w(relative(f32::from(self.percent) / 100.))
                             .rounded_full()
-                            .bg(rgb(BLUE)),
+                            .relative()
+                            .overflow_hidden()
+                            .bg(rgb(BLUE))
+                            .when(self.running, |d| d.child(
+                                div().absolute().h_full().w(px(42.))
+                                    .left(relative((self.started.elapsed().as_secs_f32() * 0.9).fract()))
+                                    .rounded_full().bg(rgba(0xffffff50))
+                            )),
                     ),
                 )
                 .when(self.done.is_some(), |d| {
@@ -558,7 +567,7 @@ impl Wizard {
 impl Render for Wizard {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress = crate::ui::ease_out(self.started.elapsed().as_secs_f32() / 0.18);
-        if progress < 1. || self.started.elapsed() < Duration::from_millis(420) {
+        if self.running || progress < 1. || self.started.elapsed() < Duration::from_millis(420) {
             w.request_animation_frame()
         }
         let heading = [
@@ -693,6 +702,7 @@ impl Render for Wizard {
                             .relative()
                             .left(px(16. * (1. - progress) * if self.en == self.backwards { -1. } else { 1. }))
                             .opacity(progress)
+                            .px(px(7. * (1. - progress)))
                             .child(self.page(cx)),
                     )
                     .when_some(self.error.as_ref(), |d, e| {

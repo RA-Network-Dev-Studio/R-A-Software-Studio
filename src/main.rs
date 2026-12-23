@@ -23,6 +23,7 @@ mod sealed;
 mod security;
 mod session_guard;
 mod shell;
+mod sound;
 mod storage;
 mod ui;
 mod updater;

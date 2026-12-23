@@ -78,6 +78,7 @@ impl Worker {
         if id == "voice" {
             self.audio = None;
             self.settings.mic = false;
+            self.settings.monitor = false;
             self.camera_supported = false;
         }
         self.capture.remove(id);
@@ -101,6 +102,7 @@ impl Worker {
         self.early.clear();
         let voice_link = self.links.contains_key("voice");
         self.settings.mic = false;
+        self.settings.monitor = false;
         for id in self.links.keys().cloned().collect::<Vec<_>>() {
             self.stop(&id, notify).await
         }
@@ -115,6 +117,21 @@ impl Worker {
             return Ok(());
         }
         let ctl = Arc::new(audio::Controls::default());
+        if self.settings.monitor {
+            self.audio = Some(
+                audio::Session {
+                    mic: Some(self.settings.input.clone()),
+                    speakers: Some(self.settings.output.clone()),
+                    controls: ctl,
+                    incoming: async_channel::bounded(1).1,
+                    outgoing: async_channel::bounded(1).0,
+                    events: self.events.clone(),
+                    monitor: true,
+                }
+                .start()?,
+            );
+            return Ok(());
+        }
         ctl.mute.store(self.settings.muted, Relaxed);
         ctl.deaf.store(self.settings.deaf, Relaxed);
         self.audio = Some(
@@ -127,6 +144,7 @@ impl Worker {
                 outgoing: link
                     .map_or_else(|| async_channel::bounded(1).0, |link| link.input.clone()),
                 events: self.events.clone(),
+                monitor: false,
             }
             .start()?,
         );
@@ -258,8 +276,10 @@ impl Worker {
     }
     async fn solo(&mut self) -> Result<()> {
         let joined = self.settings.mic;
+        let monitor = self.settings.monitor;
         self.end(false).await;
         self.settings.mic = joined;
+        self.settings.monitor = monitor;
         self.update_audio()
     }
     async fn handle(&mut self, cmd: Command) -> Result<()> {
@@ -268,6 +288,7 @@ impl Worker {
             Command::Set(settings) => {
                 let restart = self.settings.input != settings.input
                     || self.settings.output != settings.output
+                    || self.settings.monitor != settings.monitor
                     || self.settings.mic != settings.mic
                     || self.audio.is_none();
                 self.settings = settings;
@@ -284,7 +305,9 @@ impl Worker {
                     }
                 } else if restart {
                     self.update_audio()?
-                } else if let Some(a) = &self.audio {
+                } else if !self.settings.monitor
+                    && let Some(a) = &self.audio
+                {
                     a.0.mute.store(self.settings.muted, Relaxed);
                     a.0.deaf.store(self.settings.deaf, Relaxed);
                 }
