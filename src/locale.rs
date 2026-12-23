@@ -55,6 +55,7 @@ pub(crate) fn feedback_attachment_limits() -> &'static [&'static str] {
 pub(crate) const PRODUCT_NAME: &str = "R&A Studio Velocity";
 
 catalog! {
+    (NoticeLiveDetail, "notice.live_detail", "Updates will appear here in real time.", "עדכונים יופיעו כאן בזמן אמת."),
     (VoiceReturn, "voice.return", "Call", "שיחה"),
     (VoiceMute, "voice.mute", "Mute", "השתקה"),
     (VoiceDeafen, "voice.deafen", "Deafen", "השתקת שמע"),

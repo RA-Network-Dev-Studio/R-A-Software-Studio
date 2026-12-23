@@ -11,7 +11,7 @@ if ($Upload) {
     $seed = Read-LocalManifestSigningSeed
     try {
         [Convert]::ToHexString($seed).ToLowerInvariant() |
-            & $GhPath secret set RA_MANIFEST_SIGNING_KEY_HEX --repo RA-Network-Dev-Studio/R-A-Software-Studio
+            & $GhPath secret set RA_MANIFEST_SIGNING_KEY_HEX --repo RA-Network-Dev-Studio/RA-Studio-Velocity
         if ($LASTEXITCODE) { throw 'GitHub rejected the signing secret.' }
     } finally {
         [Array]::Clear($seed, 0, $seed.Length)

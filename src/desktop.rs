@@ -1510,11 +1510,7 @@ impl Render for Overlay {
                                         )
                                         .when(detail, |r| {
                                             r.child(label(
-                                                if en {
-                                                    "Updates will appear here in real time."
-                                                } else {
-                                                    "עדכונים יופיעו כאן בזמן אמת."
-                                                },
+                                                crate::locale::message("notice.live_detail"),
                                                 12.5,
                                                 0xcbd5e1,
                                             ))

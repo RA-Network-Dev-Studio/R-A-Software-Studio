@@ -7,3 +7,5 @@
 - Synthesize stereo chimes on demand and respect notification volume.
 - Animate native notification expansion and refine installer transitions.
 - Add a fail-fast release script that verifies, merges, tags, and waits for signed GitHub release assets.
+- Consolidate agent instructions in AGENTS.md, remove superseded reports and correct download links.
+- Give the rate-limited transfer test enough time on slow CI runners.

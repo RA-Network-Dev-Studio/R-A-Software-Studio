@@ -5,6 +5,7 @@
 - Refine voice controls and add private microphone monitoring.
 - Add generated stereo chimes and a floating call overlay.
 - Animate notification expansion and refine installer transitions.
+- Consolidate AI agent rules in AGENTS.md and remove superseded reports and release notes.
 
 ## v1.0.2-beta
 

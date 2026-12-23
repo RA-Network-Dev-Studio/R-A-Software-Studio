@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 [CmdletBinding()]
 param([string]$GitHubCli = 'gh')
 $ErrorActionPreference = 'Stop'
@@ -35,7 +35,7 @@ try {
 
     Invoke-Step git @('push','origin',"${head}:refs/heads/$branch")
     $prs = @(Invoke-Step $GitHubCli @('pr','list','--state','all','--head',$branch,'--base','main','--json','number,state,headRefOid,mergeCommit') |
-        ConvertFrom-Json)
+        ConvertFrom-Json | ForEach-Object { $_ })
     $pr = $prs | Where-Object { $_.state -eq 'OPEN' -or ($_.state -eq 'MERGED' -and $_.headRefOid -ceq $head) } |
         Select-Object -First 1
     if (!$pr) {
