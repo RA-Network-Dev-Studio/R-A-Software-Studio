@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const REPO: &str = "RA-Network-Dev-Studio/R-A-Software-Studio";
+const REPO: &str = "RA-Network-Dev-Studio/RA-Studio-Velocity";
 const MAX_INSTALLER: u64 = 128 * 1024 * 1024;
 const EARLY_ACCESS: &str = "early-access-updates";
 

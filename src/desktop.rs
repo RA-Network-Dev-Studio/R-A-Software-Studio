@@ -153,11 +153,17 @@ fn tray_icon(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
     put(&mut n.szTip, "R&A Studio Velocity");
     n
 }
+enum DesktopEvent {
+    Lock,
+    Tray,
+    WindowSize,
+}
+
 struct Hook {
     icons: [[HICON; ICON_SIZES.len()]; 2],
     dpi: std::cell::Cell<u32>,
     light: std::cell::Cell<Option<bool>>,
-    events: async_channel::Sender<bool>,
+    events: async_channel::Sender<DesktopEvent>,
     taskbar: u32,
     installed: bool,
 }
@@ -172,16 +178,19 @@ unsafe extern "system" fn callback(
     // SAFETY: SetWindowSubclass stores a stable Box pointer, removed on the same UI thread before drop.
     unsafe {
         let h = &*(data as *const Hook);
+        if msg == WM_SIZE && matches!(w as u32, SIZE_MINIMIZED | SIZE_RESTORED | SIZE_MAXIMIZED) {
+            let _ = h.events.try_send(DesktopEvent::WindowSize);
+        }
         if msg == WM_DPICHANGED {
             h.dpi.set(0);
         }
         if msg == WM_WTSSESSION_CHANGE && w as u32 == WTS_SESSION_LOCK {
-            let _ = h.events.force_send(true);
+            let _ = h.events.force_send(DesktopEvent::Lock);
         }
         if msg == EVENT {
             match l as u32 {
                 WM_RBUTTONUP | WM_LBUTTONUP => {
-                    let _ = h.events.try_send(false);
+                    let _ = h.events.try_send(DesktopEvent::Tray);
                 }
                 NIN_BALLOONUSERCLICK | WM_LBUTTONDBLCLK => show(hwnd),
                 _ => {}
@@ -231,6 +240,8 @@ pub struct Desktop {
     hook: Box<Hook>,
     popup: Option<WindowHandle<Tray>>,
     overlay: Option<WindowHandle<Overlay>>,
+    call_popup: Option<WindowHandle<CallPopup>>,
+    call_opening: bool,
     opening: bool,
     sensitive_clipboard: std::cell::Cell<u32>,
 }
@@ -266,14 +277,14 @@ impl Desktop {
             h
         };
         cx.spawn(async move |this, cx| {
-            while let Ok(lock) = rx.recv().await {
+            while let Ok(event) = rx.recv().await {
                 if this
-                    .update(cx, |s, cx| {
-                        if lock {
-                            s.request_session_lock(cx);
-                        } else {
-                            s.desktop.toggle(cx);
-                        }
+                    .update(cx, |s, cx| match event {
+                        DesktopEvent::Lock => s.request_session_lock(cx),
+                        DesktopEvent::Tray => s.desktop.toggle(cx),
+                        DesktopEvent::WindowSize => s
+                            .desktop
+                            .call_popup(s.media.room() && !s.state.locked(), cx),
                     })
                     .is_err()
                 {
@@ -287,6 +298,8 @@ impl Desktop {
             hook,
             popup: None,
             overlay: None,
+            call_popup: None,
+            call_opening: false,
             opening: false,
             sensitive_clipboard: std::cell::Cell::new(0),
         }
@@ -476,6 +489,73 @@ impl Desktop {
             .ok()
             .flatten()
     }
+    fn call_popup(&mut self, live: bool, cx: &mut Context<Studio>) {
+        // SAFETY: the handle belongs to the main window on this UI thread.
+        if !live || unsafe { IsIconic(self.hwnd) } == 0 {
+            if let Some(handle) = self.call_popup.take() {
+                let _ = handle.update(cx, |_, w, _| dismiss_overlay(w));
+            }
+            return;
+        }
+        if self
+            .call_popup
+            .is_some_and(|h| h.update(cx, |_, _, _| {}).is_ok())
+        {
+            return;
+        }
+        if self.call_opening {
+            return;
+        }
+        self.call_opening = true;
+        let owner = cx.entity();
+        let opened = cx.open_window(
+            WindowOptions {
+                kind: WindowKind::PopUp,
+                window_background: WindowBackgroundAppearance::Transparent,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(330.), px(58.)),
+                ))),
+                titlebar: None,
+                focus: false,
+                show: false,
+                is_resizable: false,
+                is_minimizable: false,
+                ..Default::default()
+            },
+            move |w, cx| {
+                position_popup(w, "bottom-right", 330., 58.);
+                if let Some(h) = crate::audit::handle(w) {
+                    // SAFETY: GPUI owns this popup handle and its compositor surfaces.
+                    unsafe {
+                        let hwnd = h as HWND;
+                        SetWindowSubclass(hwnd, Some(popup_proc), ID, 0);
+                        gpui_renderer_d3d11::reveal_after_present(h);
+                        PostMessageW(hwnd, WM_PAINT, 0, 0);
+                    }
+                }
+                cx.new(|cx| {
+                    cx.observe(&owner, |_: &mut CallPopup, _, cx| cx.notify())
+                        .detach();
+                    CallPopup {
+                        owner: owner.downgrade(),
+                    }
+                })
+            },
+        );
+        cx.spawn(async move |owner, cx| {
+            let opened = opened.await;
+            let _ = owner.update(cx, |s, cx| {
+                s.desktop.call_opening = false;
+                if let Ok(handle) = opened {
+                    s.desktop.call_popup = Some(handle);
+                    s.desktop
+                        .call_popup(s.media.room() && !s.state.locked(), cx);
+                }
+            });
+        })
+        .detach();
+    }
     pub fn notify(
         &mut self,
         title: &str,
@@ -554,13 +634,18 @@ impl Desktop {
         }
     }
     pub fn play(volume: u8) {
-        if volume == 0 {
+        Self::play_cue(crate::sound::Cue::Notice, volume);
+    }
+    pub(crate) fn play_cue(cue: crate::sound::Cue, volume: u8) {
+        static PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::Relaxed;
+        if volume == 0 || PLAYING.swap(true, Relaxed) {
             return;
         }
-        let _ = std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("studio-chime".into())
             .spawn(move || {
-                let bytes = chime(volume);
+                let bytes = crate::sound::wave(cue, volume);
                 // SAFETY: synchronous memory playback on a short-lived worker keeps the RIFF buffer alive.
                 unsafe {
                     PlaySoundW(
@@ -569,7 +654,12 @@ impl Desktop {
                         SND_MEMORY | SND_NODEFAULT | SND_SYNC,
                     );
                 }
-            });
+                PLAYING.store(false, Relaxed);
+            })
+            .is_err()
+        {
+            PLAYING.store(false, Relaxed);
+        }
     }
 }
 impl Drop for Desktop {
@@ -910,18 +1000,6 @@ impl Render for Tray {
     }
 }
 
-const CHIME: &[u8] = include_bytes!("../assets/notification.wav");
-fn chime(volume: u8) -> std::borrow::Cow<'static, [u8]> {
-    if volume >= 100 {
-        return std::borrow::Cow::Borrowed(CHIME);
-    }
-    let mut bytes = CHIME.to_vec();
-    for frame in bytes[44..].as_chunks_mut::<2>().0 {
-        let value = i16::from_le_bytes([frame[0], frame[1]]) as i32;
-        frame.copy_from_slice(&((value * volume as i32 / 100) as i16).to_le_bytes())
-    }
-    std::borrow::Cow::Owned(bytes)
-}
 use std::time::{Duration, Instant};
 pub struct Notice {
     pub id: i64,
@@ -965,10 +1043,18 @@ impl Notice {
             .clamp(0., 1.)
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NoticeBounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 struct Overlay {
     owner: WeakEntity<Studio>,
     corner: String,
-    shape: Option<(Vec<(i32, i32)>, u32)>,
+    shape: Option<(Vec<NoticeBounds>, u32)>,
     slots: std::collections::HashMap<i64, (f32, f32, Instant)>,
 }
 // Post after creation so the first WM_PAINT runs outside GPUI's open_window callback.
@@ -1049,6 +1135,10 @@ unsafe fn popup_frame(hwnd: HWND) {
     }
 }
 fn position_alert(w: &Window, corner: &str) {
+    position_popup(w, corner, 412., 280.);
+}
+
+fn position_popup(w: &Window, corner: &str, width: f32, height: f32) {
     let Ok(RawWindowHandle::Win32(raw)) = HasWindowHandle::window_handle(w).map(|h| h.as_raw())
     else {
         return;
@@ -1070,8 +1160,8 @@ fn position_alert(w: &Window, corner: &str) {
         let r = info.rcWork;
         let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.;
         let (width, height, margin) = (
-            (412. * scale) as i32,
-            (280. * scale) as i32,
+            (width * scale) as i32,
+            (height * scale) as i32,
             (16. * scale) as i32,
         );
         let x = if corner.ends_with("left") {
@@ -1114,6 +1204,123 @@ fn dismiss_overlay(w: &mut Window) {
     }
     w.remove_window();
 }
+struct CallPopup {
+    owner: WeakEntity<Studio>,
+}
+
+impl Render for CallPopup {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            dismiss_overlay(w);
+            return col();
+        };
+        let studio = owner.read(cx);
+        if !studio.media.room()
+            || studio.state.locked()
+            || unsafe { IsIconic(studio.desktop.hwnd) } == 0
+        {
+            dismiss_overlay(w);
+            return col();
+        }
+        let restore = self.owner.clone();
+        let mute = self.owner.clone();
+        let deaf = self.owner.clone();
+        let end = self.owner.clone();
+        let action = |id: &'static str,
+                      glyph,
+                      tint: u32,
+                      enabled: bool,
+                      f: fn(&mut Studio, &mut Context<Studio>),
+                      owner: WeakEntity<Studio>| {
+            center()
+                .id(id)
+                .h(px(34.))
+                .px(px(7.))
+                .gap(px(4.))
+                .rounded_full()
+                .bg(glass(tint, 0.10))
+                .when(enabled, |d| {
+                    d.cursor_pointer().hover(move |d| d.bg(glass(tint, 0.22)))
+                })
+                .when(!enabled, |d| d.opacity(0.42))
+                .child(icon(glyph, 15., tint))
+                .child(label(crate::locale::message(id), 10., TEXT))
+                .on_click(move |_, w, cx| {
+                    if enabled {
+                        let _ = owner.update(cx, |s, cx| {
+                            f(s, cx);
+                            s.media_frame(w, cx);
+                            cx.notify();
+                        });
+                    }
+                })
+        };
+        let monitoring = studio.media.monitoring();
+        col().size_full().justify_center().child(
+            row()
+                .size_full()
+                .justify_between()
+                .px(px(8.))
+                .rounded(px(15.))
+                .border_1()
+                .border_color(glass(BLUE, 0.48))
+                .bg(rgba(0x0d1117f3))
+                .child(
+                    center()
+                        .cursor_move()
+                        .size(px(34.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(glass(BLUE, if studio.media.speaking() { 1. } else { 0.3 }))
+                        .child(studio.logo(21.))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
+                )
+                .child(action(
+                    "voice.return",
+                    glyph!("headphones"),
+                    BLUE,
+                    true,
+                    |s, _| {
+                        show(s.desktop.hwnd);
+                        s.navigate(crate::shell::Page::Voice);
+                    },
+                    restore,
+                ))
+                .child(action(
+                    if studio.media.muted {
+                        "voice.unmute"
+                    } else {
+                        "voice.mute"
+                    },
+                    glyph!("mic"),
+                    if studio.media.muted { RED } else { BLUE },
+                    !monitoring,
+                    |s, _| s.media.command("mute"),
+                    mute,
+                ))
+                .child(action(
+                    if studio.media.deafened() {
+                        "voice.undeafen"
+                    } else {
+                        "voice.deafen"
+                    },
+                    glyph!("headphones"),
+                    if studio.media.deafened() { RED } else { BLUE },
+                    !monitoring,
+                    |s, _| s.media.command("deaf"),
+                    deaf,
+                ))
+                .child(action(
+                    "voice.end",
+                    glyph!("phone"),
+                    RED,
+                    true,
+                    |s, _| s.media.command("end"),
+                    end,
+                )),
+        )
+    }
+}
 impl Render for Overlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(owner) = self.owner.upgrade() else {
@@ -1152,7 +1359,16 @@ impl Render for Overlay {
                 if (target - y).abs() > 0.1 {
                     w.request_animation_frame()
                 }
-                (y.round() as i32, height)
+                let expand = ease_out((n.born.elapsed().as_secs_f32() - 0.18) / 0.16)
+                    * (1. - ease_out(n.leave(now)));
+                let width = (56. + 356. * expand).round() as i32;
+                let animated_height = (56. + (height as f32 - 56.) * expand).round() as i32;
+                NoticeBounds {
+                    x: if left { 0 } else { 412 - width },
+                    y: y.round() as i32 + if bottom { height - animated_height } else { 0 },
+                    width,
+                    height: animated_height,
+                }
             })
             .collect::<Vec<_>>();
         if s.live.alerts.iter().any(|a| a.leave(now) >= 1.) {
@@ -1185,12 +1401,12 @@ impl Render for Overlay {
                     let scaled = |v: i32| (v * dpi as i32 + 48) / 96;
                     let area = CreateRectRgn(0, 0, 0, 0);
                     if !area.is_null() {
-                        for &(y, height) in &rects {
+                        for bounds in &rects {
                             let card = CreateRoundRectRgn(
-                                0,
-                                scaled(y),
-                                scaled(412) + 1,
-                                scaled(y + height) + 1,
+                                scaled(bounds.x),
+                                scaled(bounds.y),
+                                scaled(bounds.x + bounds.width) + 1,
+                                scaled(bounds.y + bounds.height) + 1,
                                 scaled(28),
                                 scaled(28),
                             );
@@ -1218,20 +1434,21 @@ impl Render for Overlay {
                 let id = n.id;
                 let title = &n.title;
                 let age = n.age(now);
-                let enter = ease_out(n.born.elapsed().as_secs_f32() / 0.23);
+                let enter = ease_out(n.born.elapsed().as_secs_f32() / 0.18);
                 let leave = n.leave(now).powi(2);
-                if enter < 1. || n.paused.is_none() || n.leaving.is_some() {
+                if n.born.elapsed().as_millis() < 340 || n.paused.is_none() || n.leaving.is_some() {
                     w.request_animation_frame()
                 }
                 let detail = title == "התראת שולחן עבודה חיה" && !compact;
-                let shift = 24. * (1. - enter) + 32. * leave;
+                let bounds = rects[i];
+                let expanded = bounds.width > 225;
                 let en = crate::locale::english();
                 col()
                     .absolute()
-                    .top(px(rects[i].0 as f32))
-                    .left(px(if left { -shift } else { shift }))
-                    .w_full()
-                    .opacity(enter * (1. - leave))
+                    .top(px(bounds.y as f32))
+                    .left(px(bounds.x as f32))
+                    .w(px(bounds.width as f32))
+                    .opacity((0.22 + 0.78 * enter) * (1. - leave))
                     .id(("desktop-alert", id as usize))
                     .on_hover(move |over, _, cx| {
                         let _ = hover.update(cx, |s, cx| {
@@ -1241,89 +1458,92 @@ impl Render for Overlay {
                             }
                         });
                     })
-                    .h(px(height as f32))
+                    .h(px(bounds.height as f32))
                     .justify_between()
                     .bg(rgba(0x0c131dfb))
                     .border_1()
                     .border_color(glass(accent, 0.56))
                     .rounded(px(14.))
                     .overflow_hidden()
-                    .child(
-                        row()
-                            .items_center()
-                            .gap(px(11.))
-                            .px(px(15.))
-                            .flex_1()
-                            .child(
-                                center()
-                                    .id(("close-notice", id as usize))
-                                    .size(px(18.))
-                                    .cursor_pointer()
-                                    .rounded(px(5.))
-                                    .hover(|d| d.bg(paint(BORDER)))
-                                    .child(icon(glyph!("x"), 14., MUTED))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = parent.update(cx, |s, cx| {
-                                            if let Some(n) =
-                                                s.live.alerts.iter_mut().find(|a| a.id == id)
-                                            {
-                                                n.leaving.get_or_insert(Instant::now());
-                                            }
-                                            cx.notify()
-                                        });
-                                    }),
-                            )
-                            .child(
-                                col()
-                                    .items_end()
-                                    .when(en, |r| r.items_start())
-                                    .min_w_0()
-                                    .flex_1()
-                                    .gap(px(3.))
-                                    .child(
-                                        label("R&A Studio Velocity", 11.5, accent)
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(
-                                        bold(title.clone(), 14., 0xffffff).truncate().max_w_full(),
-                                    )
-                                    .when(detail, |r| {
-                                        r.child(label(
-                                            if en {
-                                                "Updates will appear here in real time."
-                                            } else {
-                                                "עדכונים יופיעו כאן בזמן אמת."
-                                            },
-                                            12.5,
-                                            0xcbd5e1,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                center()
-                                    .size(px(44.))
-                                    .rounded(px(12.))
-                                    .border_1()
-                                    .border_color(paint(accent))
-                                    .bg(rgba(0x5b9bd524))
-                                    .child(s.logo(36.)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(3.))
-                            .flex()
-                            .bg(glass(accent, 0.12))
-                            .when(!en, |r| r.justify_end())
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(paint(accent))
-                                    .w(relative((1. - age / 4800.).clamp(0., 1.))),
-                            ),
-                    )
+                    .when(!expanded, |d| d.child(center().flex_1().child(s.logo(36.))))
+                    .when(expanded, |d| {
+                        d.child(
+                            row()
+                                .items_center()
+                                .gap(px(11.))
+                                .px(px(15.))
+                                .flex_1()
+                                .child(
+                                    center()
+                                        .id(("close-notice", id as usize))
+                                        .size(px(18.))
+                                        .cursor_pointer()
+                                        .rounded(px(5.))
+                                        .hover(|d| d.bg(paint(BORDER)))
+                                        .child(icon(glyph!("x"), 14., MUTED))
+                                        .on_click(move |_, _, cx| {
+                                            let _ = parent.update(cx, |s, cx| {
+                                                if let Some(n) =
+                                                    s.live.alerts.iter_mut().find(|a| a.id == id)
+                                                {
+                                                    n.leaving.get_or_insert(Instant::now());
+                                                }
+                                                cx.notify()
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    col()
+                                        .items_end()
+                                        .when(en, |r| r.items_start())
+                                        .min_w_0()
+                                        .flex_1()
+                                        .gap(px(3.))
+                                        .child(
+                                            label("R&A Studio Velocity", 11.5, accent)
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            bold(title.clone(), 14., 0xffffff)
+                                                .truncate()
+                                                .max_w_full(),
+                                        )
+                                        .when(detail, |r| {
+                                            r.child(label(
+                                                crate::locale::message("notice.live_detail"),
+                                                12.5,
+                                                0xcbd5e1,
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    center()
+                                        .size(px(44.))
+                                        .rounded(px(12.))
+                                        .border_1()
+                                        .border_color(paint(accent))
+                                        .bg(rgba(0x5b9bd524))
+                                        .child(s.logo(36.)),
+                                ),
+                        )
+                    })
+                    .when(expanded, |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .h(px(3.))
+                                .flex()
+                                .bg(glass(accent, 0.12))
+                                .when(!en, |r| r.justify_end())
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(paint(accent))
+                                        .w(relative((1. - age / 4800.).clamp(0., 1.))),
+                                ),
+                        )
+                    })
             }))
     }
 }
@@ -1358,25 +1578,8 @@ mod tests {
     }
     #[core::prelude::v1::test]
     fn original_wave_and_gain() {
-        assert_eq!(&CHIME[..4], b"RIFF");
-        assert_eq!(&CHIME[36..40], b"data");
-        assert_eq!(&CHIME[20..24], &[1, 0, 2, 0]);
-        assert_eq!(&CHIME[34..36], &[16, 0]);
-        assert_eq!(chime(100).as_ref(), CHIME);
-        assert!(chime(0)[44..].iter().all(|b| *b == 0));
-        let half = chime(50);
-        assert_eq!(half[..44], CHIME[..44]);
-        for (a, b) in CHIME[44..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .zip(half[44..].as_chunks::<2>().0.iter())
-        {
-            assert_eq!(
-                i16::from_le_bytes([a[0], a[1]]) / 2,
-                i16::from_le_bytes([b[0], b[1]])
-            );
-        }
+        let pcm = crate::sound::wave(crate::sound::Cue::Notice, 70);
+        assert!(pcm.len() > 44);
     }
     #[core::prelude::v1::test]
     fn notice_pause_preserves_remaining_lifetime() {

@@ -1336,7 +1336,8 @@ mod chunk_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bidirectional_15_mib_transfer_resumes_over_rate_limited_link() -> Result<()> {
-        timeout(ms(45000), async {
+        // The simulated 5 Mbps link needs about 26 s. The rest absorbs slow CI disks.
+        timeout(ms(120_000), async {
             let left_temp = tempfile::tempdir()?;
             let right_temp = tempfile::tempdir()?;
             let mut left = disk(&left_temp)?;

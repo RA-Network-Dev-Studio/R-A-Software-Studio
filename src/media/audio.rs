@@ -150,6 +150,7 @@ pub struct Session {
     pub incoming: Receiver<Packet>,
     pub outgoing: Sender<bytes::Bytes>,
     pub events: Sender<Event>,
+    pub monitor: bool,
 }
 impl Session {
     pub fn start(self) -> Result<Audio> {
@@ -196,7 +197,7 @@ impl Session {
             None
         };
         let mut jitter = Jitter::new()?;
-        let mut encoder = out.is_some().then(encoder).transpose()?;
+        let mut encoder = (out.is_some() && !self.monitor).then(encoder).transpose()?;
         let mut dsp = Processor::new();
         if let Some(out) = &out {
             out.play()?;
@@ -215,7 +216,7 @@ impl Session {
             while let Ok(p) = self.incoming.try_recv() {
                 jitter.push(p)
             }
-            if out.is_some() && otx.occupied_len() < N {
+            if !self.monitor && out.is_some() && otx.occupied_len() < N {
                 render = jitter.pull();
                 if ctl.deaf.load(Relaxed) {
                     render.fill(0.)
@@ -236,6 +237,11 @@ impl Session {
                 }
                 was_muted = muted;
                 level = rms(&capture);
+                if self.monitor && otx.occupied_len() < N {
+                    // Attenuate local monitoring to limit acoustic feedback on speakers.
+                    render = capture.map(|sample| sample.clamp(-0.7, 0.7) * 0.35);
+                    otx.push_slice(&render);
+                }
                 if let Some(encoder) = &mut encoder {
                     let mut bytes = [0; 1275];
                     let n = encoder.encode_float(&capture, &mut bytes)?;
@@ -266,6 +272,7 @@ fn wasapi_receive_only_does_not_activate_mic() -> Result<()> {
     let handle = Session {
         mic: None,
         speakers: Some(String::new()),
+        monitor: false,
         controls: Default::default(),
         incoming,
         outgoing,

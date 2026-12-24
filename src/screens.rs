@@ -143,15 +143,19 @@ impl Studio {
         let offline = self.live.own["online"] != true || !self.live.issue.is_empty();
         let connected = self.live.connected();
         let refresh = |id: &'static str| {
-            chip(glyph!("refresh-cw"), "רענן", false)
-                .id(id)
-                .h(px(28.))
-                .cursor_pointer()
-                .hover(|s| s.bg(paint(BORDER)))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.send(crate::engine::protocol::msg("PEER_LIST_REQUEST"));
-                    cx.notify()
-                }))
+            chip(
+                glyph!("refresh-cw"),
+                crate::locale::message("voice.refresh"),
+                false,
+            )
+            .id(id)
+            .h(px(28.))
+            .cursor_pointer()
+            .hover(|s| s.bg(paint(BORDER)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.send(crate::engine::protocol::msg("PEER_LIST_REQUEST"));
+                cx.notify()
+            }))
         };
         let warning = row()
             .h(px(74.))
@@ -165,9 +169,13 @@ impl Studio {
             .child(
                 self.go(
                     "network",
-                    chip(glyph!("radio"), "הגדרות רשת", false)
-                        .bg(paint(0x573d16))
-                        .border_color(paint(0x875315)),
+                    chip(
+                        glyph!("radio"),
+                        crate::locale::message("voice.network"),
+                        false,
+                    )
+                    .bg(paint(0x573d16))
+                    .border_color(paint(0x875315)),
                     Page::Settings,
                     cx,
                 ),
@@ -175,16 +183,8 @@ impl Studio {
             .child(refresh("voice-refresh"))
             .child(div().flex_1())
             .child(stack(
-                if crate::locale::english() {
-                    "Tailscale is offline"
-                } else {
-                    "אין חיבור ל־Tailscale"
-                },
-                if crate::locale::english() {
-                    "You can join locally. Audio can be shared when a peer connects."
-                } else {
-                    "אפשר להיכנס לחדר המקומי ולהמתין לחיבור של עמית."
-                },
+                crate::locale::message("voice.offline"),
+                crate::locale::message("voice.offline_info"),
             ))
             .child(
                 center()
@@ -208,7 +208,7 @@ impl Studio {
                             .px(px(6.))
                             .bg(paint(0x12312d)),
                     )
-                    .child(bold("מכשירים מחוברים ב־Tailscale", 13., TEXT))
+                    .child(bold(crate::locale::message("voice.devices"), 13., TEXT))
                     .child(icon(glyph!("radio"), 15., BLUE)),
             )
             .child(rule())
@@ -219,8 +219,8 @@ impl Studio {
                         .justify_center()
                         .items_center()
                         .gap(px(6.))
-                        .child(bold("אין כרגע חברים מחוברים", 13., TEXT))
-                        .child(label("מכשירי רשת פעילים יופיעו כאן אוטומטית.", 12., MUTED)),
+                        .child(bold(crate::locale::message("voice.no_peers"), 13., TEXT))
+                        .child(label(crate::locale::message("voice.discovery"), 12., MUTED)),
                 )
             })
             .when(!self.live.peers.is_empty(), |s| s.child(self.devices(cx)));
@@ -232,43 +232,42 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
+                    .when(crate::locale::english(), |r| r.flex_row_reverse())
                     .when(!self.media.room(), |r| {
                         r.child(
-                            chip(
-                                glyph!("phone"),
-                                if crate::locale::english() {
-                                    "Join voice room"
-                                } else {
-                                    "כניסה לחדר קולי"
-                                },
-                                true,
-                            )
-                            .h(px(40.))
-                            .px(px(16.))
-                            .id("join-voice")
-                            .cursor_pointer()
-                            .hover(|d| d.bg(paint(HOVER)))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.media.command("call");
-                                cx.notify();
-                            })),
+                            chip(glyph!("phone"), crate::locale::message("voice.join"), true)
+                                .h(px(40.))
+                                .px(px(16.))
+                                .id("join-voice")
+                                .cursor_pointer()
+                                .hover(|d| d.bg(paint(HOVER)))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.media.command("call");
+                                    cx.notify();
+                                })),
                         )
                     })
                     .when(connected, |r| {
-                        r.child(self.action("disconnect-voice", "ניתוק", cx, |s, _| {
-                            s.send(crate::engine::protocol::msg("DISCONNECT_PEER"))
-                        }))
+                        r.child(self.action(
+                            "disconnect-voice",
+                            crate::locale::message("voice.disconnect"),
+                            cx,
+                            |s, _| s.send(crate::engine::protocol::msg("DISCONNECT_PEER")),
+                        ))
                     })
+                    .child(div().flex_1())
                     .child(
                         col()
                             .items_end()
+                            .when(crate::locale::english(), |d| d.items_start())
                             .gap(px(3.))
-                            .child(bold("קול ושיתוף מסך", 18., TEXT))
-                            .child(label(
-                                "שיחת קול ישירה ושיתוף מסך חי מול חברי הצוות.",
-                                13.,
-                                MUTED,
-                            )),
+                            .child(
+                                row()
+                                    .gap(px(8.))
+                                    .child(bold(crate::locale::message("voice.title"), 18., TEXT))
+                                    .child(icon(glyph!("headphones"), 17., BLUE)),
+                            )
+                            .child(label(crate::locale::message("voice.subtitle"), 13., MUTED)),
                     ),
             )
             .child(self.voice_presence(cx))
@@ -319,26 +318,24 @@ impl Studio {
                 ));
             }
         }
-        row().gap(px(8.)).flex_shrink_0().when(count > 0, |d| {
-            d.child(badge).child(
-                label(
-                    format!(
-                        "{} · {count}",
-                        if en {
-                            "In Voice Call"
-                        } else {
-                            "בשיחה כעת"
-                        }
-                    ),
-                    12.,
-                    GREEN,
+        row()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .when(en, |d| d.flex_row())
+            .when(!en, |d| d.flex_row_reverse())
+            .when(count > 0, |d| {
+                d.child(badge).child(
+                    label(
+                        format!("{} · {count}", crate::locale::message("voice.presence")),
+                        12.,
+                        GREEN,
+                    )
+                    .px(px(9.))
+                    .py(px(5.))
+                    .rounded_full()
+                    .bg(glass(GREEN, 0.11)),
                 )
-                .px(px(9.))
-                .py(px(5.))
-                .rounded_full()
-                .bg(glass(GREEN, 0.11)),
-            )
-        })
+            })
     }
 
     fn voice_member(
@@ -368,7 +365,7 @@ impl Studio {
             }))
             .child(label(name, 12., TEXT))
             .child(if id != "self" && self.live.peer["tailscaleIp"] != id {
-                self.action(SharedString::from(format!("join-room-peer-{id}")), if crate::locale::english() { "Connect" } else { "חיבור" }, cx, move |s,_| {
+                self.action(SharedString::from(format!("join-room-peer-{id}")), crate::locale::message("voice.connect"), cx, move |s,_| {
                     s.send(serde_json::json!({"type":"CONNECT_PEER","peerIp":target,"localDisplayName":s.state.name()}));
                 }).h(px(24.)).into_any_element()
             } else { div().into_any_element() })

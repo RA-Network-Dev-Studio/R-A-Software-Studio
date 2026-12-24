@@ -77,7 +77,6 @@ impl Worker {
         self.early.remove(id);
         if id == "voice" {
             self.audio = None;
-            self.settings.mic = false;
             self.camera_supported = false;
         }
         self.capture.remove(id);
@@ -101,6 +100,7 @@ impl Worker {
         self.early.clear();
         let voice_link = self.links.contains_key("voice");
         self.settings.mic = false;
+        self.settings.monitor = false;
         for id in self.links.keys().cloned().collect::<Vec<_>>() {
             self.stop(&id, notify).await
         }
@@ -115,6 +115,21 @@ impl Worker {
             return Ok(());
         }
         let ctl = Arc::new(audio::Controls::default());
+        if self.settings.monitor {
+            self.audio = Some(
+                audio::Session {
+                    mic: Some(self.settings.input.clone()),
+                    speakers: Some(self.settings.output.clone()),
+                    controls: ctl,
+                    incoming: async_channel::bounded(1).1,
+                    outgoing: async_channel::bounded(1).0,
+                    events: self.events.clone(),
+                    monitor: true,
+                }
+                .start()?,
+            );
+            return Ok(());
+        }
         ctl.mute.store(self.settings.muted, Relaxed);
         ctl.deaf.store(self.settings.deaf, Relaxed);
         self.audio = Some(
@@ -127,6 +142,7 @@ impl Worker {
                 outgoing: link
                     .map_or_else(|| async_channel::bounded(1).0, |link| link.input.clone()),
                 events: self.events.clone(),
+                monitor: false,
             }
             .start()?,
         );
@@ -224,9 +240,7 @@ impl Worker {
                         {
                             return Ok(());
                         }
-                        let mic = self.settings.mic;
                         self.stop(id, false).await;
-                        self.settings.mic = mic;
                     }
                     if !cam.is_empty()
                         && let Some(old) = self
@@ -258,8 +272,10 @@ impl Worker {
     }
     async fn solo(&mut self) -> Result<()> {
         let joined = self.settings.mic;
+        let monitor = self.settings.monitor;
         self.end(false).await;
         self.settings.mic = joined;
+        self.settings.monitor = monitor;
         self.update_audio()
     }
     async fn handle(&mut self, cmd: Command) -> Result<()> {
@@ -268,6 +284,7 @@ impl Worker {
             Command::Set(settings) => {
                 let restart = self.settings.input != settings.input
                     || self.settings.output != settings.output
+                    || self.settings.monitor != settings.monitor
                     || self.settings.mic != settings.mic
                     || self.audio.is_none();
                 self.settings = settings;
@@ -284,7 +301,9 @@ impl Worker {
                     }
                 } else if restart {
                     self.update_audio()?
-                } else if let Some(a) = &self.audio {
+                } else if !self.settings.monitor
+                    && let Some(a) = &self.audio
+                {
                     a.0.mute.store(self.settings.muted, Relaxed);
                     a.0.deaf.store(self.settings.deaf, Relaxed);
                 }
@@ -349,4 +368,31 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+#[test]
+fn removing_a_voice_link_preserves_private_monitoring() -> Result<()> {
+    let (events, _) = async_channel::bounded(1);
+    let mut worker = Worker {
+        local: std::net::Ipv4Addr::UNSPECIFIED.into(),
+        remote: None,
+        events,
+        links: Default::default(),
+        capture: Default::default(),
+        audio: None,
+        settings: Controls {
+            mic: true,
+            monitor: true,
+            ..Default::default()
+        },
+        early: Default::default(),
+        closed: Default::default(),
+        camera_supported: true,
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(worker.stop("voice", false));
+    assert!(worker.settings.mic && worker.settings.monitor);
+    assert!(!worker.camera_supported);
+    Ok(())
 }
