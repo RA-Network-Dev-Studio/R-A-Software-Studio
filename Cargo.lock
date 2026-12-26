@@ -5396,7 +5396,7 @@ dependencies = [
  "argon2",
  "async-channel",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "cpal",
