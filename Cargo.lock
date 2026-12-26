@@ -5391,7 +5391,7 @@ name = "ra-studio"
 version = "1.0.3-beta"
 dependencies = [
  "aes 0.8.4",
- "aes-gcm 0.10.3",
+ "aes-gcm 0.11.1",
  "anyhow",
  "argon2",
  "async-channel",
