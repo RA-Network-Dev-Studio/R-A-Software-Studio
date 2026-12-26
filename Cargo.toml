@@ -36,7 +36,7 @@ tempfile = "3"
 winreg = "0.56"
 rusty-leveldb = "4"
 rfd = "0.15"
-base64 = "0.22"
+base64 = "0.23"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "process", "sync", "macros", "io-util"] }
 axum = { version = "0.8", features = ["ws"] }
 tokio-tungstenite = "0.29"
@@ -95,7 +95,7 @@ subtle="2.6"
 aes-gcm="0.10"
 getrandom="0.3"
 zeroize="1"
-base64="0.22"
+base64="0.23"
 windows-sys={version="0.61",features=["Win32_Security_Cryptography","Win32_Foundation"]}
 winresource = "0.1.34"
 
